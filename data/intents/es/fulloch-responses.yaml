@@ -1,0 +1,391 @@
+language: es
+schema_version: 1
+source_revision: "2025.6.23"
+provenance: "Fulloch-specific responses; not copied from Home Assistant."
+responses:
+  stage_queued: {success: ["En espera"]}
+  stage_thinking: {success: ["Pensando"]}
+  stage_input: {success: ["Se necesita información"]}
+  stage_paused: {success: ["En pausa durante la conversación"]}
+  stage_report_ready: {success: ["Informe listo"]}
+  stage_notes_ready: {success: ["Notas de investigación listas"]}
+  stage_resuming: {success: ["Reanudando la investigación guardada"]}
+  stage_planning: {success: ["Planificando la investigación"]}
+  stage_synthesising: {success: ["Preparando el informe"]}
+  stage_wait_backend: {success: ["Esperando a que se recupere el servicio de investigación"]}
+  stage_recover_section: {success: ["Recuperando una sección vacía"]}
+  stage_wait_quiet: {success: ["En espera de un momento tranquilo"]}
+  stage_researching: {success: ["Investigando {title}"]}
+  stage_analysing: {success: ["Analizando {title}"]}
+  stage_writing_section: {success: ["Redactando la sección {index}"]}
+  stage_checking_section: {success: ["Revisando la sección {index}"]}
+  stage_saving_section: {success: ["Guardando la subsección documentada: {title}"]}
+  stage_reviewing: {success: ["Revisando las fuentes ({current}/{total} fragmentos)"]}
+  report_not_produced: {success: ["No se generó ningún informe."]}
+  report_additional_facts: {success: ["Datos adicionales de las fuentes"]}
+  report_no_summary: {success: ["No hay ningún resumen disponible."]}
+  report_no_findings: {success: ["No hay resultados disponibles."]}
+  report_heading_summary: {success: ["Resumen"]}
+  report_heading_conclusions: {success: ["Conclusiones"]}
+  report_heading_references: {success: ["Referencias"]}
+  report_heading_chapters: {success: ["Capítulos"]}
+  report_heading_research_notes: {success: ["Notas de investigación"]}
+  report_heading_under_answered: {success: ["Preguntas parcialmente respondidas"]}
+  report_type_report: {success: ["Informe"]}
+  report_type_notes: {success: ["Notas de investigación"]}
+  report_completed_fallback: {success: ["He terminado el informe de investigación."]}
+  report_unavailable: {success: ["No puedo recuperar ese informe ahora mismo."]}
+  report_full_prefix: {success: ["Aquí tienes el informe completo. "]}
+  report_short_prefix: {success: ["Aquí tienes el resumen. "]}
+  report_full_offer: {success: [" El informe completo está guardado en Fulloch Reports. ¿Quieres que lo lea?"]}
+  report_no_answer: {success: ["El informe no responde a esa pregunta."]}
+  web_today: {success: ["Hoy es {date}."]}
+  web_retrieved: {success: ["La búsqueda web ha encontrado la siguiente información:"]}
+  web_source: {success: ["De {url}{scope}: {snippet}"]}
+  web_no_results: {success: ["La búsqueda web no produjo resultados útiles. Indica al usuario que no encontraste información; no inventes una respuesta ni la guardes como nota."]}
+  web_scope_global: {success: [" (noticias internacionales)"]}
+  web_scope_regional: {success: [" (noticias regionales)"]}
+  web_scope_local: {success: [" (noticias locales)"]}
+  agent_repeat_request: {success: ["Perdona, ¿puedes repetirlo?"]}
+  agent_summary_failed: {success: ["No se pudieron resumir los resultados; se conservaron las fuentes originales."]}
+  agent_research_needs_model: {success: ["La investigación requiere un modelo de lenguaje disponible."]}
+  agent_web_needs_model: {success: ["Los resultados web requieren un modelo para resumirlos."]}
+  assistant_starting: {success: ["El asistente aún está iniciándose. Inténtalo de nuevo en un momento."]}
+  research_attempt_stopped: {success: ["El intento se detuvo durante {stage}."]}
+  research_match_ambiguous: {success: ["Encontré varias investigaciones posibles. Indica el tema o el identificador."]}
+  research_match_missing: {success: ["No encontré una investigación con ese tema en esta conversación. Indica el tema o el identificador."]}
+  research_multiple_tasks: {success: ["Hay varias investigaciones en esta conversación. ¿A qué tema o identificador te refieres?"]}
+  research_no_task: {success: ["No hay ninguna investigación vinculada a esta conversación. ¿Qué tema quieres que investigue?"]}
+  research_failure_detail: {success: ["El último intento se detuvo durante {stage}: {reason}"]}
+  research_partial_link: {success: [" Trabajo parcial guardado: {link}."]}
+  research_waiting_input: {success: ["La investigación espera una aclaración."]}
+  research_failed_stage: {success: ["El último intento se detuvo durante {stage}."]}
+  research_stage_status: {success: ["La tarea está {status} en la etapa: {stage}."]}
+  research_last_stage_status: {success: ["La última tarea está {status} en la etapa: {stage}."]}
+  research_task_reason: {success: ["Para «{task}»: {reason}"]}
+  research_task_status: {success: ["He puesto «{task}» en espera. Estado: {status}; etapa actual: {stage}."]}
+  research_task_failed: {success: ["El último intento de «{task}» falló: {reason}"]}
+  research_task_ready: {success: ["La investigación «{task}» está lista. No he iniciado otra búsqueda para esta pregunta."]}
+  research_task_last_status: {success: ["La última tarea de «{task}» está {status}."]}
+  research_status_queued: {success: ["en espera"]}
+  research_status_running: {success: ["en curso"]}
+  research_status_paused: {success: ["en pausa"]}
+  research_status_needs_input: {success: ["pendiente de aclaración"]}
+  research_status_failed: {success: ["fallida"]}
+  research_status_ready: {success: ["lista"]}
+  research_status_cancelled: {success: ["cancelada"]}
+  thinking_not_ready: {success: ["La investigación profunda aún no está lista."]}
+  thinking_memory_cooldown: {success: ["La protección de memoria está en pausa. Inténtalo más tarde."]}
+  thinking_tasks_ambiguous: {success: ["Varias investigaciones podrían coincidir. Indica el tema o identificador."]}
+  thinking_tasks_multiple: {success: ["Hay varias investigaciones disponibles. Indica el tema o identificador."]}
+  thinking_topic_required: {success: ["Necesito el tema de la investigación para continuar."]}
+  thinking_queue_failed: {success: ["No pude poner esa investigación en espera."]}
+  conversation_listening: {success: ["Te escucho."]}
+  reminder_prefix: {success: ["Un recordatorio:"]}
+  notes_none: {success: ["ninguna"]}
+  ha_entity_not_found: {success: ["No encontré ninguna entidad que coincida con {entity}."]}
+  ha_area_not_found: {success: ["No encontré ninguna habitación que coincida con {area}."]}
+  ha_weather_entity_not_found: {success: ["No encontré la entidad meteorológica {entity} en Home Assistant."]}
+  ha_entity_unresolved: {success: ["No pude asociar «{entity}» con una entidad de Home Assistant."]}
+  ha_invalid_service_data: {success: ["Los datos de la llamada {service} no son JSON válido."]}
+  spotify_unconfigured: {success: ["Spotify no está configurado. Añade spotify_client_id, spotify_client_secret y spotify_refresh_token a data/credentials.json."]}
+  spotify_no_match: {success: ["No encontré un resultado fiable en Spotify para {query}."]}
+  busy_phrase: {success: ["Estoy ayudando en otra habitación en este momento."]}
+  report_memory_stop: {success: ["Detuve la investigación porque la memoria del sistema estaba saturada. Espera cinco minutos antes de pedirme que lo intente de nuevo."]}
+  report_partial_saved: {success: ["Informe parcial guardado"]}
+  report_notes_unverified: {success: ["He guardado las notas de investigación, pero el análisis solicitado aún no está verificado."]}
+  report_partial_open: {success: ["He guardado un informe parcial; quedan preguntas abiertas."]}
+  report_saved: {success: ["He guardado el informe de investigación."]}
+  report_summary_question: {success: ["¿Quieres un breve resumen?"]}
+  ha_service_failed: {error: ["No pude confirmar la operación de Home Assistant para {target}."]}
+  ha_target_override: {error: ["Los datos del servicio no pueden cambiar la entidad seleccionada. No se envió ninguna orden."]}
+  ha_target_unverified: {error: ["No pude verificar el destino {target} en Home Assistant. No se envió ninguna orden."]}
+  ha_target_rejected: {error: ["No encontré ninguna entidad que coincida con {target}."]}
+  agent_confirmation_failed: {success: ["No pude confirmar que se completara la acción solicitada."]}
+  agent_result_unconfirmed: {success: ["No pude confirmar el resultado de {action}."]}
+  agent_web_unconfirmed: {success: ["No pude confirmar que se completara la consulta web."]}
+  agent_reactive_fallback: {success: ["Lo siento, no pude hacerlo."]}
+  calc_bad_expression: {success: ["No pude calcular la expresión {expression}."]}
+  calc_bad_dates: {success: ["No pude interpretar una de las fechas."]}
+  calc_bad_weekday: {success: ["Eso no parece un día de la semana."]}
+  calc_bad_amount: {success: ["La cantidad no era un número."]}
+  calc_missing_unit: {success: ["¿A qué unidad quieres convertirlo?"]}
+  calc_incompatible_units: {success: ["{source} y {target} miden cosas distintas y no se pueden convertir."]}
+  calc_unknown_units: {success: ["No pude convertir {source} a {target}: no reconocí una de las unidades."]}
+  calendar_reminder_unconfigured: {success: ["No hay un calendario de recordatorios configurado. ¿Quieres que lo guarde como nota?"]}
+  todo_unconfigured_add: {success: ["No hay una lista de tareas configurada en Home Assistant. ¿Quieres que lo añada a una nota?"]}
+  todo_unconfigured_read: {success: ["No hay una lista de tareas configurada en Home Assistant. ¿Quieres que revise tus notas?"]}
+  todo_unconfigured: {success: ["No hay una lista de tareas configurada en Home Assistant."]}
+  agent_not_completed: {success: ["No completado: {tasks}."]}
+  agent_research_correction: {success: ["Gracias, continuaré la investigación con la corrección propuesta."]}
+  agent_model_failed: {success: ["No pude continuar porque falló el modelo de lenguaje."]}
+  agent_plan_failed: {success: ["Lo siento, no pude continuar con el plan."]}
+  agent_steps_incomplete: {success: ["No pude terminar los pasos restantes."]}
+  agent_compose_failed: {success: ["No pude redactar la respuesta final."]}
+  agent_translation_unavailable: {success: ["No pude responder en el idioma solicitado."]}
+  agent_live_lookup_unavailable: {success: ["No pude verificar esa información con las herramientas disponibles."]}
+  agent_no_progress: {success: ["No pude avanzar después de una corrección; el plan se repitió sin nuevos resultados."]}
+  agent_failed: {success: ["Lo siento, no pude terminar."]}
+  agent_research_unavailable: {success: ["La investigación en segundo plano no está disponible; no he iniciado ninguna tarea."]}
+  research_request_clarification: {success: ["¿Querías un informe de investigación? Si es así, dime qué tema quieres que investigue."]}
+  satellite_unavailable: {success: ["No hay satélites de voz disponibles ahora mismo."]}
+  satellite_target_not_found: {success: ["No hay ningún satélite de voz conectado llamado {target}."]}
+  satellite_target_ambiguous: {success: ["Varios satélites conectados coinciden con {target}: {names}."]}
+  satellite_message_empty: {success: ["¿Qué mensaje quieres enviar?"]}
+  satellite_announcement_busy: {success: ["Ya estoy enviando anuncios. Inténtalo de nuevo en un momento."]}
+  energy_no_sensors: {success: ["No encontré sensores de energía en Home Assistant."]}
+  energy_reading: {success: ["{label}: {value} {unit}"]}
+  energy_overview: {success: ["Resumen de energía: {readings}."]}
+  security_settled: {success: ["Comprobación de seguridad: no hay entradas abiertas ni cerraduras desbloqueadas."]}
+  security_attention: {success: ["Aviso de seguridad: {findings}."]}
+  security_open_entries: {success: ["{count} entradas abiertas"]}
+  security_unlocked_locks: {success: ["{count} cerraduras desbloqueadas"]}
+  security_cameras_unavailable: {success: ["{count} cámaras no disponibles"]}
+  area_no_entities: {success: ["No encuentro entidades {scope}en {area}."]}
+  area_has_entities: {success: ["En {area}: {names}{more}"]}
+  area_among_others: {success: [", entre otros"]}
+  area_bad_filter: {success: ["El filtro de estado debe ser «on» u «off»."]}
+  area_none_in_state: {success: ["No hay entidades {scope}en estado {state} en {area}."]}
+  area_state_unreadable: {success: ["No pude leer el estado de las entidades en {area}."]}
+  domain_light: {success: ["luz"]}
+  domain_switch: {success: ["interruptor"]}
+  domain_sensor: {success: ["sensor"]}
+  domain_climate: {success: ["climatización"]}
+  domain_fan: {success: ["ventilador"]}
+  domain_cover: {success: ["persiana"]}
+  domain_lock: {success: ["cerradura"]}
+  domain_media_player: {success: ["reproductor multimedia"]}
+  domain_binary_sensor: {success: ["sensor binario"]}
+  overview_unreadable: {success: ["No pude leer los estados actuales de Home Assistant."]}
+  overview_settled: {success: ["Todo parece estar bien en casa."]}
+  overview_summary: {success: ["Resumen de la casa: {groups}."]}
+  overview_lights: {success: ["{count} luces encendidas"]}
+  overview_openings: {success: ["{count} aperturas abiertas"]}
+  overview_locks: {success: ["{count} cerraduras desbloqueadas"]}
+  overview_active: {success: ["{count} dispositivos activos"]}
+  area_not_found: {error: ["No encontré la habitación seleccionada. No se envió ninguna orden. Selecciona la habitación de nuevo."]}
+  area_lookup_failed: {error: ["No pude buscar las luces de la habitación seleccionada. No se envió ninguna orden."]}
+  area_lookup_invalid: {error: ["No pude leer las luces de la habitación seleccionada. No se envió ninguna orden."]}
+  area_no_lights: {error: ["No encontré luces controlables en la habitación seleccionada. No se envió ninguna orden."]}
+  unsupported_domain: {error: ["Ese tipo de dispositivo no es compatible. No se envió ninguna orden."]}
+  location_not_found: {error: ["No encontré esa habitación o planta. No se envió ninguna orden."]}
+  location_no_devices: {error: ["No encontré dispositivos disponibles allí. No se envió ninguna orden."]}
+  invalid_temperature: {error: ["No entendí esa temperatura. No se envió ninguna orden."]}
+  unsupported_operation: {error: ["Esa operación no es compatible. No se envió ninguna orden."]}
+  timer_status_id: {success: ["Al temporizador {timer_id} le quedan {duration}."]}
+  timer_status_list: {success: ["Estado de los temporizadores:\n{timers}"]}
+  timer_cancelled_id: {success: ["Temporizador {timer_id} cancelado."]}
+  report_failed_partial: {success: ["No pude completar el informe, pero guardé el trabajo parcial y las notas de investigación."]}
+  report_failed_search_model: {success: ["Se produjo un error del modelo y la búsqueda web no estaba disponible; no pude completar el informe."]}
+  report_failed_search: {success: ["La búsqueda web no estaba disponible y no pude reunir las fuentes necesarias."]}
+  report_failed_model: {success: ["Un error del modelo me impidió completar el informe."]}
+  report_failed: {success: ["No pude completar el informe."]}
+  entity_state: {success: ["{target}: {state}"]}
+  entity_brightness: {success: ["brillo: {value}%"]}
+  entity_temperature: {success: ["temperatura: {value}°"]}
+  entity_current_temperature: {success: ["temperatura actual: {value}°"]}
+  entity_hvac_action: {success: ["acción de climatización: {value}"]}
+  entity_humidity: {success: ["humedad: {value}%"]}
+  entity_position: {success: ["apertura: {value}%"]}
+  entity_battery: {success: ["batería: {value}%"]}
+  state_on: {success: ["encendido"]}
+  state_off: {success: ["apagado"]}
+  state_open: {success: ["abierto"]}
+  state_closed: {success: ["cerrado"]}
+  state_unlocked: {success: ["desbloqueado"]}
+  state_locked: {success: ["bloqueado"]}
+  state_unknown: {success: ["desconocido"]}
+  state_unavailable: {success: ["no disponible"]}
+  current_date_and_time: {success: ["{date}, {time}."]}
+  calendar_today: {success: ["hoy"]}
+  calendar_tomorrow: {success: ["mañana"]}
+  calendar_yesterday: {success: ["ayer"]}
+  calendar_this_week: {success: ["esta semana"]}
+  calendar_no_events: {success: ["No tienes eventos programados."]}
+  calendar_untitled: {success: ["un evento"]}
+  calendar_event_all_day: {success: ["Todo el día {day}: {summary}."]}
+  calendar_event_timed: {success: ["El {day} a las {time}: {summary}."]}
+  calendar_created: {success: ["Añadido «{summary}» el {date}{time}{recurrence}."]}
+  calendar_created_time: {success: [" a las {time}"]}
+  color_red: {success: ["rojo"]}
+  color_green: {success: ["verde"]}
+  color_blue: {success: ["azul"]}
+  color_yellow: {success: ["amarillo"]}
+  color_orange: {success: ["naranja"]}
+  color_purple: {success: ["morado"]}
+  color_pink: {success: ["rosa"]}
+  color_white: {success: ["blanco"]}
+  color_warm_white: {success: ["blanco cálido"]}
+  color_cool_white: {success: ["blanco frío"]}
+  color_cyan: {success: ["cian"]}
+  color_magenta: {success: ["magenta"]}
+  device_on: {success: ["{target} encendido."]}
+  device_on_brightness: {success: ["{target} encendido al {value} por ciento."]}
+  device_off: {success: ["{target} apagado."]}
+  device_toggle: {success: ["Estado de {target} cambiado."]}
+  device_room_on: {success: ["Luces encendidas en {area}."]}
+  device_room_on_brightness: {success: ["Luces encendidas en {area} al {value} por ciento."]}
+  device_room_off: {success: ["Luces apagadas en {area}."]}
+  device_room_toggle: {success: ["Estado de las luces cambiado en {area}."]}
+  device_room_brightness: {success: ["Luces de {area} al {value} por ciento."]}
+  device_brightness: {success: ["Brillo de {target} al {value} por ciento."]}
+  device_color: {success: ["Color de {target} ajustado a {color}."]}
+  device_climate: {success: ["Temperatura de {target} ajustada a {value} grados."]}
+  device_invalid_brightness: {success: ["No entendí ese porcentaje de brillo."]}
+  ack_generic: {success: ["De acuerdo."]}
+  ack_music: {success: ["Buscándolo."]}
+  ack_web: {success: ["Consultándolo."]}
+  daily_when_today: {success: ["hoy"]}
+  daily_when_date: {success: ["el {date}"]}
+  daily_not_found: {success: ["No tienes notas registradas {when}."]}
+  daily_read_failed: {success: ["No pude leer tu nota de {when}."]}
+  daily_read: {success: ["Tu nota de {when}: {text}{continuation}"]}
+  calc_scientific: {success: ["{mantissa} por diez elevado a {exponent}"]}
+  calc_undefined: {success: ["indefinido"]}
+  calc_infinity: {success: ["infinito"]}
+  calc_negative_infinity: {success: ["menos infinito"]}
+  calc_million: {success: ["{value} millones"]}
+  calc_billion: {success: ["{value} mil millones"]}
+  calc_trillion: {success: ["{value} billones"]}
+  calc_million_one: {success: ["{value} millón"]}
+  calc_billion_one: {success: ["{value} mil millones"]}
+  calc_trillion_one: {success: ["{value} billón"]}
+  calc_date: {success: ["Fecha: {date}."]}
+  calc_date_range: {success: ["Desde {start} hasta {end}."]}
+  calc_same_day: {success: ["Es el mismo día."]}
+  calc_days_between: {success: ["Hay {count} {unit} entre esas fechas."]}
+  calc_date_of: {success: ["Es el {date}."]}
+  calc_conversion: {success: ["{source} equivale a {result}."]}
+  spotify_playing_music: {success: ["Reproduciendo música en Spotify."]}
+  sing_song_as_lyrics: {success: ["Puedo leerte una canción: La luna brilla sobre el mar y las estrellas quieren bailar. Tararea esta melodía y que la noche te dé alegría."]}
+  spotify_playing_playlist: {success: ["Reproduciendo tu lista «{name}»."]}
+  spotify_playing_artist: {success: ["Reproduciendo {name} en Spotify."]}
+  spotify_playing_track: {success: ["Reproduciendo {name} de {artist}."]}
+  spotify_missing_query: {success: ["Indica un artista y una canción, una lista o un término de búsqueda."]}
+  spotify_play_failed: {success: ["No pude reproducir tu solicitud en Spotify."]}
+  temperature_missing: {success: ["No encontré una lectura de temperatura para {target}."]}
+  temperature_unreadable: {success: ["No pude leer la temperatura de {target}."]}
+  temperature_current: {success: ["{target} está a {value} {unit}."]}
+  temperature_with_target: {success: ["{target} está a {value} {unit}, con una consigna de {setpoint} {unit}."]}
+  weather_forecast: {success: ["Pronóstico para {target}"]}
+  weather_current: {success: ["actualmente {condition}"]}
+  weather_current_temperature: {success: ["actualmente {condition}, a {temperature} {unit}"]}
+  weather_day_condition: {success: ["{day}: {condition}"]}
+  weather_range: {success: ["de {low} a {high} {unit}"]}
+  weather_high: {success: ["máxima de {high} {unit}"]}
+  weather_rain_chance: {success: ["{value} por ciento de probabilidad de lluvia"]}
+  weather_today: {success: ["Hoy"]}
+  weather_tomorrow: {success: ["Mañana"]}
+  weather_celsius: {success: ["grados Celsius"]}
+  weather_fahrenheit: {success: ["grados Fahrenheit"]}
+  weather_unknown: {success: ["tiempo desconocido"]}
+  weather_clear: {success: ["despejado"]}
+  weather_cloudy: {success: ["nublado"]}
+  weather_severe: {success: ["tiempo severo"]}
+  weather_fog: {success: ["niebla"]}
+  weather_hail: {success: ["granizo"]}
+  weather_thunder: {success: ["tormentas"]}
+  weather_partly_cloudy: {success: ["parcialmente nublado"]}
+  weather_heavy_rain: {success: ["lluvia intensa"]}
+  weather_rain: {success: ["lluvia"]}
+  weather_snow: {success: ["nieve"]}
+  weather_sleet: {success: ["aguanieve"]}
+  weather_sunny: {success: ["soleado"]}
+  weather_windy: {success: ["viento"]}
+  research_queued: {success: ["Sigo trabajando en otra tarea. He puesto esta en espera."]}
+  research_started: {success: ["Investigaré y te avisaré cuando termine."]}
+  satellite_announcement_queued: {success: ["Anuncio en espera para {target}."]}
+  timer_extended: {success: ["Temporizador {timer_id} ampliado en {duration}."]}
+  timer_not_found: {error: ["No encontré el temporizador {timer_id}."]}
+  fallback_no_ai: {success: ["Ahora mismo solo puedo gestionar comandos locales compatibles."]}
+  fallback_ai_unreachable: {success: ["No puedo conectar con el servidor de IA. Los comandos básicos siguen funcionando."]}
+  fallback_tool_unavailable: {success: ["Todavía no tengo una herramienta para esa configuración."]}
+  device_locked: {success: ["{target} bloqueado."]}
+  device_unlocked: {success: ["{target} desbloqueado."]}
+  device_opened: {success: ["{target} abierto."]}
+  device_closed: {success: ["{target} cerrado."]}
+  device_stopped: {success: ["{target} detenido."]}
+  device_position: {success: ["Apertura de {target} ajustada al {value} por ciento."]}
+  device_fan_speed: {success: ["Velocidad de {target} ajustada al {value} por ciento."]}
+  device_scene: {success: ["Escena {target} activada."]}
+  device_script: {success: ["Ejecutando {target}."]}
+  calendar_no_calendar: {success: ["No hay ningún calendario configurado en Home Assistant."]}
+  calendar_unreachable: {success: ["No pude conectar con tu calendario."]}
+  calendar_bad_date: {success: ["No entendí la fecha. Usa el formato AAAA-MM-DD."]}
+  calendar_bad_time: {success: ["No entendí la hora. Usa el formato HH:MM."]}
+  calendar_bad_end_time: {success: ["No entendí la hora de finalización. Usa el formato HH:MM."]}
+  todo_added: {success: ["Añadido «{item}» a tu lista."]}
+  todo_unreachable: {success: ["No pude conectar con tu lista de tareas."]}
+  todo_empty: {success: ["Tu lista está vacía."]}
+  todo_one: {success: ["Tienes un elemento: {item}."]}
+  todo_multiple: {success: ["Tienes {count} elementos: {items}."]}
+  todo_no_pending_match: {success: ["No hay ningún elemento pendiente que coincida con «{item}»."]}
+  todo_not_found: {success: ["No encontré «{item}» en tu lista."]}
+  todo_completed: {success: ["Marcado «{item}» como completado."]}
+  media_no_speakers: {success: ["No sé qué altavoces ajustar."]}
+  media_invalid_volume: {success: ["No entendí ese porcentaje de volumen."]}
+  media_no_device: {success: ["No sé qué dispositivo cambiar."]}
+  media_volume_set: {success: ["Volumen de {target}: {value}."]}
+  media_louder: {success: ["Volumen de {target} subido."]}
+  media_quieter: {success: ["Volumen de {target} bajado."]}
+  media_source: {success: ["Fuente de {target} cambiada a {source}."]}
+  media_paused: {success: ["{target} en pausa."]}
+  media_resumed: {success: ["Reproducción reanudada en {target}."]}
+  media_skipped: {success: ["Siguiente pista en {target}."]}
+  media_previous: {success: ["Pista anterior en {target}."]}
+  media_muted: {success: ["Sonido silenciado en {target}."]}
+  media_unmuted: {success: ["Sonido restablecido en {target}."]}
+  spotify_paused: {success: ["Spotify en pausa."]}
+  spotify_resumed: {success: ["Reproducción reanudada en Spotify."]}
+  spotify_skipped: {success: ["Siguiente pista en Spotify."]}
+  spotify_previous: {success: ["Pista anterior en Spotify."]}
+  spotify_no_device: {success: ["No pude controlar Spotify: no encontré ningún dispositivo activo."]}
+  media_no_pause: {success: ["No sé qué reproductor pausar."]}
+  media_no_resume: {success: ["No sé en qué reproductor reanudar."]}
+  media_no_skip: {success: ["No sé en qué reproductor pasar a la siguiente pista."]}
+  media_no_previous: {success: ["No sé en qué reproductor volver a la pista anterior."]}
+  media_no_louder: {success: ["No sé qué altavoces subir."]}
+  media_no_quieter: {success: ["No sé qué altavoces bajar."]}
+  media_no_mute: {success: ["No sé qué altavoces silenciar."]}
+  notes_empty: {success: ["Todavía no tienes notas guardadas."]}
+  note_not_found: {success: ["No encontré una nota sobre {title}."]}
+  note_read_failed: {success: ["No pude leer la nota {title}."]}
+  note_already_exists: {success: ["La nota {title} ya existe; no había nada que añadir."]}
+  note_update_failed: {success: ["No pude actualizar la nota {title}."]}
+  note_updated: {success: ["Añadido a tu nota «{title}»."]}
+  note_save_failed: {success: ["No pude guardar la nota {title}."]}
+  note_saved: {success: ["He guardado una nueva nota llamada «{title}»."]}
+  note_append_empty: {success: ["No había nada que añadir."]}
+  note_append_failed: {success: ["No pude añadir contenido a la nota {title}."]}
+  note_appended: {success: ["Añadido a tu nota {title}."]}
+  daily_log_empty: {success: ["No había nada que registrar."]}
+  daily_log_failed: {success: ["No pude actualizar la nota de hoy."]}
+  daily_log_saved: {success: ["Registrado a las {time} en la nota de hoy."]}
+  fact_empty: {success: ["No había nada que recordar."]}
+  fact_save_failed: {success: ["No pude guardar ese dato."]}
+  fact_saved: {success: ["Entendido, lo recordaré."]}
+  calculation_result: {success: ["El resultado es {value}."]}
+  calculation_divide_by_zero: {success: ["No se puede dividir entre cero."]}
+  time: {success: ["Son las {time}."]}
+  date: {success: ["Hoy es {date}."]}
+  timer_started: {success: ["Temporizador iniciado para {duration}."]}
+  timer_cancelled: {success: ["Temporizador cancelado."]}
+  timer_completed: {success: ["El temporizador ha terminado."]}
+  timer_status: {success: ["Al temporizador le quedan {duration}."]}
+  timer_status_multiple: {success: ["A los temporizadores les quedan {durations}, respectivamente."]}
+  timer_none: {success: ["No hay temporizadores activos."], error: ["No hay temporizadores activos."]}
+  timer_ambiguous: {error: ["Hay varios temporizadores activos. Indica cuál quieres cancelar."]}
+  timer_limit: {error: ["Hay demasiados temporizadores activos. Cancela uno antes de iniciar otro."]}
+  timer_too_long: {error: ["Los temporizadores pueden durar como máximo siete días."]}
+  timer_invalid_duration: {error: ["No entendí la duración del temporizador."]}
+  light_brightness: {success: ["El brillo se ajustó al {value} por ciento."]}
+  climate_temperature: {success: ["La temperatura se ajustó a {value} grados."]}
+  cover_position: {success: ["La posición se ajustó al {value} por ciento."]}
+  media_volume: {success: ["El volumen se ajustó al {value} por ciento."]}
+  ha_unreachable: {error: ["No pude conectar con Home Assistant."]}
+  ha_timeout: {error: ["Home Assistant no respondió a tiempo."]}
+  ha_not_configured: {error: ["Home Assistant no está configurado."]}
+  voice_denied: {error: ["Ese dispositivo no está disponible para control por voz. No se envió ninguna orden."]}
+  light_on: {success: ["Se envió la orden de encender las luces."]}
+  light_off: {success: ["Se envió la orden de apagar las luces."]}
+  operation_failed: {error: ["Lo siento, no pude completar esa acción."]}

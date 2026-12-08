@@ -7,11 +7,8 @@ from its bounded output queue, the worker would wedge on its next
 `finally`) and — since that one worker serves all future speech — the
 assistant would go permanently mute after the first barge-in.
 
-These tests stub torch / qwen_tts so the module imports without a GPU or the
-real model, then drive the real `_worker_loop`, `speak_stream`, and
-`synthesize` against a fake generator. TTS is WebSocket-only (no satellite
-sink registered here), so playback goes through the "no satellite connected"
-drain path in `core/tts.py`.
+The tests stub the model and use the real worker, playback consumer, and
+satellite queue.
 """
 
 import queue
@@ -19,9 +16,6 @@ import sys
 import threading
 import time
 import types
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
 def _fake_torch():
@@ -86,99 +80,69 @@ def _import_tts():
     return tts
 
 
-def test_barge_in_mid_stream_does_not_wedge_worker():
-    """Cancel a long utterance mid-stream, then confirm the next job still runs.
-
-    With the old consumer (which abandoned its queue on cancel) the shared
-    worker wedged on `out.put(None)` and the follow-up `synthesize` would
-    hang forever. The drain on cancel keeps the worker free.
-    """
+def test_generation_leaves_language_selection_to_qwen():
     tts = _import_tts()
+    calls = []
 
-    def fake_gen(text, voice_clone_prompt=None, **kw):
-        if text == "long":
-            # Yield far more than the queue holds, instantly, so the worker
-            # fills the maxsize=5 queue and blocks on a put almost at once.
-            for i in range(500):
-                yield (f"long-{i}", 16000)
-        else:
-            for i in range(3):
-                yield (f"{text}-{i}", 16000)
+    def fake_gen(text, voice_clone_prompt=None, **kwargs):
+        calls.append((text, kwargs))
+        yield (b"chunk", 16000)
 
     tts.model.stream_generate_voice_clone = fake_gen
+    tts.synthesize("Bonjour tout le monde", object())
 
-    session = tts.TtsSession()
-    speak_thread = threading.Thread(
-        target=tts.speak_stream,
-        args=("long", object()),
-        kwargs={"session": session},
-        daemon=True,
-    )
-    speak_thread.start()
-
-    # Let the consumer start playing and the worker fill + block on put,
-    # then barge in.
-    time.sleep(0.1)
-    session.stop()
-
-    speak_thread.join(timeout=5.0)
-    assert not speak_thread.is_alive(), "speak_stream did not wind down after cancel"
-
-    # The real assertion: a subsequent job must still be served by the
-    # (previously at-risk) shared worker.
-    result: list = []
-
-    def run_second():
-        result.append(tts.synthesize("second", object()))
-
-    second_thread = threading.Thread(target=run_second, daemon=True)
-    second_thread.start()
-    second_thread.join(timeout=5.0)
-    assert not second_thread.is_alive(), "shared TTS worker wedged after barge-in"
-    assert result, "synthesize returned nothing"
-    chunks, sample_rate = result[0]
-    assert len(chunks) == 3
-    assert sample_rate == 16000
+    assert calls
+    assert "language" not in calls[0][1]
 
 
 def test_repeated_barge_ins_keep_worker_alive():
-    """Several barge-ins in a row must each leave the shared worker usable —
-    one wedge anywhere kills speech for the rest of the process."""
+    """Interrupt a full output queue and verify each subsequent job runs."""
     tts = _import_tts()
-
-    def fake_gen(text, voice_clone_prompt=None, **kw):
-        if text == "long":
-            for i in range(500):
-                yield (f"long-{i}", 16000)
-        else:
-            for i in range(3):
-                yield (f"{text}-{i}", 16000)
-
-    tts.model.stream_generate_voice_clone = fake_gen
-
     for attempt in range(3):
+        generated = []
+        queue_filled = threading.Event()
+        resume_playback = threading.Event()
         session = tts.TtsSession()
-        t = threading.Thread(
+
+        def fake_gen(text, generated=generated, queue_filled=queue_filled, **_kwargs):
+            if text != "long":
+                yield ("next", 16000)
+                return
+            for i in range(50):
+                generated.append(i)
+                # Playback has taken the first chunk and is held in the
+                # callback; the next five chunks fill the bounded queue.
+                if i == 6:
+                    queue_filled.set()
+                yield ([0.0], 16000)
+
+        tts.model.stream_generate_voice_clone = fake_gen
+        sink = queue.Queue()
+        playback = threading.Thread(
             target=tts.speak_stream,
             args=("long", object()),
-            kwargs={"session": session},
+            kwargs={"session": session, "sink": sink, "on_first_audio": resume_playback.wait},
             daemon=True,
         )
-        t.start()
-        time.sleep(0.1)
-        session.stop()
-        t.join(timeout=5.0)
-        assert not t.is_alive(), f"speak_stream hung on barge-in #{attempt}"
+        playback.start()
+        try:
+            assert queue_filled.wait(5.0)
+            session.stop()
+        finally:
+            resume_playback.set()
+        playback.join(timeout=5.0)
+        assert not playback.is_alive(), f"playback hung on barge-in #{attempt}"
+        assert sink.get_nowait() == ("cancel",)
+        assert sink.empty()
+        assert 7 <= len(generated) < 50
 
-        result: list = []
-        s = threading.Thread(
-            target=lambda r=result: r.append(tts.synthesize("ok", object())),
+        result = queue.Queue()
+        next_job = threading.Thread(
+            target=lambda result=result: result.put(tts.synthesize("next", object())),
             daemon=True,
         )
-        s.start()
-        s.join(timeout=5.0)
-        assert not s.is_alive(), f"worker wedged after barge-in #{attempt}"
-        assert result and len(result[0][0]) == 3
+        next_job.start()
+        assert result.get(timeout=5.0) == (["next"], 16000)
 
 
 def test_speak_stream_returns_estimated_playback_end():
@@ -224,10 +188,8 @@ def test_speak_stream_sends_cancel_not_end_on_barge_in():
     tts.model.stream_generate_voice_clone = fake_gen
     sink: "queue.Queue" = queue.Queue()
     session = tts.TtsSession()
-    # Cancel from on_first_audio, which fires synchronously on speak_stream's
-    # own thread right after "start" and the first chunk are queued —
-    # deterministic, unlike racing a barge-in against a background
-    # generation thread from the test.
+    # Cancel between receiving the first synthesized chunk and sending it to
+    # the satellite. The repeated-barge-in test covers a full worker queue.
     t = threading.Thread(
         target=tts.speak_stream,
         args=("hello", object()),

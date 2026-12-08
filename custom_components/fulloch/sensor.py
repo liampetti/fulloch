@@ -20,6 +20,7 @@ async def async_setup_entry(
             FullochLastUtteranceSensor(coordinator, entry),
             FullochLastResponseSensor(coordinator, entry),
             FullochThinkingTaskSensor(coordinator, entry),
+            FullochConversationSatelliteSensor(coordinator, entry),
         ]
     )
 
@@ -109,3 +110,22 @@ class FullochThinkingTaskSensor(_FullochSensorBase):
     @property
     def extra_state_attributes(self) -> dict:
         return (self.coordinator.data or {}).get("thinking_job") or {}
+
+
+class FullochConversationSatelliteSensor(_FullochSensorBase):
+    """Report the conversation owner, or idle when conversation mode is off."""
+
+    _attr_name = "Fulloch Conversation Satellite"
+    _attr_icon = "mdi:account-voice"
+
+    @property
+    def unique_id(self) -> str:
+        return f"{self._entry.entry_id}_conversation_satellite"
+
+    @property
+    def native_value(self) -> str:
+        return (self.coordinator.data or {}).get("conversation_owner_id") or "idle"
+
+    @property
+    def extra_state_attributes(self) -> dict:
+        return {"satellites": (self.coordinator.data or {}).get("satellites", [])}

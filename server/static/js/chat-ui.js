@@ -1,31 +1,32 @@
-import { escapeHtml } from './browser-utils.js';
 import { createLifetime } from './browser-lifetime.js';
 import { createArtifactCards } from './artifact-cards.js';
 
 const BREEZE_AUDIO_TAG_RE = /\((?:laughs|chuckles|giggles|crying|sobs|whimpers|groans|moans|sighs|gasps|inhales|exhales|breathing heavily|whispers|shouts|screams|singing|humming|stutters|pause|clears throat|coughs|sniffs|smacks lips|clicks tongue|yawns|sneezes|hiccups|burps|gulps|gags|grunts|scoffs|snorts)\)/gi;
 
-export function createChatUI({ connectSpeaker, onThinking, getChatContext = () => ({}) }) {
+export function createChatUI({
+  connectSpeaker, onThinking, onHistoryChange, onSelectionChange, getChatContext,
+  tab, onExclusiveChange, submitPractice,
+}) {
   const lifetime = createLifetime();
   let stream = null;
   const cards = createArtifactCards({ submitCommand });
   const { renderArtifacts } = cards;
   const chat = document.getElementById('chat');
-  const empty = document.getElementById('empty');
+  const messages = document.getElementById('messages');
+  const chatTitle = document.getElementById('chat-title');
   const form = document.getElementById('form');
   const input = document.getElementById('input');
   const sendBtn = document.getElementById('send');
+  const attachmentAdd = document.getElementById('attachment-add');
+  const attachmentFile = document.getElementById('attachment-file');
+  const attachmentDraft = document.getElementById('attachment-draft');
+  const attachmentPreview = document.getElementById('attachment-preview');
+  const attachmentName = document.getElementById('attachment-name');
+  const attachmentDestination = document.getElementById('attachment-destination');
+  const attachmentRemove = document.getElementById('attachment-remove');
   const statusDot = document.getElementById('status-dot');
   const statusText = document.getElementById('status-text');
-  const conversationControls = document.getElementById('conversation-controls');
-  const conversationContextHint = document.getElementById('conversation-context-hint');
   const conversationStatus = document.getElementById('conversation-status');
-  const conversationMenuButton = document.getElementById('conversation-menu-button');
-  const conversationMenu = document.getElementById('conversation-menu');
-  const conversationList = document.getElementById('conversation-list');
-  const conversationItems = document.getElementById('conversation-items');
-  const conversationMore = document.getElementById('conversation-more');
-  const conversationListStatus = document.getElementById('conversation-list-status');
-  const conversationSearch = document.getElementById('conversation-search');
   // When on, every turn's trace group + stats panel start expanded.
   let alwaysDetail = !!window.FULLOCH_DASHBOARD_PREFS.show_turn_details;
 
@@ -34,19 +35,49 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
   let voiceBusy = false;     // a voice/other turn is working, from /status
   let lastTs = 0;
   let startupMessage = null;
+  let conversationId = null;
+  let revision = null;
+  let requiredRevision = 0;
+  let historySync = null;
+  let pendingEvents = [];
+  let practice = false;
+  let practiceAvailable = false;
+  let locked = false;
+  let canAttachImage = false;
+  let externalImages = false;
+  let attachment = null;
+  let attachmentRevision = null;
+  let imageRequest = null;
+
+  const clearAttachment = () => {
+    if (attachment) URL.revokeObjectURL(attachment.previewUrl);
+    attachment = null;
+    attachmentFile.value = '';
+    attachmentPreview.removeAttribute('src');
+    attachmentName.textContent = '';
+    attachmentDraft.hidden = true;
+  };
 
   // The send button doubles as a stop button while the agent is working.
   const SEND_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 22 12 3.4 3.6 3 10l13 2-13 2z"/></svg>';
   const STOP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>';
   const syncButton = () => {
-    const stop = waiting || voiceBusy;
+    const stop = !practice && (waiting || voiceBusy);
     sendBtn.classList.toggle('stop', stop);
-    sendBtn.disabled = false;
+    sendBtn.disabled = locked || (practice && !practiceAvailable) || (!stop && (revision === null || !!historySync));
+    input.disabled = locked || (practice && !practiceAvailable);
     sendBtn.setAttribute('aria-label', stop ? 'Stop' : 'Send');
     sendBtn.title = stop ? 'Stop' : 'Send';
     sendBtn.innerHTML = stop ? STOP_SVG : SEND_SVG;
+    attachmentAdd.hidden = !canAttachImage || practice;
+    attachmentAdd.disabled = !canAttachImage || locked || practice || stop || !!imageRequest
+      || revision === null || !!historySync;
+    attachmentAdd.title = externalImages ? 'Attach an image for the external AI endpoint' : 'Attach an image';
+    attachmentRemove.disabled = !!imageRequest || locked;
+    attachmentDestination.hidden = !externalImages;
   };
   const doStop = async () => {
+    imageRequest?.abort();
     try { await fetch('/stop', { method: 'POST' }); }
     catch (e) { console.warn('stop failed', e); }
     // Optimistic: snap any in-flight typewriter to full, drop the typing
@@ -152,27 +183,11 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     return Number.isNaN(d.getTime()) ? '' : d.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
   };
 
-  const clearEmpty = () => document.getElementById('empty')?.remove();
-
   const resetUI = () => {
     finishTyping();
     cards.clear();
-    // Remove all message/trace/typing elements, restore the empty state
-    [...chat.children].forEach(el => {
-      if (el !== empty && el !== conversationControls && el !== conversationContextHint && el !== conversationStatus) el.remove();
-    });
-    if (!chat.contains(empty)) {
-      // Re-create the empty state node if it was removed
-      const div = document.createElement('div');
-      div.className = 'empty';
-      div.id = 'empty';
-      div.innerHTML = `
-        <div class="logo-lg"><img src="/logo.png" alt=""></div>
-        <p class="wake-hint" id="wake-hint" hidden></p>
-        <p>Use <b>Conversation</b> for hands-free chat without a wakeword. If rooms are available, choose this device's room when prompted so home commands target the right place.</p>`;
-      chat.appendChild(div);
-      loadWakeHint();
-    }
+    messages.replaceChildren();
+    conversationStatus.hidden = true;
     lastTs = 0;
     startupMessage = null;
     statsMsgs.clear();
@@ -182,22 +197,6 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     waiting = false;
     voiceBusy = false;
     syncButton();
-  };
-
-  // Show the Voice-mode instruction in the empty state, with the configured
-  // wakeword so the onboarding remains accurate after a settings change.
-  const loadWakeHint = async () => {
-    const hint = document.getElementById('wake-hint');
-    if (!hint) return;
-    try {
-      const r = await fetch('/config');
-      const { wakeword } = await r.json();
-      if (!wakeword) return;
-      hint.innerHTML = `Click <b>Voice</b>, then say <b>“${escapeHtml(wakeword)}”</b> to use the wakeword.`;
-      hint.hidden = false;
-    } catch (e) {
-      console.warn('config load failed', e);
-    }
   };
 
   const removeTyping = () => {
@@ -210,7 +209,7 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     typingEl = document.createElement('div');
     typingEl.className = 'typing';
     typingEl.innerHTML = '<span></span><span></span><span></span>';
-    chat.appendChild(typingEl);
+    messages.appendChild(typingEl);
     scrollEnd();
   };
 
@@ -273,7 +272,7 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     activeTraceSummary.textContent = 'trace';
     activeTraceGroup.appendChild(activeTraceSummary);
     if (alwaysDetail) activeTraceGroup.open = true;
-    chat.appendChild(activeTraceGroup);
+    messages.appendChild(activeTraceGroup);
     return activeTraceGroup;
   };
 
@@ -382,8 +381,6 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     // Stats patch (e.g. TTS time, known only after playback): merge into the
     // already-rendered assistant message keyed by ref_ts. Handled before the
     // dedup guard since it carries its own later ts.
-    if (ev.role === 'reset') { resetUI(); return; }
-    if (ev.role === 'conversation_loaded') { resetUI(); loadHistory(); return; }
     if (ev.role === 'conversation_storage_error') {
       showConversationStatus('Warning: this conversation could not be saved to disk. Do not rely on it surviving a restart.');
       return;
@@ -411,6 +408,14 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
       }
       return;
     }
+    if (ev.role === 'conversation_title') {
+      if (ev.conversation_id === conversationId) {
+        chatTitle.textContent = ev.title;
+        onSelectionChange(conversationId, conversationId);
+      }
+      return;
+    }
+    if (!['assistant', 'user', 'agent', 'context_reset'].includes(ev.role)) return;
     const isStartup = ev.role === 'assistant' && ev.source === 'startup';
     // The startup greeting is a permanent introduction, not a chronological
     // turn: history and SSE can arrive in either order, so never let its older
@@ -422,7 +427,15 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
       lastTs = ev.ts;
     }
     finishTyping();  // a new event ends any prior turn's animation
-    clearEmpty();
+
+    if (ev.role === 'context_reset') {
+      const notice = document.createElement('p');
+      notice.className = 'context-notice';
+      notice.textContent = 'Working context reset.';
+      messages.append(notice);
+      scrollEnd();
+      return;
+    }
 
     if (ev.role === 'agent') {
       if (ev.kind === 'observation' && ev.payload?.artifact) pendingArtifacts.push(ev.payload.artifact);
@@ -434,7 +447,10 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
       return;
     }
 
-    if (ev.role === 'user') { resetTraceGroup(); pendingArtifacts = []; }
+    if (ev.role === 'user') {
+      resetTraceGroup();
+      pendingArtifacts = [];
+    }
     if (ev.role === 'assistant') removeTyping();
 
     const wrap = document.createElement('div');
@@ -442,8 +458,9 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
 
     const bubble = document.createElement('div');
     bubble.className = 'bubble';
-    const text = ev.role === 'assistant'
-      ? naturalize(ev.content).replace(/<\|[^|>]+\|>/g, '').replace(BREEZE_AUDIO_TAG_RE, '').replace(/\s{2,}/g, ' ').trim()
+    if (ev.source === 'learn' && ev.language) bubble.lang = ev.language;
+    const text = ev.role === 'assistant' && ev.source !== 'learn'
+      ? naturalize(String(ev.content ?? '')).replace(/<\|[^|>]+\|>/g, '').replace(BREEZE_AUDIO_TAG_RE, '').replace(/\s{2,}/g, ' ').trim()
       : ev.content;
     const animate = ev.role === 'assistant' && ev.source === 'voice' && live && !!text;
     bubble.textContent = animate ? '' : text;
@@ -453,8 +470,14 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     const tag = document.createElement('span');
     const source = typeof ev.source === 'string' && ev.source ? ev.source : 'system';
     tag.className = `tag ${source}`;
-    tag.textContent = source;
+    tag.textContent = ev.input_mode === 'voice' && source === 'learn' ? 'Voice transcript' : source;
     meta.append(tag);
+    if (ev.role === 'user' && ev.attachment?.filename) {
+      const attached = document.createElement('span');
+      attached.className = 'tag attachment-tag';
+      attached.textContent = `Image: ${ev.attachment.filename}`;
+      meta.append(attached);
+    }
     if (ev.role === 'assistant' && ev.source === 'voice' && ev.tts_backend === 'higgs-gguf') {
       const credit = 'This audio was created with Boson AI\'s Higgs Audio — https://www.boson.ai/higgs-audio';
       const disclosure = document.createElement('span');
@@ -478,7 +501,7 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     time.textContent = fmtTime(ev.ts);
     meta.append(time);
 
-    if (ev.role === 'assistant' && text) {
+    if (ev.role === 'assistant' && text && ev.source !== 'learn') {
       const play = document.createElement('button');
       play.className = 'msg-play';
       play.type = 'button';
@@ -519,14 +542,14 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     wrap.append(...artifacts, bubble, meta);
     if (ev.role === 'assistant') pendingArtifacts = [];
     if (isStartup) {
-      conversationStatus.after(wrap);
+      messages.prepend(wrap);
       startupMessage = wrap;
     } else {
-      chat.appendChild(wrap);
+      messages.appendChild(wrap);
     }
     // The submit handler starts the thinking indicator before the SSE user
     // event arrives; move it after that user bubble rather than above it.
-    if (ev.role === 'user' && typingEl) chat.appendChild(typingEl);
+    if (ev.role === 'user' && typingEl) messages.appendChild(typingEl);
     if (ev.role === 'assistant' && ev.stats) attachStats(wrap, ev);
     if (animate) typeInto(bubble, text);
     scrollEnd();
@@ -547,7 +570,8 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
 
   const setLive = (on) => {
     statusDot.classList.toggle('live', !!on);
-    statusText.textContent = on ? 'live' : 'reconnecting';
+    statusText.textContent = on ? 'Connected' : 'Reconnecting';
+    statusText.parentElement.title = statusText.textContent;
   };
 
   const autosize = () => {
@@ -559,186 +583,159 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     input.style.height = Math.min(input.scrollHeight + 2, 140) + 'px';
   };
 
-  const loadHistory = async () => {
-    try {
-      const r = await fetch('/history');
-      if (!r.ok) throw new Error(`status ${r.status}`);
-      const items = await r.json();
-      if (lifetime.destroyed) return;
-      if (!items.length) return;
-      clearEmpty();
-      for (const ev of items) appendMessage(ev);
-    } catch (e) {
-      console.warn('history failed', e);
-    }
-  };
-
-  let conversationOffset = 0;
-  let conversationQuery = '';
-  let conversationLoading = false;
-  let conversationListVersion = 0;
-  const closeConversationPopovers = () => {
-    conversationMenu.hidden = true;
-    conversationList.hidden = true;
-    conversationMenuButton.setAttribute('aria-expanded', 'false');
-    conversationListVersion++;
-  };
-  const conversationRequest = async (url, options = {}) => {
-    const result = await fetch(url, options);
-    if (!result.ok) {
-      const body = await result.json().catch(() => ({}));
-      throw new Error(typeof body.detail === 'string' ? body.detail : 'Please try again.');
-    }
-    return result.json();
-  };
   const showConversationStatus = (message) => {
     conversationStatus.hidden = false;
     conversationStatus.textContent = message;
+    scrollEnd();
   };
-  const loadSavedPage = async (reset = false) => {
-    if (reset) {
-      conversationListVersion++;
-      conversationOffset = 0;
-      conversationItems.replaceChildren();
-      conversationList.scrollTop = 0;
+
+  const loadHistory = (minimumRevision = null) => {
+    if (minimumRevision !== null) {
+      if (revision !== null && minimumRevision <= revision) return;
+      requiredRevision = Math.max(requiredRevision, minimumRevision);
     }
-    if (conversationLoading || conversationOffset === null) return;
-    const version = conversationListVersion;
-    conversationLoading = true;
-    conversationMore.hidden = true;
-    conversationListStatus.textContent = 'Loading…';
-    try {
-      const data = conversationQuery
-        ? await conversationRequest('/conversations/search', {
-          method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ query: conversationQuery, offset: conversationOffset }),
-        })
-        : await conversationRequest(`/conversations?offset=${conversationOffset}`);
-      if (version !== conversationListVersion) return;
-      for (const item of data.conversations || []) {
-        const row = document.createElement('div');
-        row.className = 'conversation-item';
-        const load = document.createElement('button');
-        load.type = 'button'; load.className = 'conversation-load';
-        load.textContent = item.title || 'Conversation';
-        const date = document.createElement('small');
-        date.textContent = `${new Date(item.created_at * 1000).toLocaleString()} · ${item.id}`;
-        load.appendChild(date);
-        load.addEventListener('click', async () => {
-          let current = 'clear';
-          if (chat.querySelector('.msg.user')) {
-            if (window.confirm('Save the current conversation before loading this one?')) current = 'save';
-            else if (!window.confirm('Discard the current conversation and load the saved one?')) return;
+    if (historySync) return historySync;
+    historySync = (async () => {
+      try {
+        let state;
+        let attempts = 0;
+        do {
+          const response = await fetch('/history?state=true', { signal: lifetime.signal, cache: 'no-store' });
+          if (!response.ok) throw new Error(`status ${response.status}`);
+          state = await response.json();
+          if (lifetime.destroyed) return;
+          // A switch can reach SSE before an earlier history request returns.
+        } while (state.revision < requiredRevision && ++attempts < 3);
+        if (state.revision < requiredRevision) throw new Error('Outdated transcript');
+        if (revision !== null && state.revision !== revision) {
+          input.value = '';
+          clearAttachment();
+          autosize();
+        }
+        resetUI();
+        revision = state.revision;
+        conversationId = state.conversation_id;
+        chatTitle.textContent = state.title || 'New chat';
+        onSelectionChange(state.active_id, state.conversation_id);
+        for (const event of state.events) {
+          if (event.role !== 'thinking') appendMessage(event);
+        }
+        if (!state.persisted) appendMessage({ role: 'conversation_storage_error' });
+      } catch (error) {
+        if (!lifetime.destroyed) {
+          console.warn('history failed', error);
+          showConversationStatus('Could not load the transcript. Reconnecting…');
+          reconnect();
+        }
+      } finally {
+        historySync = null;
+        syncButton();
+        const events = pendingEvents;
+        pendingEvents = [];
+        if (!lifetime.destroyed) {
+          for (const event of events) {
+            if (event.revision === revision) appendMessage(event, true);
           }
-          try {
-            const loaded = await conversationRequest(`/conversations/${encodeURIComponent(item.id)}/load`, {
-              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ current }),
-            });
-            closeConversationPopovers();
-            resetUI();
-            await loadHistory();
-            const saved = loaded.saved
-              ? `Previous conversation saved ${new Date(loaded.saved.created_at * 1000).toLocaleString()} · ${loaded.saved.id}. ` : '';
-            showConversationStatus(`${saved}Conversation loaded. Older messages may be outside the assistant’s working context.`);
-          } catch (error) { conversationListStatus.textContent = `Could not load conversation: ${error.message}`; }
-        });
-        const remove = document.createElement('button');
-        remove.type = 'button'; remove.textContent = '🗑';
-        remove.setAttribute('aria-label', `Delete saved conversation ${item.title || item.id}`);
-        remove.addEventListener('click', async () => {
-          if (!window.confirm('Delete this saved conversation?')) return;
-          try {
-            await conversationRequest(`/conversations/${encodeURIComponent(item.id)}`, { method: 'DELETE' });
-            loadSavedPage(true);
-          } catch (error) { conversationListStatus.textContent = `Could not delete conversation: ${error.message}`; }
-        });
-        row.append(load, remove);
-        conversationItems.appendChild(row);
+        }
       }
-      conversationOffset = data.next_offset;
-      conversationMore.hidden = conversationOffset === null;
-      conversationListStatus.textContent = conversationItems.childElementCount ? '' : 'No saved conversations found.';
-    } catch (error) {
-      if (version === conversationListVersion) conversationListStatus.textContent = `Could not list conversations: ${error.message}`;
-    } finally {
-      conversationLoading = false;
-      if (version !== conversationListVersion && !conversationList.hidden) loadSavedPage();
-    }
+    })();
+    syncButton();
+    return historySync;
   };
-  lifetime.listen(conversationMenuButton, 'click', () => {
-    if (!conversationMenu.hidden || !conversationList.hidden) { closeConversationPopovers(); return; }
-    conversationMenu.hidden = false;
-    conversationMenuButton.setAttribute('aria-expanded', 'true');
-  });
-  lifetime.listen(document.getElementById('conversation-save'), 'click', async () => {
-    try {
-      const saved = await conversationRequest('/conversations', { method: 'POST' });
-      closeConversationPopovers();
-      showConversationStatus(`Conversation saved. ${new Date(saved.created_at * 1000).toLocaleString()} · ${saved.id}`);
-      conversationStatus.scrollIntoView({ block: 'nearest' });
-    } catch (error) { showConversationStatus(`Could not save conversation: ${error.message}`); }
-  });
-  lifetime.listen(document.getElementById('conversation-clear'), 'click', async () => {
-    if (!window.confirm('Clear the current conversation? Saved conversations, notes and reports will be kept.')) return;
-    try {
-      await conversationRequest('/reset', { method: 'POST' });
-      closeConversationPopovers();
-      resetUI();
-      showConversationStatus('Conversation cleared.');
-    } catch (error) { showConversationStatus(`Could not clear conversation: ${error.message}`); }
-  });
-  lifetime.listen(document.getElementById('conversation-list-open'), 'click', () => {
-    conversationMenu.hidden = true;
-    conversationList.hidden = false;
-    conversationSearch.value = '';
-    conversationQuery = '';
-    loadSavedPage(true);
-  });
-  lifetime.listen(document.getElementById('conversation-search-form'), 'submit', (event) => {
-    event.preventDefault(); conversationQuery = conversationSearch.value.trim(); loadSavedPage(true);
-  });
-  lifetime.listen(document.getElementById('conversation-search-clear'), 'click', () => {
-    conversationSearch.value = ''; conversationQuery = ''; loadSavedPage(true);
-  });
-  lifetime.listen(conversationMore, 'click', () => loadSavedPage());
-  lifetime.listen(conversationList, 'scroll', () => {
-    if (conversationList.scrollHeight - conversationList.scrollTop - conversationList.clientHeight < 50) loadSavedPage();
-  });
-  lifetime.listen(document, 'click', (event) => {
-    if (!conversationControls.contains(event.target)) closeConversationPopovers();
-  });
-  lifetime.listen(document, 'keydown', (event) => {
-    if (event.key === 'Escape') closeConversationPopovers();
-  });
+
+  const reconnect = () => {
+    if (!stream) return;
+    setLive(false);
+    stream.close();
+    stream = null;
+    lifetime.setTimeout(startStream, 2000);
+  };
 
   const startStream = () => {
     if (lifetime.destroyed) return;
     stream?.close();
-    const es = stream = new EventSource('/stream');
-    es.onopen = () => setLive(true);
+    const es = stream = new EventSource(`/stream?state=true&tab=${tab}`);
+    es.onopen = () => {
+      if (stream !== es) return;
+      setLive(true);
+      requiredRevision = 0;
+      loadHistory();
+      onHistoryChange();
+      onExclusiveChange();
+    };
     es.onmessage = (e) => {
-      if (!e.data) return;
-      try { appendMessage(JSON.parse(e.data), true); } catch (err) { console.warn(err); }
+      if (!e.data || stream !== es) return;
+      try {
+        const event = JSON.parse(e.data);
+        if (event.role === 'conversation_title') onHistoryChange();
+        if (event.role === 'exclusive_changed') {
+          onExclusiveChange();
+        } else if (event.role === 'conversation_history_changed') {
+          onHistoryChange();
+        } else if (event.role === 'reset' || event.role === 'conversation_loaded') {
+          loadHistory(event.revision);
+          onHistoryChange();
+        } else if (historySync || event.revision > revision) {
+          pendingEvents.push(event);
+          loadHistory(event.revision);
+        } else if (event.revision === revision) {
+          appendMessage(event, true);
+        }
+      } catch (err) { console.warn(err); }
     };
-    es.onerror = () => {
-      setLive(false);
-      es.close();
-      lifetime.setTimeout(startStream, 2000);
-    };
+    es.onerror = () => { if (stream === es) reconnect(); };
   };
 
   lifetime.listen(input, 'input', autosize);
+  lifetime.listen(attachmentAdd, 'click', () => {
+    attachmentRevision = revision;
+    attachmentFile.click();
+  });
+  lifetime.listen(attachmentFile, 'change', () => {
+    const file = attachmentFile.files[0];
+    attachmentFile.value = '';
+    if (!file || attachmentRevision !== revision || attachmentAdd.disabled) return;
+    if (file.size > 8 * 1024 * 1024) {
+      showConversationStatus('The image is larger than 8 MiB.');
+      return;
+    }
+    if (file.type && !['image/png', 'image/jpeg'].includes(file.type)) {
+      showConversationStatus('Choose a PNG or JPEG image.');
+      return;
+    }
+    clearAttachment();
+    attachment = { file, previewUrl: URL.createObjectURL(file) };
+    attachmentPreview.src = attachment.previewUrl;
+    attachmentName.textContent = file.name;
+    attachmentDraft.hidden = false;
+    conversationStatus.hidden = true;
+    input.focus();
+  });
+  lifetime.listen(attachmentRemove, 'click', () => {
+    clearAttachment();
+    attachmentAdd.focus();
+  });
   lifetime.listen(input, 'keydown', (e) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       form.requestSubmit();
     }
   });
 
-  const postChat = async (text) => {
+  const postChat = async (text, image = null, signal = undefined) => {
+    const fields = { text, ...getChatContext(), conversation_revision: revision };
+    let body = JSON.stringify(fields);
+    let headers = { 'Content-Type': 'application/json' };
+    if (image) {
+      body = new FormData();
+      for (const [key, value] of Object.entries(fields)) {
+        if (value != null) body.append(key, value);
+      }
+      body.append('image', image.file);
+      headers = undefined;
+    }
     const response = await fetch('/chat', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ text, ...getChatContext() }),
+      method: 'POST', headers, body, signal,
     });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
@@ -748,24 +745,53 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
 
   lifetime.listen(form, 'submit', async (e) => {
     e.preventDefault();
+    if (locked) return;
+    if (practice) {
+      if (!practiceAvailable || revision === null || historySync) return;
+      const text = input.value.trim();
+      if (!text) return;
+      input.value = '';
+      autosize();
+      const submittedRevision = revision;
+      try {
+        await submitPractice(text);
+      } catch {
+        if (revision === submittedRevision && !input.value) { input.value = text; autosize(); }
+      }
+      if (!input.disabled) input.focus();
+      return;
+    }
     // While working, the button is a stop button (and Enter stops too).
     if (waiting || voiceBusy) { doStop(); return; }
+    if (revision === null || historySync || imageRequest) return;
     const text = input.value.trim();
     if (!text) return;
+    const image = attachment;
+    const controller = image ? new AbortController() : null;
+    imageRequest = controller;
+    conversationStatus.hidden = true;
     waiting = true;
     syncButton();
     input.value = '';
     autosize();
     showTyping();
+    const submittedRevision = revision;
     try {
-      await postChat(text);
+      await postChat(text, image, controller?.signal);
+      if (image && image === attachment) clearAttachment();
     } catch (err) {
-      console.error(err);
-      appendMessage({ role: 'assistant', content: err.message, source: 'text', ts: Date.now() / 1000 });
+      if (lifetime.destroyed || submittedRevision !== revision) return;
+      if (err.name !== 'AbortError') showConversationStatus(err.message);
+      if (!input.value) { input.value = text; autosize(); }
       removeTyping();
       waiting = false;
       syncButton();
       input.focus();
+    } finally {
+      if (controller && imageRequest === controller) {
+        imageRequest = null;
+        syncButton();
+      }
     }
   });
   // Reflect the configured preference onto every rendered turn.
@@ -777,34 +803,31 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
   applyDetailPref();
 
   async function submitCommand(text, button) {
-    if (waiting || voiceBusy || lifetime.destroyed) return;
+    if (locked || practice || waiting || voiceBusy || revision === null || historySync || lifetime.destroyed) return;
+    conversationStatus.hidden = true;
     button.disabled = true;
     waiting = true;
     syncButton();
     showTyping();
+    const submittedRevision = revision;
     try {
       await postChat(text);
     } catch (err) {
-      console.error(err);
-      appendMessage({ role: 'assistant', content: err.message, source: 'text', ts: Date.now() / 1000 });
+      if (lifetime.destroyed || submittedRevision !== revision) return;
+      showConversationStatus(err.message);
       removeTyping();
       waiting = false;
       syncButton();
     } finally { button.disabled = false; }
   }
   lifetime.listen(document, 'visibilitychange', finishTyping);
-  const start = async () => {
+  const start = () => {
     syncButton();
-    await loadWakeHint();
-    if (lifetime.destroyed) return;
-    await loadHistory();
-    try {
-      const status = await conversationRequest('/conversations/status');
-      if (status.persisted === false) showConversationStatus('Warning: this conversation could not be saved to disk. Do not rely on it surviving a restart.');
-    } catch (e) { console.warn('conversation storage status failed', e); }
-    if (!lifetime.destroyed) startStream();
+    startStream();
   };
   const destroy = () => {
+    imageRequest?.abort();
+    clearAttachment();
     lifetime.destroy();
     stream?.close();
     stream = null;
@@ -821,8 +844,21 @@ export function createChatUI({ connectSpeaker, onThinking, getChatContext = () =
     start,
     destroy,
     setVoiceBusy,
+    setImageAttachments(available, external) {
+      if (canAttachImage === available && externalImages === external) return;
+      canAttachImage = available;
+      externalImages = external;
+      syncButton();
+    },
+    setPractice({ learning, locked: unavailable, available }) {
+      practice = learning;
+      locked = unavailable;
+      practiceAvailable = available;
+      syncButton();
+    },
     isTextTurnActive: () => waiting,
-    clearEmpty,
-    scrollEnd,
+    loadHistory,
+    focusComposer: () => input.focus(),
+    focusTranscript: () => chatTitle.focus({ preventScroll: true }),
   };
 }

@@ -7,11 +7,7 @@ hard-fail gate just before bytes start flowing. The user clicked
 download itself produces a less-specific error.
 """
 
-import sys
-from pathlib import Path
 from unittest.mock import patch
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from server import preflight as pf  # noqa: E402
 

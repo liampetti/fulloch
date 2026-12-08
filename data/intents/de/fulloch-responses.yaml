@@ -227,6 +227,7 @@ responses:
   agent_no_progress: {success: ["Nach einer Korrektur kam ich nicht weiter; der Plan wiederholte sich ohne neues Ergebnis."]}
   agent_failed: {success: ["Entschuldigung, ich konnte das nicht abschließen."]}
   agent_research_unavailable: {success: ["Die Hintergrundrecherche ist derzeit nicht verfügbar; ich habe keine Untersuchung eingereiht."]}
+  research_request_clarification: {success: ["Möchtest du einen Recherchebericht? Wenn ja, sag mir, welches Thema ich untersuchen soll."]}
   satellite_unavailable: {success: ["Zurzeit ist kein Sprachsatellit verfügbar."]}
   satellite_target_not_found: {success: ["Kein verbundener Sprachsatellit heißt {target}."]}
   satellite_target_ambiguous: {success: ["Mehrere verbundene Satelliten passen zu {target}: {names}."]}
@@ -416,6 +417,7 @@ responses:
   calc_date_of: {success: ["Das fällt auf {date}."]}
   calc_conversion: {success: ["{source} entsprechen {result}."]}
   spotify_playing_music: {success: ["Musik wird auf Spotify abgespielt."]}
+  sing_song_as_lyrics: {success: ["Ich kann dir ein kleines Lied vorlesen: Der Mond scheint hell, die Nacht ist still. Ein Stern tanzt, wie er tanzen will. Summ leise mit, dann hörst du sie, die kleine Nachtmelodie."]}
   spotify_playing_playlist: {success: ["Deine Playlist '{name}' wird abgespielt."]}
   spotify_playing_artist: {success: ["{name} wird auf Spotify abgespielt."]}
   spotify_playing_track: {success: ["{name} von {artist} wird abgespielt."]}
@@ -450,6 +452,7 @@ responses:
   finance_missing_rate: {success: ["Ich habe {base}/{quote} abgerufen, aber der Anbieter hat keinen numerischen Kurs geliefert."]}
   finance_empty_watchlist: {success: ["Es ist keine Finanzbeobachtungsliste eingerichtet."]}
   finance_watchlist_failed: {success: ["Ich konnte die eingerichtete Beobachtungsliste nicht abrufen."]}
+  finance_watchlist_partial: {success: ["Kurse für {received} von {total} Symbolen auf der Beobachtungsliste abgerufen. Nicht verfügbar: {symbols}."]}
   finance_market_failed: {success: ["Ich konnte keinen breiten Marktüberblick abrufen."]}
   weather_history_missing: {success: ["Für {target} wurde am {date} kein Wetterverlauf aufgezeichnet."]}
   weather_history_unusable: {success: ["Für den {date} wurden keine verwendbaren Wetterdaten gefunden."]}

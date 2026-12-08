@@ -36,6 +36,18 @@ def test_packaged_release_is_valid():
     assert "nvs.bin" not in images
 
 
+def test_respeaker_release_is_distinct_and_fits_8mb():
+    manifest, images = satellite_usb.load_profile_release("respeaker-lite")
+    assert manifest["board"] == "respeaker_lite"
+    assert manifest["flash_size"] == 0x800000
+    assert manifest["nvs"] == {"offset": 0x9000, "size": 0x10000, "bundle_schema_version": 1}
+    assert "nvs.bin" not in images
+    with pytest.raises(satellite_usb.ArtifactError):
+        satellite_usb.load_release(satellite_usb.RESPEAKER_RELEASE)
+    with pytest.raises(satellite_usb.ArtifactError):
+        satellite_usb.load_release(satellite_usb.DEFAULT_RELEASE, profile="respeaker-lite")
+
+
 def test_firmware_release_matches_satellite_repository_when_available():
     sibling = Path(__file__).resolve().parents[2] / "local-satellite"
     if not sibling.is_dir():

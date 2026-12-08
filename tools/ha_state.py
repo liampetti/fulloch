@@ -6,11 +6,16 @@ Uses ha_client as the single owner of configuration and resolution state.
 import datetime as _dt
 import logging
 import math
+import re
 from collections import Counter
 from typing import Optional
 
 import utils.local_time as _local_tz
-from core.satellite_context import current_response_language
+from core.satellite_context import (
+    current_conversation_id,
+    current_response_language,
+    get_current_assistant,
+)
 from utils.response_language import response as localized_response
 
 from . import ha_client as client
@@ -40,6 +45,16 @@ def get_temperature(entity: str) -> str:
             'office thermostat'). Tries climate zones first, then
             temperature sensors named '{entity} temperature'.
     """
+    # A room/floor question should consider its sensors; explicit device names
+    # still retain the existing single-entity behavior.
+    if (
+        entity.lower().strip() in {"outside", "outdoor", "outdoors", "exterior"}
+        or client._resolve_area(entity) is not None
+        or client._resolve_floor(entity) is not None
+    ):
+        from .ha_measurements import get_area_measurements
+
+        return get_area_measurements(entity, "temperature")
     suffixes = ("temperature", "temp", "thermostat", "climate")
     entity_id = client._resolve_with_variants(entity, suffixes, ("climate", "sensor"))
     if entity_id is None:
@@ -56,7 +71,7 @@ def get_temperature(entity: str) -> str:
     # not meaningful as a "target" on a plain sensor, so only read it as one
     # for climate zones.
     target = attrs.get("temperature") if entity_id.startswith("climate.") else None
-    temp = current if current is not None else target
+    temp = current
     if temp is None:
         # Temperature sensors put the reading in `state`
         raw = state.get("state")
@@ -479,7 +494,9 @@ def get_entity_state(entity: str) -> str:
     ),
     aliases=["list_area_entities", "ha_list_entities", "area_entities", "what_is_in"],
 )
-def list_entities_in_area(area: str, domain: Optional[str] = None) -> str:
+def list_entities_in_area(
+    area: str, domain: Optional[str] = None, *, report_details: bool = False,
+) -> str:
     """List the entities Home Assistant has registered in an area or floor. 5 max, then "amongst others" if more exist.
 
     Args:
@@ -506,11 +523,17 @@ def list_entities_in_area(area: str, domain: Optional[str] = None) -> str:
     )
     if not entity_ids:
         scoped = f"{_spoken_domain(domain)} " if domain else ""
-        return localized_response("area_no_entities", scope=scoped, area=area_name)
-
-    names = sorted({client._friendly_for(eid) for eid in entity_ids}, key=str.lower)
-    return localized_response("area_has_entities", area=area_name, names=", ".join(names[:5]),
-                              more=localized_response("area_among_others") if len(names) > 5 else "")
+        text = localized_response("area_no_entities", scope=scoped, area=area_name)
+    else:
+        names = sorted({client._friendly_for(eid) for eid in entity_ids}, key=str.lower)
+        text = localized_response("area_has_entities", area=area_name, names=", ".join(names[:5]),
+                                  more=localized_response("area_among_others") if len(names) > 5 else "")
+    if report_details:
+        return ArtifactText(text, {
+            "type": "area_entity_inventory", "area": area_name,
+            "entities": [{"id": eid, "name": client._friendly_for(eid)} for eid in sorted(set(entity_ids))],
+        })
+    return text
 
 
 @client.tool(
@@ -590,7 +613,7 @@ def _temperature_unit(attrs: dict) -> str:
 
 
 def _spoken_temperature_unit(attrs: dict) -> str:
-    return localized_response("weather_fahrenheit" if "F" in (attrs.get("temperature_unit") or "").upper()
+    return localized_response("weather_fahrenheit" if "F" in (attrs.get("temperature_unit") or attrs.get("unit_of_measurement") or "").upper()
                               else "weather_celsius")
 
 
@@ -938,7 +961,7 @@ def _parse_history_end(end: Optional[str], default_end_dt):
 
 
 def _fetch_history_states(
-    entity_id: str, start_dt, end_dt, *, include_attributes: bool = False
+    entity_id: str, start_dt, end_dt, *, include_attributes: bool = False, full: bool = False,
 ) -> list:
     """GET /api/history/period for one entity; return its list of state dicts.
 
@@ -948,8 +971,9 @@ def _fetch_history_states(
     params = {
         "end_time": end_dt.isoformat(),
         "filter_entity_id": entity_id,
-        "minimal_response": "true",
     }
+    if not full:
+        params["minimal_response"] = "true"
     if not include_attributes:
         params["no_attributes"] = "true"
     response = client._get(f"/api/history/period/{start_dt.isoformat()}", params=params)
@@ -958,6 +982,83 @@ def _fetch_history_states(
     if not history or not history[0]:
         return []
     return history[0]
+
+
+def _history_intervals(states, start, end):
+    """Yield recorder rows with in-window durations, using attribute-change times."""
+    points = []
+    for state in states:
+        try:
+            stamp = client._normalise_ha_timestamp(state.get("last_updated") or state.get("last_changed"))
+        except (TypeError, ValueError, AttributeError):
+            continue
+        points.append((stamp.astimezone(_dt.timezone.utc), state))
+    points.sort(key=lambda point: point[0])
+    start, end = start.astimezone(_dt.timezone.utc), end.astimezone(_dt.timezone.utc)
+    for index, (stamp, state) in enumerate(points):
+        stop = points[index + 1][0] if index + 1 < len(points) else end
+        duration = (min(stop, end) - max(stamp, start)).total_seconds()
+        if duration > 0:
+            yield state, duration
+
+
+def climate_history_entities(question: str, proposed: list[str]) -> list[str]:
+    """Prefer named equipment, then HA's preferred or whole-home climate entities."""
+    from core.report_grounding import CLIMATE_DEVICE
+
+    if not client.HA_TOKEN:
+        return []
+    client._ensure_loaded()
+    candidates = sorted(set(client._ENTITY_CAPABILITIES.get("domain:climate", ())) - client._DENIED_ENTITIES)
+    if len(candidates) <= 1:
+        return candidates
+
+    def normalized(text):
+        return re.sub(r"\W+", " ", CLIMATE_DEVICE.sub(" hvac ", text.casefold().replace("_", " "))).strip()
+
+    wording = f" {normalized(question)} "
+    names = {eid: normalized(client._friendly_for(eid)) for eid in candidates}
+    named = [
+        eid for eid, name in names.items()
+        if eid in question.casefold() or (name != "hvac" and "hvac" in name.split() and f" {name} " in wording)
+    ]
+    resolved = [client._resolve_entity(name, domain="climate") for name in proposed]
+    resolved = [eid for eid in resolved if eid in names]
+    preferred = [eid for eid in candidates if eid in client._PREFERRED_ENTITIES]
+    central = [
+        eid for eid, name in names.items()
+        if re.fullmatch(r"(?:(?:whole )?(?:home|house)|central) hvac(?: system| unit)?", name)
+    ]
+    return named or resolved or preferred or central or candidates
+
+
+def _climate_history(entity_id, states, start, end):
+    modes, actions = Counter(), Counter()
+    starts = 0
+    previous = None
+    inactive = {"off", "idle", "fan"}
+    unknown = {None, "", "unknown", "unavailable"}
+    for row, duration in _history_intervals(states, start, end):
+        mode = row.get("state")
+        action = (row.get("attributes") or {}).get("hvac_action")
+        if mode not in unknown:
+            modes[mode] += duration
+        if mode not in unknown and action not in unknown:
+            actions[action] += duration
+            starts += previous in inactive and action not in inactive
+        previous = action if mode not in unknown else None
+
+    def hours(values):
+        return {key: round(seconds / 3600, 2) for key, seconds in sorted(values.items())}
+
+    modes, actions = hours(modes), hours(actions)
+    friendly = client._friendly_for(entity_id)
+    text = f"{friendly}: estimated hours by selected mode {modes}." if modes else f"{friendly}: no usable recorded mode history."
+    if actions:
+        text += f" Estimated hours by recorded HVAC action {actions}; observed transitions to active operation: {starts}."
+    else:
+        text += " No HVAC action was recorded; selected modes do not measure actual runtime."
+    return ArtifactText(text, {"type": "climate_history"})
 
 
 def _temperature_history_artifact(
@@ -1060,15 +1161,9 @@ def _light_history_artifact(friendly: str, states: list, current: object) -> dic
 @client.tool(
     name="get_entity_history",
     description=(
-        "When a Home Assistant entity changed state — any entity, plus "
-        "Fulloch's own conversation sensors 'sensor.fulloch_last_utterance' "
-        "(what was said) and 'sensor.fulloch_last_response' (what Fulloch "
-        "replied). start/end take an ISO date (whole-day window) or datetime. "
-        "Omit start for a recent-history question like 'when was X last on' — "
-        "it defaults to the last 7 days. end defaults to end-of-day for a date "
-        "start, or start+2h for a datetime start. Returns the state changes in "
-        "the window; answer the user's actual question from them (e.g. for 'when "
-        "did X last turn on' give just the most recent on)."
+        "Read recorded state changes for a Home Assistant entity by friendly name or ID. "
+        "start/end take an ISO date or datetime. Omit start for recent history (last 7 days). "
+        "With an explicit start, end defaults to end-of-day for a date or start+2h for a datetime."
     ),
     aliases=["entity_history", "check_history", "light_history"],
 )
@@ -1076,6 +1171,8 @@ def get_entity_history(
     entity: str,
     start: Optional[str] = None,
     end: Optional[str] = None,
+    *,
+    report_details: bool = False,
 ) -> str:
     """Return state-change history for a HA entity over a time window.
 
@@ -1123,12 +1220,48 @@ def get_entity_history(
         end_dt = now
 
     try:
+        domain = client._domain_of(entity_id)
+        climate_report = report_details and domain == "climate"
+        history_options = {"include_attributes": climate_report or domain == "light"}
+        if climate_report:
+            history_options["full"] = True
         states = _fetch_history_states(
-            entity_id, start_dt, end_dt, include_attributes=client._domain_of(entity_id) == "light"
+            entity_id, start_dt, end_dt, **history_options
         )
     except Exception as e:
         logger.warning(f"HA history query for {entity_id} failed: {e}")
         return "Reactive question: " + localized_response("history_fetch_failed", target=entity) + " Tell the user there was an error."
+
+    if climate_report:
+        return _climate_history(entity_id, states, start_dt, end_dt)
+
+    if report_details:
+        limit = 15
+        observations = []
+        preceding_state = None
+        unparsed = 0
+        for item in states[-limit:]:
+            value = item.get("last_changed") or item.get("last_updated")
+            try:
+                timestamp = client._normalise_ha_timestamp(value)
+            except (ValueError, TypeError, AttributeError):
+                unparsed += 1
+                continue
+            observation = {"time": timestamp.isoformat(), "state": item.get("state", "unknown")}
+            if timestamp < start_dt:
+                preceding_state = observation
+            elif timestamp <= end_dt:
+                observations.append(observation)
+        return ArtifactText(
+            f"{client._friendly_for(entity_id)}: {len(observations)} dated observations were retained "
+            f"from {len(states)} returned records. Recorder continuity is not known.",
+            {
+                "type": "entity_history_records", "entity": entity_id,
+                "start": start_dt.isoformat(), "end": end_dt.isoformat(),
+                "count": len(states), "truncated": len(states) > limit or unparsed > 0,
+                "preceding_state": preceding_state, "observations": observations,
+            },
+        )
 
     if not states:
         if start and start.strip():
@@ -1198,7 +1331,7 @@ def get_entity_history(
 @client.tool(
     name="get_conversation_history",
     description=(
-        "Recall an earlier conversation — both the user's questions and your "
+        "Recall earlier turns from this conversation — both the user's questions and your "
         "own replies, interleaved — when the turns are NOT already in the "
         "current chat history. start/end take an ISO date (whole day) or "
         "datetime; end defaults to end-of-day for a date start, or start+2h "
@@ -1213,7 +1346,8 @@ def get_conversation_history(start: str, end: Optional[str] = None) -> str:
     agent loop re-plans and SUMMARISES the topics rather than reading the
     raw timestamped list back line by line.
     """
-    if not client.HA_TOKEN:
+    chat_id = current_conversation_id.get()
+    if not chat_id and not client.HA_TOKEN:
         return localized_response("ha_not_configured", "error")
 
     try:
@@ -1226,6 +1360,24 @@ def get_conversation_history(start: str, end: Optional[str] = None) -> str:
     if end_dt > now:
         end_dt = now
 
+    if chat_id:
+        from core.turn_history import visible_chat_messages
+
+        events = []
+        transcript = getattr(get_current_assistant(), "_chat_events_provider", None)
+        user_label = localized_response("history_user")
+        start_ts, end_ts = start_dt.timestamp(), end_dt.timestamp()
+        window = [
+            event for event in (transcript(chat_id) if transcript else ())
+            if isinstance(event.get("ts"), (int, float)) and start_ts <= event["ts"] <= end_ts
+        ]
+        messages = list(visible_chat_messages(reversed(window)))
+        for message in reversed(messages):
+            when = _dt.datetime.fromtimestamp(message["ts"], now.tzinfo)
+            speaker = user_label if message["role"] == "user" else "Fulloch"
+            events.append(({"state": message["content"], "last_changed": when.isoformat()}, speaker))
+        return _format_conversation_history(events, start, end)
+
     try:
         user_states = _fetch_history_states("sensor.fulloch_last_utterance", start_dt, end_dt)
         bot_states = _fetch_history_states("sensor.fulloch_last_response", start_dt, end_dt)
@@ -1236,6 +1388,10 @@ def get_conversation_history(start: str, end: Optional[str] = None) -> str:
     # Merge both sensors into a single timeline tagged by speaker, then sort
     # by timestamp so each user question sits next to the reply it drew.
     events = [(s, localized_response("history_user")) for s in user_states] + [(s, "Fulloch") for s in bot_states]
+    return _format_conversation_history(events, start, end)
+
+
+def _format_conversation_history(events, start, end):
     events.sort(
         key=lambda it: client._normalise_ha_timestamp(
             it[0].get("last_changed") or it[0].get("last_updated") or ""
@@ -1291,7 +1447,7 @@ def get_conversation_history(start: str, end: Optional[str] = None) -> str:
     transcript = "\n".join(lines)
     return (
         "Reactive question: " + localized_response("history_transcript_intro") + " Summarise for the user what "
-        "was discussed, grouped by topic, in a sentence or two — do NOT read it "
-        "back line by line, and do NOT re-research those topics with another "
+        "was discussed, grouped by topic, in a sentence or two. If asked for specific wording, "
+        "quote the relevant message. Do NOT re-research those topics with another "
         "tool.\n" + transcript
     )

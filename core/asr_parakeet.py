@@ -167,12 +167,12 @@ class ParakeetLiveWorker:
 
     def _generation(self, satellite_id) -> int:
         with self._generation_lock:
-            return self._generations[satellite_id]
+            return self._generations.get(satellite_id, 0)
 
     def _is_current(self, satellite_id, generation, capture_id=None) -> bool:
         with self._generation_lock:
-            return self._generations[satellite_id] == generation and (
-                capture_id is None or capture_id > self._retired_captures[satellite_id]
+            return self._generations.get(satellite_id, 0) == generation and (
+                capture_id is None or capture_id > self._retired_captures.get(satellite_id, 0)
             )
 
     def is_current_result(self, satellite_id, result) -> bool:

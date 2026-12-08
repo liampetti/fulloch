@@ -1,0 +1,58 @@
+# Spanish command candidates. Device targets are resolved and checked before use.
+light_clarification:
+  bare: '\s*(?:la\s+|las\s+)?lu(?:z|ces)\s*[¿?¡!.]*\s*'
+  on: '\s*(?:encender|enciende|encendida|encendidas)\s*[.!?]*\s*'
+  off: '\s*(?:apagar|apaga|apagada|apagadas)\s*[.!?]*\s*'
+  room: '\s*(?P<room>[\w ]+?)\s*[.!?]*\s*'
+  question: '¿Enciendo o apago la luz?'
+  missing_room: '¿En qué habitación?'
+commands:
+  - {operation: time, pattern: '\s*¿?\s*(?:qué hora es|qué horas son)\s*[?.!]*\s*'}
+  - {operation: date, pattern: '\s*¿?\s*(?:qué fecha es hoy|cuál es la fecha de hoy|qué día es hoy)\s*[?.!]*\s*'}
+  - {operation: weather, pattern: '\s*¿?\s*(?:qué tiempo hace|cómo está el tiempo|cuál es el pronóstico del tiempo)\s*[?.!]*\s*'}
+  - {operation: pause, pattern: '\s*(?:pausa|detén|para)\s+(?:la\s+)?música\s*[.!?]*\s*'}
+  - {operation: resume, pattern: '\s*(?:reanuda|continúa)\s+(?:la\s+)?música\s*[.!?]*\s*'}
+  - {operation: skip, pattern: '\s*(?:siguiente canción|salta (?:la canción|esta canción))\s*[.!?]*\s*'}
+  - {operation: play, pattern: '\s*(?:pon|reproduce)\s+(?P<query>.+?)\s*[.!?]*\s*'}
+  - {operation: volume_up, pattern: '\s*(?:más alto|sube el volumen)\s*[.!?]*\s*'}
+  - {operation: volume_down, pattern: '\s*(?:más bajo|baja el volumen)\s*[.!?]*\s*'}
+  - {operation: timer, pattern: '\s*(?:pon|inicia|ajusta)\s+(?:un\s+)?temporizador\s+(?:de|para)\s+(?P<duration>.+?)\s*[.!?]*\s*'}
+  - {operation: timer_cancel, pattern: '\s*(?:cancela|detén|para)\s+(?:el\s+)?temporizador\s*[.!?]*\s*'}
+  - {operation: timer_status, pattern: '\s*¿?\s*(?:cuánto tiempo queda en el temporizador|estado del temporizador)\s*[?.!]*\s*'}
+  - {operation: light_on, pattern: '\s*enciende\s+(?:la\s+|las\s+)?(?:luz|luces)\s*[.!?]*\s*'}
+  - {operation: light_off, pattern: '\s*apaga\s+(?:la\s+|las\s+)?(?:luz|luces)\s*[.!?]*\s*'}
+  - {operation: light_dim, pattern: '\s*(?:atenúa|baja)\s+(?:la\s+|las\s+)?(?:luz|luces)\s*[.!?]*\s*'}
+  - {operation: light_brighten, pattern: '\s*(?:aumenta|sube)\s+(?:la\s+|las\s+)?(?:luz|luces)\s*[.!?]*\s*'}
+  - {operation: light_on, pattern: '\s*enciende\s+(?:la\s+|las\s+)?(?:luz|luces)\s+(?:de|en)\s+(?:la\s+|el\s+)?(?P<area>.+?)\s*[.!?]*\s*'}
+  - {operation: light_off, pattern: '\s*apaga\s+(?:la\s+|las\s+)?(?:luz|luces)\s+(?:de|en)\s+(?:la\s+|el\s+)?(?P<area>.+?)\s*[.!?]*\s*'}
+  - {operation: light_brightness, pattern: '\s*(?:ajusta|pon)\s+(?:la\s+)?(?:luz|luminosidad)\s+(?:al|a)\s+(?P<value>\d{1,3})\s*(?:por ciento|%)\s*[.!?]*\s*'}
+  - {operation: lock, pattern: '\s*(?:bloquea|cierra con llave)\s+(?:la\s+|el\s+)?(?P<name>.+?)\s*[.!?]*\s*'}
+  - {operation: unlock, pattern: '\s*(?:desbloquea|abre con llave)\s+(?:la\s+|el\s+)?(?P<name>.+?)\s*[.!?]*\s*'}
+  - {operation: cover_open, pattern: '\s*abre\s+(?:la\s+|el\s+|las\s+|los\s+)?(?P<name>.+?)\s*[.!?]*\s*'}
+  - {operation: cover_close, pattern: '\s*cierra\s+(?:la\s+|el\s+|las\s+|los\s+)?(?P<name>.+?)\s*[.!?]*\s*'}
+  - {operation: light_color, value: red, pattern: '\s*pon\s+(?:la\s+|el\s+|las\s+|los\s+)?(?P<name>.+?)\s+en\s+rojo\s*[.!?]*\s*'}
+  - {operation: light_color, value: blue, pattern: '\s*pon\s+(?:la\s+|el\s+|las\s+|los\s+)?(?P<name>.+?)\s+en\s+azul\s*[.!?]*\s*'}
+  - {operation: light_color, value: green, pattern: '\s*pon\s+(?:la\s+|el\s+|las\s+|los\s+)?(?P<name>.+?)\s+en\s+verde\s*[.!?]*\s*'}
+  - {operation: light_color, value: yellow, pattern: '\s*pon\s+(?:la\s+|el\s+|las\s+|los\s+)?(?P<name>.+?)\s+en\s+amarillo\s*[.!?]*\s*'}
+  - {operation: light_color, value: white, pattern: '\s*pon\s+(?:la\s+|el\s+|las\s+|los\s+)?(?P<name>.+?)\s+en\s+blanco\s*[.!?]*\s*'}
+  - {operation: area_lights_on, pattern: '\s*¿?\s*qué luces están encendidas en (?:la\s+|el\s+)?(?P<area>.+?)\s*[?.!]*\s*'}
+  - {operation: area_lights_off, pattern: '\s*¿?\s*qué luces están apagadas en (?:la\s+|el\s+)?(?P<area>.+?)\s*[?.!]*\s*'}
+  - {operation: deep_think, pattern: '\s*(?:piensa|reflexiona)\s+(?:bien\s+)?sobre\s+(?P<topic>.+?)\s*[.!?]*\s*'}
+  - {operation: satellite_message, pattern: '\s*di(?:le)?\s+a\s+(?P<target>.+?)\s+que\s+(?P<message>.+?)\s*[.!?]*\s*'}
+  - operation: currency
+    pattern: '\s*(?P<amount>\d+(?:[.,]\d+)?)\s+(?P<base>euros?|usd|aud|eur)\s+a\s+(?P<quote>euros?|usd|aud|eur)\s*[.!?]*\s*'
+    value: {euro: EUR, euros: EUR}
+hassil:
+  local:
+    HassMediaSearchAndPlay: ['(pon|reproduce) {search_query}']
+    FullochVolumeUp: ['más alto', 'sube [el] volumen']
+    FullochVolumeDown: ['más bajo', 'baja [el] volumen']
+  light_level:
+    FullochDimLights: ['(atenúa|baja) [la|las] (luz|luces)', 'atenúa [la|el|las|los] {name}']
+    FullochBrightenLights: ['(sube|aumenta) [la|las] (luz|luces)', 'aumenta [la|el|las|los] {name}']
+followups:
+  - {pattern: '\s*(?:al\s+)?(?P<value>\d{1,3})\s*(?:por ciento|%)\s*[.!?]*\s*', operation: brightness, value: capture}
+  - {pattern: '\s*(?:súbelas|auméntalas)\s*[.!?]*\s*', operation: brightness_step, value: 20}
+  - {pattern: '\s*(?:bájalas|atenúalas)\s*[.!?]*\s*', operation: brightness_step, value: -20}
+  - {pattern: '\s*enciéndelas\s*[.!?]*\s*', operation: on}
+  - {pattern: '\s*apágalas\s*[.!?]*\s*', operation: off}

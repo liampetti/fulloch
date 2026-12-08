@@ -21,10 +21,8 @@ def _match(label: str, pattern: re.Pattern, command: str):
     return match
 
 
-# "play" is an ordinary English word ("...games I can play with my daughter"),
-# so this MUST anchor to the start of the command — an unanchored search grabs
-# a mid-sentence "play" and routes a web-search request to play_song. Only an
-# optional polite prefix may precede the verb ("please play the Beatles").
+# Anchor "play" at the start, after an optional polite prefix. A mid-sentence
+# "play" in "search for games I can play offline" is not a music command.
 _PLAY_RE = _pattern("play")
 _STOP_RE = _pattern("stop")
 _SKIP_RE = _pattern("skip")

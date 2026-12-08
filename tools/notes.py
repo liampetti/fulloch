@@ -232,7 +232,10 @@ def _find_note_semantic(
     try:
         # When filtering, look past the top hit so a leading daily note doesn't
         # mask a valid named note below it.
-        results = _get_index().search(query, k=5 if exclude_daily else 1)
+        file_filter = notes_storage.chat_note_filter()
+        results = _get_index().search(
+            query, k=5 if exclude_daily else 1, **({"file_filter": file_filter} if file_filter else {}),
+        )
     except Exception as e:
         logger.error(f"Semantic note lookup failed for '{query}': {e}")
         return None
@@ -701,7 +704,10 @@ def _keyword_search(query: str) -> list[tuple[str, str, str | None]]:
 def _semantic_search(query: str) -> list[tuple[str, str, str | None]]:
     """Embedding search → `(title, snippet, path)` hits clearing `SEMANTIC_MIN_SCORE`."""
     try:
-        results = _get_index().search(query, k=SEMANTIC_TOP_K)
+        file_filter = notes_storage.chat_note_filter()
+        results = _get_index().search(
+            query, k=SEMANTIC_TOP_K, **({"file_filter": file_filter} if file_filter else {}),
+        )
     except Exception as e:
         logger.error(f"Semantic search failed: {e}")
         return []

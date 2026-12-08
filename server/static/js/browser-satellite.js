@@ -1,13 +1,10 @@
 import { createLifetime } from './browser-lifetime.js';
 
-export function createBrowserSatellite({ clearEmpty, scrollEnd, onPlaybackChange = () => {} }) {
-  // ---- Browser satellite (push-to-talk via WebSocket) ---------------------
-  // satellite-btn:    toggle the mic+speaker link.
-  // conversation-mode-toggle: enable/disable exclusive full-duplex Conversation
-  //                           mode; disabling it also disconnects Voice mode.
+export function createBrowserSatellite({ onPlaybackChange = () => {}, onLearningDisconnect = () => {}, tab = '' }) {
+  // The browser uses the satellite transport for full-duplex conversation
+  // and speaker-only replay. Wake-word mode stays on dedicated satellites.
   // Protocol (binary = Float32 PCM; text = JSON control):
   //   browser → server:  Float32 chunks at 16 kHz mono
-  //   browser → server:  {"type":"conversation_mode.set","enabled":<bool>}
   //   server  → browser: {"type":"session","satellite_id":<str>} — sent once,
   //                      right after connect; lets this tab tell (via
   //                      /status's active_owner_id) whether a busy turn is
@@ -21,14 +18,11 @@ export function createBrowserSatellite({ clearEmpty, scrollEnd, onPlaybackChange
   //                      scheduled playback immediately
 
   const lifetime = createLifetime();
-  const chat = document.getElementById('chat');
   const satBtn = document.getElementById('satellite-btn');
-  const conversationModeBtn = document.getElementById('conversation-mode-toggle');
   let satWs = null;
   let satConnecting = false;
   let connectionGeneration = 0;
   let resolveConnection = null;
-  let satPendingConversationMode = null;
   let satAudioCtx = null;
   let satMicStream = null;
   let satWorkletNode = null;
@@ -40,28 +34,30 @@ export function createBrowserSatellite({ clearEmpty, scrollEnd, onPlaybackChange
   let satPendingPcm = [];
   let satPendingSamples = 0;
   const SAT_PLAYBACK_BATCH_SECONDS = 0.24;
-  let satPlaybackGeneration = 0;
   let satMicMuted = false;  // true during TTS playback — stops mic data to prevent echo
+  let learningSession = null;
+  let learningMic = true;
   let satMicResumeTimer = null;  // setTimeout handle for delayed unmute after satPlayAt
   let satHalfDuplex = true; // false when barge-in or Conversation mode keeps the mic live
-  // Conversation mode only exists while Voice mode is connected. Do not revive
-  // a stale preference after a page reload.
-  let conversationModeOverride = '0';
-  let conversationMode = false;
   let satPlaybackOnly = false; // replay speaker connection; no microphone stream
   let mySatelliteId = null; // this tab's own id, from the "session" frame
   let satHeartbeatTimer = null;
   const SAT_HEARTBEAT_MS = 15000;
+  // This capability is supplied only by a paired app's origin-scoped bridge.
+  // Native code independently asks the user before capturing audio.
+  const nativeVoice = window.FullochNativeVoice || null;
+  const nativeSatelliteMode = document.getElementById('native-satellite-mode');
+  let nativeActive = false;
+  let nativeStarting = false;
+  let nativeStopping = false;
 
-  // Browser-satellite area picker (6b) — a one-time chat bubble asking which
-  // HA zone this device sits in, so bare "turn off the lights" can default
-  // to the right room. Thin/native satellite clients configure this via
-  // YAML instead; this picker only exists for the browser path.
-  const SAT_AREA_KEY = 'sat_ha_area';           // chosen area id, '' = none/skipped
-  const SAT_AREA_DECIDED_KEY = 'sat_ha_area_decided'; // '1' once the user has picked or skipped
+  const SAT_AREA_KEY = 'sat_ha_area';
   let satHaArea = localStorage.getItem(SAT_AREA_KEY) || '';
   let satAreaName = '';   // display name for the pill, resolved once areas load
   const satAreaPill = document.getElementById('sat-area-pill');
+  const locationPicker = document.getElementById('location-picker');
+  const locationStatus = document.getElementById('location-status');
+  const locationChoices = document.getElementById('location-choices');
 
   const SAT_WORKLET = `
 class ResampleTo16k extends AudioWorkletProcessor {
@@ -90,30 +86,24 @@ class ResampleTo16k extends AudioWorkletProcessor {
 registerProcessor('fulloch-resample', ResampleTo16k);
 `;
 
-  const syncSatBtn = () => {
-    if (!satWs) {
-      satBtn.classList.remove('active', 'always-on');
-      satBtn.setAttribute('aria-label', 'Voice mode — click to connect the mic');
-    } else if (satPlaybackOnly) {
-      satBtn.classList.remove('active', 'always-on');
-      satBtn.setAttribute('aria-label', 'Speaker connected for replay; click to disconnect');
-    } else if (conversationMode) {
-      satBtn.classList.remove('active');
-      satBtn.classList.add('always-on');
-      satBtn.setAttribute('aria-label', 'Voice mode — Conversation mode active');
-    } else {
-      satBtn.classList.remove('always-on');
-      satBtn.classList.add('active');
-      satBtn.setAttribute('aria-label', 'Voice mode — listening for the wakeword');
+  const workletContexts = new WeakSet();
+  const makeMicWorklet = async (context) => {
+    if (!workletContexts.has(context)) {
+      const url = URL.createObjectURL(new Blob([SAT_WORKLET], { type: 'application/javascript' }));
+      try {
+        await context.audioWorklet.addModule(url);
+        workletContexts.add(context);
+      } finally {
+        URL.revokeObjectURL(url);
+      }
     }
-    conversationModeBtn.classList.toggle('active', conversationMode);
-    conversationModeBtn.setAttribute('aria-pressed', conversationMode ? 'true' : 'false');
+    return new AudioWorkletNode(context, 'fulloch-resample');
   };
 
-  const setConversationModePreference = (enabled) => {
-    conversationMode = enabled;
-    localStorage.setItem('conversation_mode', enabled ? '1' : '0');
-    conversationModeOverride = enabled ? '1' : '0';
+  const syncSatBtn = () => {
+    const active = nativeActive || nativeStarting || (!satPlaybackOnly && !!(satWs || satConnecting));
+    satBtn.setAttribute('aria-pressed', String(active));
+    satBtn.title = active ? 'Stop voice conversation' : 'Start voice conversation';
   };
 
   // Drive the character from scheduled audio, not tts_start/tts_end: generation
@@ -160,18 +150,10 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     }
   };
 
-  const satSetAudioProcessing = (enabled) => {
-    if (!satMicStream) return;
-    for (const track of satMicStream.getAudioTracks()) {
-      track.applyConstraints({ echoCancellation: enabled, noiseSuppression: enabled }).catch(() => {});
-    }
-  };
-
   // Barge-in: stop everything already scheduled/playing and reset playback
   // timing so the next turn's audio starts fresh instead of queuing behind
   // the cut-off reply.
   const satCancelPlayback = () => {
-    satPlaybackGeneration += 1;
     for (const src of satScheduledSources) {
       try { src.stop(); } catch (_) { /* already ended */ }
     }
@@ -207,7 +189,7 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     }, delayMs);
   };
 
-  const satDisconnect = (clearConversationMode = true) => {
+  const satDisconnect = () => {
     connectionGeneration++;
     satConnecting = false;
     resolveConnection?.(false);
@@ -233,53 +215,29 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     satPendingSamples = 0;
     satTtsActive = false;
     satMicMuted = false;
+    learningSession = null;
+    learningMic = true;
     if (satMicResumeTimer !== null) { lifetime.clearTimeout(satMicResumeTimer); satMicResumeTimer = null; }
     satHalfDuplex = true;
     satPlaybackOnly = false;
     mySatelliteId = null;
-    satPendingConversationMode = null;
-    if (clearConversationMode) setConversationModePreference(false);
     syncSatBtn();
   };
 
-  const satConnect = async (playbackOnly = false) => {
+  const satConnect = async (playbackOnly = false, lesson = null) => {
     if (lifetime.destroyed) return false;
-    // getUserMedia is asynchronous, so two quick Voice/Conversation taps used
-    // to create competing streams and sockets. Keep one activation path.
+    if (nativeStopping || nativeStarting) return false;
+    if (nativeActive && playbackOnly) return true;
     if (satConnecting) return false;
     if (satWs) {
-      if (!playbackOnly && satPlaybackOnly) {
-        // Replay leaves a speaker-only socket open. Upgrade it directly when
-        // Voice mode is requested instead of making the user click twice.
-        satDisconnect();
-        return satConnect();
-      }
-      if (playbackOnly && satWs.readyState === WebSocket.OPEN && mySatelliteId) return true;
-      if (playbackOnly && satWs.readyState === WebSocket.CONNECTING) {
-        return new Promise(resolve => {
-          const finish = result => {
-            lifetime.clearInterval(wait);
-            lifetime.signal.removeEventListener('abort', aborted);
-            resolve(result);
-          };
-          const aborted = () => finish(false);
-          const wait = lifetime.setInterval(() => {
-            if (!satWs || satWs.readyState === WebSocket.CLOSED) {
-              finish(false);
-            } else if (satWs.readyState === WebSocket.OPEN) {
-              finish(true);
-            }
-          }, 25);
-          lifetime.signal.addEventListener('abort', aborted, { once: true });
-        });
-      }
-      satDisconnect();
-      return false;
+      return satWs.readyState === WebSocket.OPEN && !!mySatelliteId;
     }
     satConnecting = true;
     const generation = ++connectionGeneration;
     const current = () => !lifetime.destroyed && generation === connectionGeneration;
     satPlaybackOnly = playbackOnly;
+    learningSession = lesson;
+    syncSatBtn();
     try {
     if (!playbackOnly) {
       // Safari only reliably unlocks an AudioContext when resume() is called
@@ -290,15 +248,8 @@ registerProcessor('fulloch-resample', ResampleTo16k);
       satAudioCtx.onstatechange = satSyncPlaybackState;
       const resumeAudio = satAudioCtx.resume().catch(() => {});
       try {
-        // Pin the mic stream to mono and 16 kHz. Conversation mode enables the
-        // browser's echo/noise processing; normal mode keeps the raw mic path.
-        // Defaults (audio: true) work on macOS/Windows but on Linux/Chrome,
-        // PulseAudio/PipeWire's webrtc-audio-processing is rougher than Core
-        // Audio and introduces audible dropouts / AGC pumping. We run Silero
-        // VAD and a noise baseline server-side, so the browser's AGC/EC/NS is
-        // actively harmful here. Pinning sampleRate to 16 kHz also makes the
-        // worklet's resample ratio exactly 1.0 — the loop becomes a copy and
-        // we stop doing linear-interp on every quantum.
+        // Pin the mic stream to mono and 16 kHz. Echo cancellation allows
+        // hands-free barge-in; disable gain control as VAD runs server-side.
         //
         // No navigator.audioSession manipulation: previous versions let Safari
         // manage the audio session automatically, which correctly routes TTS
@@ -308,8 +259,8 @@ registerProcessor('fulloch-resample', ResampleTo16k);
           audio: {
             channelCount: 1,
             sampleRate: 16000,
-            echoCancellation: conversationMode,
-            noiseSuppression: conversationMode,
+            echoCancellation: true,
+            noiseSuppression: true,
             autoGainControl: false,
           },
           video: false,
@@ -319,7 +270,7 @@ registerProcessor('fulloch-resample', ResampleTo16k);
       } catch (e) {
         if (!current()) return false;
         console.error('Satellite: mic access denied', e);
-        alert('Microphone access denied — check browser permissions.');
+        if (!lesson) alert('Microphone access denied — check browser permissions.');
         satDisconnect();
         return false;
       }
@@ -335,30 +286,28 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     satPlayAt = 0;
 
     if (!playbackOnly) {
-      // Load AudioWorklet for resampling mic to 16 kHz.
-      const blob = new Blob([SAT_WORKLET], { type: 'application/javascript' });
-      const blobUrl = URL.createObjectURL(blob);
-      try {
-        await satAudioCtx.audioWorklet.addModule(blobUrl);
-      } finally {
-        URL.revokeObjectURL(blobUrl);
+      const node = await makeMicWorklet(satAudioCtx);
+      if (!current()) {
+        node.port.close();
+        node.disconnect();
+        return false;
       }
-      if (!current()) return false;
       const src = satAudioCtx.createMediaStreamSource(satMicStream);
-      satWorkletNode = new AudioWorkletNode(satAudioCtx, 'fulloch-resample');
+      satWorkletNode = node;
       src.connect(satWorkletNode);
     }
 
     // Open WebSocket
     const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-    const conversation = conversationModeOverride === null ? '' : `conversation=${conversationMode ? '1' : '0'}`;
+    const conversation = `conversation=${playbackOnly ? '0' : '1'}`;
     const area = satHaArea ? `&area=${encodeURIComponent(satHaArea)}` : '';
     // area_name carries the human-readable room name (already resolved client-side
     // from /ha/areas) so the server can show it as a location pill on this
     // satellite's turns — the server only knows the HA area_id otherwise, and
     // resolving it back to a display name isn't worth a second HA round-trip.
     const areaName = satHaArea && satAreaName ? `&area_name=${encodeURIComponent(satAreaName)}` : '';
-    const url = `${proto}://${location.host}/ws/satellite?${conversation}${area}${areaName}`;
+    const learning = lesson ? `&learning=${encodeURIComponent(lesson)}` : '';
+    const url = `${proto}://${location.host}/ws/satellite?${conversation}${area}${areaName}&tab=${tab}${learning}`;
     const ws = new WebSocket(url);
     satWs = ws;
     ws.binaryType = 'arraybuffer';
@@ -367,25 +316,12 @@ registerProcessor('fulloch-resample', ResampleTo16k);
 
     ws.onopen = () => {
       if (!current() || satWs !== ws) { ws.close(); resolveConnected(false); return; }
-      // Stream resampled mic chunks to server (muted during TTS playback for
-      // half-duplex — prevents the assistant hearing its own reply as input).
-      if (satWorkletNode) {
-        satWorkletNode.port.onmessage = (e) => {
-          if (satWs && satWs.readyState === WebSocket.OPEN && !satMicMuted) {
-            satWs.send(e.data);
-          }
-        };
-      }
       satHeartbeatTimer = lifetime.setInterval(() => {
         if (satWs === ws && ws.readyState === WebSocket.OPEN) {
           ws.send(JSON.stringify({ type: 'satellite.heartbeat' }));
         }
       }, SAT_HEARTBEAT_MS);
       syncSatBtn();
-      if (satPendingConversationMode !== null) {
-        ws.send(JSON.stringify({ type: 'conversation_mode.set', enabled: satPendingConversationMode }));
-        satPendingConversationMode = null;
-      }
     };
 
     ws.onmessage = (e) => {
@@ -396,28 +332,32 @@ registerProcessor('fulloch-resample', ResampleTo16k);
           if (msg.type === 'session') {
             mySatelliteId = msg.satellite_id || null;
             satHalfDuplex = msg.half_duplex !== false;
-            setConversationModePreference(!!msg.conversation_mode);
-            satSetAudioProcessing(conversationMode);
-            syncSatBtn();
-            resolveConnected(!!mySatelliteId);
-          } else if (msg.type === 'conversation_mode.result') {
-            if (msg.enabled) {
-              setConversationModePreference(true);
-            } else if (!msg.message) {
-              setConversationModePreference(false);
-            } else {
-              alert(msg.message);
+            if (!mySatelliteId || (!playbackOnly && !msg.conversation_mode)) {
+              satDisconnect();
+              if (!lesson) alert('Voice conversation is unavailable.');
+              return;
             }
+            if (satWorkletNode) {
+              satWorkletNode.port.onmessage = e => {
+                if (ws.readyState === WebSocket.OPEN && !satMicMuted && learningMic) ws.send(e.data);
+              };
+            }
+            resolveConnected(true);
+          } else if (msg.type === 'audio_policy') {
             satHalfDuplex = msg.half_duplex !== false;
-            satSetAudioProcessing(conversationMode);
-            syncSatBtn();
+            if (satMicResumeTimer !== null) {
+              lifetime.clearTimeout(satMicResumeTimer);
+              satMicResumeTimer = null;
+            }
+            satMicMuted = satHalfDuplex && (satTtsActive || satSpeaking);
+            if (satMicMuted && !satTtsActive) satUnmuteMicAfterPlayback();
           } else if (msg.type === 'error') {
-            alert(msg.message || 'Voice connection unavailable.');
+            satDisconnect();
+            if (!lesson) alert(msg.message || 'Voice connection unavailable.');
           } else if (msg.type === 'tts_start') {
             satTtsSr = msg.sr || 24000;
             satTtsActive = true;
             satPlayAt = satAudioCtx ? Math.max(satPlayAt, satAudioCtx.currentTime) : 0;
-            satPlaybackGeneration += 1;
             satPendingPcm = [];
             satPendingSamples = 0;
             satMuteMicForPlayback();
@@ -437,15 +377,33 @@ registerProcessor('fulloch-resample', ResampleTo16k);
       }
     };
 
-    ws.onerror = (e) => { console.error('Satellite WS error', e); resolveConnected(false); };
+    const detachSocket = () => {
+      if (satWs === ws) {
+        const failedLesson = learningSession;
+        satDisconnect();
+        if (failedLesson) onLearningDisconnect(failedLesson);
+      }
+    };
+    ws.onerror = (e) => {
+      console.error('Satellite WS error', e);
+      detachSocket();
+    };
     ws.onclose = () => {
       resolveConnected(false);
       // A just-closed replay socket must not tear down its replacement when
       // the user immediately enables Voice mode.
-      if (satWs === ws) satDisconnect();
+      detachSocket();
     };
-    syncSatBtn();
-    return await connected;
+    const sessionTimeout = lifetime.setTimeout(() => {
+      if (!current()) return;
+      satDisconnect();
+      if (!playbackOnly && !lesson) alert('Could not connect the voice conversation.');
+    }, 15000);
+    try {
+      return await connected;
+    } finally {
+      lifetime.clearTimeout(sessionTimeout);
+    }
     } catch (error) {
       if (current()) {
         console.warn('Satellite connection failed', error);
@@ -457,132 +415,165 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     }
   };
 
-  const toggleConversationMode = async () => {
-    if (conversationMode) {
-      // Conversation mode is always paired with Voice mode, so turning either
-      // one off closes the microphone connection and both controls reset.
-      satDisconnect();
-      return;
-    }
-    const enabled = true;
-    if (satWs && satWs.readyState === WebSocket.OPEN) {
-      satWs.send(JSON.stringify({ type: 'conversation_mode.set', enabled }));
-      return;
-    }
-    setConversationModePreference(enabled);
-    syncSatBtn();
-    if (satWs && satWs.readyState === WebSocket.CONNECTING) {
-      satPendingConversationMode = enabled;
-      return;
-    }
-    // Conversation mode is a voice mode, not a dormant preference. Starting
-    // it from a cold page must request the microphone in this same gesture.
-    await satConnect();
-  };
-
   const syncSatAreaPill = () => {
-    if (satHaArea && satAreaName) {
-      satAreaPill.textContent = `📍 ${satAreaName}`;
-      satAreaPill.classList.add('shown');
-    } else if (satHaArea) {
-      // Area chosen but its display name hasn't resolved yet (e.g. page just
-      // loaded, /ha/areas hasn't been fetched) — fall back to the raw id
-      // rather than showing nothing.
-      satAreaPill.textContent = `📍 ${satHaArea}`;
-      satAreaPill.classList.add('shown');
-    } else {
-      satAreaPill.classList.remove('shown');
-    }
+    satAreaPill.textContent = satAreaName || satHaArea || 'Not set';
   };
 
-  const chooseArea = (id, name, wrapEl) => {
+  const chooseArea = (id, name) => {
+    locationPicker.close();
+    if (satHaArea === id && satAreaName === name) return;
     satHaArea = id;
     satAreaName = name;
     localStorage.setItem(SAT_AREA_KEY, id);
-    localStorage.setItem(SAT_AREA_DECIDED_KEY, '1');
-    if (wrapEl) wrapEl.remove();
     syncSatAreaPill();
-    // A live connection was opened under the old (or no) area — reconnect so
-    // the new choice takes effect immediately instead of on next connect.
-    if (satWs) { satDisconnect(false); satConnect(); }
+    // The server binds the room at WebSocket connect.
+    if (!satPlaybackOnly && satWs) {
+      satDisconnect();
+      satConnect();
+    }
   };
 
-  const renderAreaPicker = (areas) => {
-    clearEmpty();
-    const wrap = document.createElement('div');
-    wrap.className = 'msg assistant';
-    const bubble = document.createElement('div');
-    bubble.className = 'bubble';
-    bubble.textContent = "Which room is this device in? That way a bare "
-      + '"turn off the lights" knows which room you mean.';
-    const row = document.createElement('div');
-    row.className = 'area-picker-buttons';
-    for (const a of areas) {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'area-picker-btn';
-      btn.textContent = a.name;
-      btn.addEventListener('click', () => chooseArea(a.id, a.name, wrap));
-      row.appendChild(btn);
-    }
-    const skip = document.createElement('button');
-    skip.type = 'button';
-    skip.className = 'area-picker-btn skip';
-    skip.textContent = 'Skip';
-    skip.addEventListener('click', () => chooseArea('', '', wrap));
-    row.appendChild(skip);
-    wrap.append(bubble, row);
-    chat.appendChild(wrap);
-    scrollEnd();
+  let areasRequest = null;
+  const fetchHaAreas = () => {
+    areasRequest ??= fetch('/ha/areas', { signal: lifetime.signal }).then(async response => {
+      if (!response.ok) throw new Error(`status ${response.status}`);
+      const { available, areas } = await response.json();
+      return available && Array.isArray(areas) ? areas : [];
+    }).finally(() => { areasRequest = null; });
+    return areasRequest;
   };
 
-  let satAreasCache = null;
-  const fetchHaAreas = async () => {
-    if (satAreasCache) return satAreasCache;
-    try {
-      const r = await fetch('/ha/areas');
-      const body = await r.json();
-      satAreasCache = body.available ? (body.areas || []) : [];
-    } catch (_) {
-      satAreasCache = [];
-    }
-    // Resolve the pill's display name now that areas are known, in case a
-    // choice was already persisted from a previous visit.
-    if (satHaArea) {
-      const match = satAreasCache.find((a) => a.id === satHaArea);
-      if (match) { satAreaName = match.name; syncSatAreaPill(); }
-    }
-    return satAreasCache;
-  };
-
-  const maybeShowAreaPicker = async () => {
-    if (localStorage.getItem(SAT_AREA_DECIDED_KEY) === '1') { await fetchHaAreas(); return; }
-    const areas = await fetchHaAreas();
-    if (!lifetime.destroyed && areas.length) renderAreaPicker(areas);
+  const resolveAreaName = areas => {
+    satAreaName = areas.find(area => area.id === satHaArea)?.name || '';
+    syncSatAreaPill();
   };
 
   lifetime.listen(satAreaPill, 'click', async () => {
-    const areas = await fetchHaAreas();
-    if (!lifetime.destroyed && areas.length) renderAreaPicker(areas);
+    locationChoices.replaceChildren();
+    locationStatus.textContent = 'Loading rooms…';
+    locationPicker.showModal();
+    let areas = [];
+    try {
+      areas = await fetchHaAreas();
+      resolveAreaName(areas);
+      locationStatus.textContent = areas.length ? '' : 'No Home Assistant rooms available.';
+    } catch (_) {
+      locationStatus.textContent = 'Could not load rooms.';
+    }
+    if (!locationPicker.open || lifetime.destroyed) return;
+    const choices = [...areas, { id: '', name: 'No room' }].map(({ id, name }) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = name;
+      if (id === satHaArea) button.setAttribute('aria-current', 'true');
+      button.addEventListener('click', () => chooseArea(id, id ? name : ''));
+      return button;
+    });
+    locationChoices.replaceChildren(...choices);
   });
+
+  if (nativeVoice) {
+    nativeVoice.onmessage = (event) => {
+      let message;
+      try { message = JSON.parse(event.data); } catch (_) { return; }
+      const state = message.state || '';
+      if (state === 'capabilities') {
+        nativeSatelliteMode.hidden = message.satellite !== true;
+      }
+      if (state.startsWith('connected:') && !nativeStopping) {
+        mySatelliteId = state.slice('connected:'.length);
+        nativeStarting = false;
+        nativeActive = true;
+        onPlaybackChange(false);
+      } else if (state === 'speaking') {
+        onPlaybackChange(true);
+      } else if (state === 'connected') {
+        onPlaybackChange(false);
+      } else if (state === 'conversation_failed') {
+        stopNative();
+        alert('Conversation mode is unavailable.');
+      } else if (state === 'stopped') {
+        nativeStarting = false;
+        nativeActive = false;
+        nativeStopping = false;
+        mySatelliteId = null;
+        onPlaybackChange(false);
+      }
+      syncSatBtn();
+    };
+    nativeVoice.postMessage(JSON.stringify({ action: 'capabilities' }));
+    lifetime.listen(nativeSatelliteMode, 'click', async () => {
+      nativeSatelliteMode.disabled = true;
+      try {
+        const [areas, remote] = await Promise.all([
+          fetchHaAreas().catch(() => []),
+          fetch('/status', { signal: lifetime.signal }).then(async response =>
+            response.ok && !!(await response.json()).remote_llm).catch(() => false),
+        ]);
+        if (lifetime.destroyed) return;
+        // Native code validates every entry again; keep bridge messages bounded.
+        const choices = areas.filter(a =>
+          a && typeof a.id === 'string' && a.id.length <= 64 &&
+          typeof a.name === 'string' && a.name.length <= 128
+        ).slice(0, 1024);
+        nativeVoice.postMessage(JSON.stringify({ action: 'satellite_start', remote, areas: choices }));
+      } finally {
+        nativeSatelliteMode.disabled = false;
+      }
+    });
+  }
+
+  function stopNative() {
+    if (nativeStopping) return;
+    nativeStopping = true;
+    nativeVoice.postMessage(JSON.stringify({ action: 'stop' }));
+  }
+
+  const toggleNative = () => {
+    if (nativeActive || nativeStarting || nativeStopping) { stopNative(); return; }
+    if (satWs || satConnecting) satDisconnect();
+    nativeStarting = true;
+    syncSatBtn();
+    nativeVoice.postMessage(JSON.stringify({
+      action: 'start', conversation: true, area: satHaArea, area_name: satAreaName,
+    }));
+  };
 
   lifetime.listen(satBtn, 'click', () => {
+    if (nativeVoice) { toggleNative(); return; }
     if (satWs || satConnecting) {
+      const speakerOnly = satPlaybackOnly;
       satDisconnect();
-      return;
+      if (!speakerOnly) return;
     }
-    // Voice mode alone must never restore a previous Conversation mode.
-    setConversationModePreference(false);
     satConnect();
   });
-  lifetime.listen(conversationModeBtn, 'click', toggleConversationMode);
 
   syncSatBtn();
-
   syncSatAreaPill();
+  if (satHaArea) fetchHaAreas().then(resolveAreaName).catch(() => {});
 
-  return { connect: satConnect, disconnect: satDisconnect, showAreaPicker: maybeShowAreaPicker,
+  return {
+    connect: satConnect,
+    connectLearning(session) {
+      if (learningSession !== session) satDisconnect();
+      return satConnect(false, session);
+    },
+    disconnectLearning(session) {
+      if (learningSession === session) satDisconnect();
+    },
+    setLearningMic(enabled) {
+      if (!learningSession || !mySatelliteId || satWs?.readyState !== WebSocket.OPEN) return false;
+      satWs.send(JSON.stringify({ type: 'learn.mic', muted: !enabled }));
+      learningMic = enabled;
+      satMicStream?.getAudioTracks().forEach(track => { track.enabled = enabled; });
+      return true;
+    },
     get id() { return mySatelliteId; },
     get chatContext() { return { ha_area: satHaArea || null }; },
-    destroy() { lifetime.destroy(); satDisconnect(); } };
+    destroy() {
+      if (nativeVoice && (nativeActive || nativeStarting)) stopNative();
+      if (nativeVoice) nativeVoice.onmessage = null;
+      lifetime.destroy(); satDisconnect();
+    } };
 }

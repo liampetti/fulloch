@@ -5,12 +5,9 @@ stubs index work. Transport tests patch the owning Obsidian transport module.
 """
 
 import queue
-import sys
 from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tools import notes, notes_obsidian, notes_root  # noqa: E402
 
@@ -65,10 +62,10 @@ def test_insert_at_obsidian_cursor_queues_explicit_text(monkeypatch):
     monkeypatch.setattr(notes_obsidian, "_command_queue", commands)
     monkeypatch.setitem(notes.config, "obsidian", {"allow_edit_delete": True})
 
-    assert notes.insert_at_obsidian_cursor("## Liam's daily tasks") == (
+    assert notes.insert_at_obsidian_cursor("## Daily tasks") == (
         "Sent that text to the cursor in your active Obsidian note."
     )
-    assert commands.get_nowait() == {"type": "insert", "text": "## Liam's daily tasks"}
+    assert commands.get_nowait() == {"type": "insert", "text": "## Daily tasks"}
 
 
 def test_notes_index_is_persisted_in_project_data_not_beside_vault(tmp_path, monkeypatch):
@@ -97,7 +94,7 @@ def test_rename_active_obsidian_note_requires_a_connected_plugin(monkeypatch):
     monkeypatch.setattr(notes_obsidian, "_command_queue", None)
     monkeypatch.setitem(notes.config, "obsidian", {"allow_edit_delete": True})
 
-    assert notes.rename_active_obsidian_note("Liam's daily tasks") == (
+    assert notes.rename_active_obsidian_note("Daily tasks") == (
         "Obsidian isn't connected, so I can't rename its active note."
     )
 
@@ -107,17 +104,17 @@ def test_replace_selected_obsidian_text_queues_replacement(monkeypatch):
     monkeypatch.setattr(notes_obsidian, "_command_queue", commands)
     monkeypatch.setitem(notes.config, "obsidian", {"allow_edit_delete": True})
 
-    assert notes.replace_selected_obsidian_text("Liam's notes") == (
+    assert notes.replace_selected_obsidian_text("Project notes") == (
         "Sent a request to replace the selected text in Obsidian."
     )
-    assert commands.get_nowait() == {"type": "replace_selection", "text": "Liam's notes"}
+    assert commands.get_nowait() == {"type": "replace_selection", "text": "Project notes"}
 
 
 def test_replace_selected_obsidian_text_is_disabled_by_default(monkeypatch):
     monkeypatch.setattr(notes_obsidian, "_command_queue", queue.Queue())
     monkeypatch.setitem(notes.config, "obsidian", {"allow_edit_delete": False})
 
-    assert notes.replace_selected_obsidian_text("Liam's notes") == (
+    assert notes.replace_selected_obsidian_text("Project notes") == (
         "Obsidian editing is disabled in the dashboard for safety."
     )
 

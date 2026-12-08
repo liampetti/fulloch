@@ -25,6 +25,9 @@ Turn context and the live assistant registry live here:
 import contextvars
 from typing import Any, Optional
 
+current_conversation_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
+    "current_conversation_id", default=None
+)
 current_satellite_id: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
     "current_satellite_id", default=None
 )

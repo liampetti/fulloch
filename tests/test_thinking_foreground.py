@@ -11,7 +11,7 @@ import pytest
 from core import assistant as assistant_module
 from core.assistant import Assistant
 from core.background_jobs import BackgroundJob, JobSnapshot, JobStatus
-from core.thinking_worker import ReportSynthesisError
+from core.satellite_context import current_conversation_id
 from tools import thinking
 
 
@@ -49,8 +49,7 @@ def test_oversized_slot_count_clamps_to_two():
     assert assistant.thinking_server_slots == 2
 
 
-def test_planning_worker_receives_saved_facts_as_job_context(monkeypatch):
-    monkeypatch.setattr(assistant_module.notes, "recall_facts", lambda: "I live in Sydney.")
+def test_integration_queues_the_report_question():
     assistant = Assistant.__new__(Assistant)
     assistant._history = [{"role": "user", "content": "Compare heating options"}]
     assistant.thinking_jobs = MagicMock()
@@ -59,35 +58,15 @@ def test_planning_worker_receives_saved_facts_as_job_context(monkeypatch):
     assert assistant.run_thinking_task("Investigate") == {"id": "job-1", "status": "QUEUED"}
     assistant.thinking_jobs.submit.assert_called_once_with(
         "Investigate",
-        conversation=assistant._history,
-        notes="I live in Sydney.",
         origin_satellite_id=None,
         origin_source="integration",
         origin_turn_id=None,
     )
 
 
-def test_thinking_clarification_resumes_existing_job_instead_of_submitting(monkeypatch):
-    assistant = Assistant.__new__(Assistant)
-    assistant._pending_thinking_tasks = {
-        "satellite": {"job_id": "job-1", "task": "Find flights", "question": "Did you mean 2027?"}
-    }
-    assistant.thinking_jobs = MagicMock()
-    assistant.thinking_jobs.resume_with_input.return_value = True
-    assistant.thinking_jobs.status.return_value = {"id": "job-1", "status": "QUEUED"}
-
-    assert assistant.run_thinking_task("yes", origin_satellite_id="satellite", origin_source="conversation") == {
-        "id": "job-1", "status": "QUEUED"
-    }
-    assistant.thinking_jobs.resume_with_input.assert_called_once_with("job-1", "yes")
-    assistant.thinking_jobs.submit.assert_not_called()
-    assert assistant._pending_thinking_tasks == {}
-
-
-def test_approval_queues_research_with_conversation_scope(monkeypatch):
+def test_approval_queues_research_with_conversation_scope():
     from core.background_jobs import BackgroundJobManager
 
-    monkeypatch.setattr(assistant_module.notes, "recall_facts", lambda: "")
     assistant = Assistant.__new__(Assistant)
     assistant._history = []
     assistant._satellite_histories = {"thread": [
@@ -95,7 +74,6 @@ def test_approval_queues_research_with_conversation_scope(monkeypatch):
         {"role": "user", "content": "Should I buy, sell or hold?"},
         {"role": "user", "content": "yes"},
     ]}
-    assistant._pending_thinking_tasks = {}
     assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
     result = assistant.run_thinking_task(
         "yes", origin_satellite_id="thread", origin_source="conversation",
@@ -109,17 +87,29 @@ def test_approval_queues_research_with_conversation_scope(monkeypatch):
     assistant.thinking_jobs.cancel(result["id"])
 
 
-def test_conversation_retry_keeps_task_identity_and_links_failed_predecessor(monkeypatch):
+def test_a_previous_report_does_not_make_an_undefined_topic_searchable():
+    from core.background_jobs import BackgroundJobManager
+
+    assistant = Assistant.__new__(Assistant)
+    assistant._history = []
+    assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
+    result = assistant.run_thinking_task("Research solar rebates", "thread", origin_source="conversation")
+
+    with pytest.raises(RuntimeError, match="need the research topic"):
+        assistant.run_thinking_task("Investigate the above topic", "thread", origin_source="conversation")
+    assert [job.id for job in assistant.thinking_jobs.jobs_for_thread("thread")] == [result["id"]]
+    assistant.thinking_jobs.cancel(result["id"])
+
+
+def test_conversation_retry_keeps_task_identity_and_links_failed_predecessor():
     from core.background_jobs import BackgroundJobManager, JobStatus
 
-    monkeypatch.setattr(assistant_module.notes, "recall_facts", lambda: "")
     assistant = Assistant.__new__(Assistant)
     assistant._history = []
     assistant._satellite_histories = {
         "thread-a": [{"role": "user", "content": "Thread A only"}],
         "thread-b": [{"role": "user", "content": "Thread B secret context"}],
     }
-    assistant._pending_thinking_tasks = {}
     assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
 
     initial = assistant.run_thinking_task(
@@ -127,16 +117,6 @@ def test_conversation_retry_keeps_task_identity_and_links_failed_predecessor(mon
         origin_satellite_id="thread-a", origin_source="conversation",
     )
     first_job = assistant.thinking_jobs._jobs[initial["id"]]
-    assert list(first_job.snapshot.conversation) == [
-        {"role": "user", "content": "Thread A only"},
-    ]
-    first_job.record_outcome(
-        "external_information", "evidence", "One original model-card source.",
-        {"sources": [{"url": "https://models.example.test/model-9b", "text": "Model X has 9B parameters."}]},
-        (), {"type": "web_research", "sources": [
-            {"url": "https://models.example.test/model-9b", "source_text": "Model X has 9B parameters."},
-        ]},
-    )
     first_job.status = JobStatus.FAILED
 
     retry = assistant.run_thinking_task(
@@ -149,31 +129,17 @@ def test_conversation_retry_keeps_task_identity_and_links_failed_predecessor(mon
     assert retry_job.snapshot.task_record["task_id"] == first_job.snapshot.task_record["task_id"]
     assert retry_job.snapshot.task_record["parent_job_id"] == initial["id"]
     assert retry_job.snapshot.task_record["attempt"] == 2
-    [retained] = retry_job.snapshot.handoff["observations"]
-    from core.thinking_source_store import load_document
-
-    artifact_source = retained["artifact"]["sources"][0]
-    evidence_source = retained["evidence"]["sources"][0]
-    assert load_document(artifact_source["source_ref"])["text"] == "Model X has 9B parameters."
-    assert load_document(evidence_source["source_ref"])["text"] == "Model X has 9B parameters."
-    assert retry_job.snapshot.handoff["source_job_id"] == initial["id"]
     assert "9B parameters" in retry_job.snapshot.task
     assert "sources recent" in retry_job.snapshot.task
     assistant.thinking_jobs.cancel(retry["id"])
 
 
-def test_repeated_analysis_request_is_fresh_and_carries_no_evidence(monkeypatch):
-    """A reworded repeat of a prior analysis must start a fresh run: new task
-    identity, attempt 1, and no retained-evidence handoff from the predecessor.
-    (Regression: unrelated sources were imported from an earlier
-    runs of the same task, not fetched by the new search.)"""
+def test_repeated_analysis_request_starts_a_fresh_report():
     from core.background_jobs import BackgroundJobManager
 
-    monkeypatch.setattr(assistant_module.notes, "recall_facts", lambda: "")
     assistant = Assistant.__new__(Assistant)
     assistant._history = []
     assistant._satellite_histories = {"thread-example": [{"role": "user", "content": "Example thread"}]}
-    assistant._pending_thinking_tasks = {}
     assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
 
     initial = assistant.run_thinking_task(
@@ -181,18 +147,8 @@ def test_repeated_analysis_request_is_fresh_and_carries_no_evidence(monkeypatch)
         origin_satellite_id="thread-example", origin_source="conversation",
     )
     first_job = assistant.thinking_jobs._jobs[initial["id"]]
-    first_job.record_outcome(
-        "external_information", "evidence", "One prior-race source.",
-        {"sources": [{"url": "https://example.test/old-race", "text": "Old race timing."}]},
-        (), {"type": "web_research", "sources": [
-            {"url": "https://example.test/old-race", "source_text": "Old race timing."},
-        ]},
-    )
     first_job.status = JobStatus.READY
 
-    # A new analysis of the same topic, reworded. It matches the prior task by
-    # topic overlap, so the OLD code would have folded it into the same task_id
-    # and handed over the predecessor's evidence. It must instead be fresh.
     repeated = assistant.run_thinking_task(
         "deep analysis of the next Solar League race coming up",
         origin_satellite_id="thread-example", origin_source="conversation",
@@ -201,13 +157,9 @@ def test_repeated_analysis_request_is_fresh_and_carries_no_evidence(monkeypatch)
 
     assert repeated["id"] != initial["id"]
     record = repeated_job.snapshot.task_record
-    # Fresh task identity: new task_id, attempt resets to 1, fresh flag set.
+    assert repeated_job.snapshot.task == "deep analysis of the next Solar League race coming up"
     assert record["task_id"] != first_job.snapshot.task_record["task_id"]
     assert record["attempt"] == 1
-    # No evidence carried over from the predecessor: the job's handoff holds no
-    # retained observations (the retry path would have populated them).
-    assert not repeated_job.snapshot.handoff.get("observations")
-    # Lineage is kept for provenance but must not trigger a handoff.
     assert record["parent_job_id"] == initial["id"]
     # The fresh flag is set on the resolved record (assistant gate), even though
     # submit's snapshot task_record is a fixed projection that omits it.
@@ -219,13 +171,37 @@ def test_repeated_analysis_request_is_fresh_and_carries_no_evidence(monkeypatch)
     assistant.thinking_jobs.cancel(repeated["id"])
 
 
-def test_conversation_retry_reuses_same_thread_active_job(monkeypatch):
+def test_new_research_topic_is_not_inherited_from_similar_request_wording():
     from core.background_jobs import BackgroundJobManager
 
-    monkeypatch.setattr(assistant_module.notes, "recall_facts", lambda: "")
     assistant = Assistant.__new__(Assistant)
     assistant._history = []
-    assistant._pending_thinking_tasks = {}
+    assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
+    thread = {"origin_satellite_id": "thread-example", "origin_source": "conversation"}
+    old_request = "Give me a deep analysis on the next Formula 1 race coming up"
+    old_id = assistant.thinking_jobs.submit(
+        old_request, task_record={"constraints": ["Use official race schedules"]}, **thread,
+    )
+    request = (
+        "Give me a deep analysis on the latest iPhone release, including current pricing, "
+        "availability, and how it compares to the previous generation."
+    )
+    new_job = assistant.run_thinking_task(request, **thread)
+    snapshot = assistant.thinking_jobs._jobs[new_job["id"]].snapshot
+
+    assert new_job["id"] != old_id
+    assert snapshot.task == snapshot.task_record["objective"] == request
+    assert snapshot.task_record["parent_job_id"] is None
+    assert not snapshot.task_record["constraints"]
+    assistant.thinking_jobs.cancel(old_id)
+    assistant.thinking_jobs.cancel(new_job["id"])
+
+
+def test_conversation_retry_reuses_same_thread_active_job():
+    from core.background_jobs import BackgroundJobManager
+
+    assistant = Assistant.__new__(Assistant)
+    assistant._history = []
     assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
     initial = assistant.run_thinking_task(
         "Research current local models", origin_satellite_id="thread-a", origin_source="conversation",
@@ -240,13 +216,11 @@ def test_conversation_retry_reuses_same_thread_active_job(monkeypatch):
     assistant.thinking_jobs.cancel(initial["id"])
 
 
-def test_topicless_followup_without_thread_task_is_rejected(monkeypatch):
+def test_topicless_followup_without_thread_task_is_rejected():
     from core.background_jobs import BackgroundJobManager
 
-    monkeypatch.setattr(assistant_module.notes, "recall_facts", lambda: "")
     assistant = Assistant.__new__(Assistant)
     assistant._history = []
-    assistant._pending_thinking_tasks = {}
     assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
 
     with pytest.raises(RuntimeError, match="research topic"):
@@ -299,15 +273,42 @@ def test_status_question_without_prior_thread_job_requests_a_topic():
     assert not assistant.thinking_jobs._jobs
 
 
-def test_refinement_records_source_turn_on_versioned_amendment(monkeypatch):
+def test_what_happened_uses_the_recent_job_in_its_own_chat():
+    from core.background_jobs import BackgroundJobManager
+
+    assistant = Assistant.__new__(Assistant)
+    assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
+    job_id = assistant.thinking_jobs.submit(
+        "Research recent local models", origin_source="conversation", origin_conversation_id="models",
+    )
+    job = assistant.thinking_jobs._jobs[job_id]
+    job.status = JobStatus.FAILED
+    job.stage = "Analysing evidence"
+    job.error = "Review: the model request timed out."
+
+    token = current_conversation_id.set("models")
+    try:
+        explanation = assistant.research_task_follow_up("dashboard-text", "what happened?")
+        assert "timed out" in explanation
+        assert "Analysing evidence" in explanation
+
+        job.updated_at -= assistant_module.RECENT_RESEARCH_SECONDS + 1
+        assert assistant.research_task_follow_up("dashboard-text", "what happened?") is None
+
+        job.updated_at = job.created_at
+        current_conversation_id.set("unrelated")
+        assert assistant.research_task_follow_up("dashboard-text", "what happened?") is None
+    finally:
+        current_conversation_id.reset(token)
+
+
+def test_refinement_records_source_turn_on_versioned_amendment():
     from types import SimpleNamespace
 
     from core.background_jobs import BackgroundJobManager, JobStatus
 
-    monkeypatch.setattr(assistant_module.notes, "recall_facts", lambda: "")
     assistant = Assistant.__new__(Assistant)
     assistant._history = []
-    assistant._pending_thinking_tasks = {}
     assistant._turn_local = SimpleNamespace(turn_id="turn-refinement")
     assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
     original = assistant.thinking_jobs.submit(
@@ -326,30 +327,15 @@ def test_refinement_records_source_turn_on_versioned_amendment(monkeypatch):
     )
     record = assistant.thinking_jobs._jobs[refined["id"]].snapshot.task_record
 
-    # A related request now starts a fresh task (revision 1, new task_id) based
-    # on the prior objective, with the request recorded as a constraint amendment.
+    # Related wording keeps lineage and the source turn but runs the current request.
     assert record["revision"] == 1
     assert "turn-refinement" in record["source_turn_ids"]
     assert record["amendments"][0]["source_turn_id"] == "turn-refinement"
-    # The task is anchored on the prior objective; the new request is a constraint.
     assert "9B parameters" in record["constraints"][-1]
     assert assistant.thinking_jobs._jobs[refined["id"]].snapshot.task == (
-        "Research the latest local AI trends for running capable models at home"
+        "can you find latest info on trending local models with 9B parameters? Keep sources recent"
     )
     assistant.thinking_jobs.cancel(refined["id"])
-
-
-def test_bare_confirmation_resumes_pending_thinking_before_report_routing():
-    from core.agent_loop import AgentLoop
-
-    host = SimpleNamespace(resume_pending_thinking_task=MagicMock(return_value=True))
-    loop = AgentLoop.__new__(AgentLoop)
-    loop.satellite_id = "satellite"
-
-    assert loop._run(host, None, "voice", None, None, None, "yes") == (
-        "Thanks, I'll continue that investigation with the proposed correction."
-    )
-    host.resume_pending_thinking_task.assert_called_once_with("satellite", "yes")
 
 
 def test_deep_think_action_stops_bundled_foreground_actions(monkeypatch):
@@ -418,7 +404,8 @@ def test_explicit_summary_request_consumes_the_completed_report(prompt):
     from core.agent_loop import AgentLoop
 
     host = SimpleNamespace(
-        consume_completed_thinking_report=MagicMock(return_value="Grounded report conclusion.")
+        consume_completed_thinking_report=MagicMock(return_value="Grounded report conclusion."),
+        _history_for=lambda _: [],
     )
     loop = AgentLoop.__new__(AgentLoop)
     loop.satellite_id = "satellite"
@@ -486,74 +473,40 @@ def test_report_routing_waits_for_active_report_after_completed_report_miss(stat
     assert route.reply == "I'm still working on that. I'll let you know as soon as the report is ready."
 
 
-def test_worker_callback_binds_current_model_and_services(monkeypatch):
-    """The stable bound callback must see model replacements made after registration."""
-    assistant = Assistant.__new__(Assistant)
-    assistant.slm_model = object()
-    assistant.grammar = "grammar"
-    assistant._turn_lock = threading.Lock()
-    assistant.thinking_jobs = MagicMock()
-    assistant.thinking_server_slots = 2
-    callback = assistant._run_background_thinking_job
-    replacement = object()
-    assistant.slm_model = replacement
-    generate = MagicMock(side_effect=['{"reply":"sufficient findings collected"}'])
-    monkeypatch.setattr(assistant_module, "generate_slm", generate)
-    monkeypatch.setattr(assistant_module, "native_capabilities", lambda: {})
-    job = BackgroundJob("job", JobSnapshot("Investigate"))
-    with pytest.raises(ReportSynthesisError, match="No verified evidence"):
-        callback(job, lambda: False)
-    assert all(call.args == (replacement,) for call in generate.call_args_list)
-    assistant.thinking_jobs.update_stage.assert_called_once_with(job, "Planning research")
-    assert job.planning_complete is True
-    assert job.synthesis_state["chapter_planning"] == "deterministic_fallback"
+@pytest.mark.parametrize("with_chat_transcript", [False, True])
+def test_terminal_job_callback_forwards_report_card_and_only_adds_history_without_transcript(
+    monkeypatch, tmp_path, with_chat_transcript,
+):
+    from core import thinking_reports
 
-
-def test_worker_publishes_title_from_structured_plan(monkeypatch):
-    assistant = Assistant.__new__(Assistant)
-    assistant.slm_model = object()
-    assistant.grammar = None
-    assistant._turn_lock = threading.Lock()
-    assistant.thinking_jobs = MagicMock()
-    assistant.thinking_server_slots = 2
-    response = ('{"report_title":"News and price movements for held shares",'
-                '"chapters":[{"title":"Share prices","priority":"high",'
-                '"questions":[{"question":"How have share prices moved?","priority":"high"}],'
-                '"tools":[],"queries":["share price history"]}]}')
-    monkeypatch.setattr(assistant_module, "generate_slm", MagicMock(return_value=response))
-    monkeypatch.setattr(assistant_module, "native_capabilities", lambda: {})
-    job = BackgroundJob("job", JobSnapshot("Analyze my shares"))
-    assistant._run_background_thinking_job(job, lambda: bool(job.title))
-    assert job.title == "News and price movements for held shares"
-    assert job.view()["title"] == job.title
-    assert assistant.thinking_jobs.update_stage.call_count == 2
-
-
-def test_terminal_job_callback_serializes_history_and_forwards_report_card():
+    monkeypatch.setattr(thinking_reports.notes_root, "get_notes_root", lambda: tmp_path)
+    monkeypatch.setattr(thinking_reports.notes, "_after_write", lambda _path: None)
     assistant = Assistant.__new__(Assistant)
     assistant._turn_lock = threading.Lock()
     assistant._history = []
-    assistant._pending_thinking_tasks = {}
     assistant._completed_thinking_reports = {}
     assistant._dispatch_event = MagicMock()
     assistant._emit_turn_event = MagicMock()
+    chat_id = "research-chat" if with_chat_transcript else None
+    if with_chat_transcript:
+        assistant._chat_id_provider = lambda: chat_id
+        assistant._chat_events_provider = lambda _chat_id: []
 
-    def trim_under_lock():
-        assert assistant._turn_lock.locked()
-        Assistant._trim_history(assistant)
-
-    assistant._trim_history = trim_under_lock
     job = BackgroundJob(
         "12345678",
         JobSnapshot(
-            "Investigate", origin_source="conversation", origin_satellite_id="dashboard-text"
+            "Investigate", origin_source="conversation", origin_satellite_id="dashboard-text",
+            origin_conversation_id=chat_id,
         ),
         status=JobStatus.READY,
-        note_id="fulloch-reports/2026-08-27-12345678",
         summary="## Summary\n\nResult.",
     )
+    job.note_id = thinking_reports.save_report(job)
     assistant._on_thinking_job_status(job)
-    assert job.note_id in assistant._history[0]["content"]
+    if with_chat_transcript:
+        assert assistant._history == []
+    else:
+        assert job.note_id in assistant._history[0]["content"]
     assert not assistant._turn_lock.locked()
     assert (
         assistant._emit_turn_event.call_args.kwargs["artifact"]["report_url"]

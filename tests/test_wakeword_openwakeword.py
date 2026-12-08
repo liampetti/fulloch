@@ -9,8 +9,6 @@ from types import SimpleNamespace
 
 import numpy as np
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 from core.asr import stream_generator  # noqa: E402
 from core.audio import AudioCapture  # noqa: E402
 from core.satellite import SatelliteSession  # noqa: E402

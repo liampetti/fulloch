@@ -18,20 +18,20 @@ def _identifier():
     return LanguageIdentifier.from_modelstring(model, norm_probs=True)
 
 
-def detect_response_language(text: str) -> str:
-    """Detect locally; short or uncertain input falls back to English.
+def detect_response_language(text: str, *, fallback: str = "en") -> str:
+    """Detect locally; short or uncertain input falls back to English by default.
 
     Do not constrain detection to installed packs: that could misclassify an
     unsupported language as an installed one rather than using the fallback.
     """
     if len(text.strip()) < 8:
-        return "en"
+        return fallback
     try:
         language, confidence = _identifier().classify(text)
-        return language if confidence >= 0.9 else "en"
+        return language if confidence >= 0.9 else fallback
     except Exception:  # noqa: BLE001 - a detector failure must not block a turn
         logger.exception("Could not detect response language")
-        return "en"
+        return fallback
 
 
 def response(key: str, outcome: str = "success", **values: object) -> str:

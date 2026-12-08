@@ -1,9 +1,6 @@
 """Self-signed dashboard HTTPS certificate generation."""
 
-import sys
 from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.tls_certs import ensure_self_signed_cert, regenerate_self_signed_cert  # noqa: E402
 

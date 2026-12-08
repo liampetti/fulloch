@@ -5,13 +5,9 @@ loaded. Verifies that the index's chunks + mtimes are cleared on root change
 and that the next `scan()` rebuilds from the new root.
 """
 
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tools import notes_index, notes_root  # noqa: E402
 

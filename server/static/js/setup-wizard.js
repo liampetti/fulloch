@@ -1,6 +1,7 @@
 import { $, el, screen, renderSteps, credPlaceholder, postJSON } from './setup-common.js';
 import { clone, escapeHtml as esc, offeredTiers, recommendedTierId, applyWakewordPreset,
-  wakewordOptions, wakewordWarning, info, gatedNotice } from './setup-models.js';
+  wakewordOptions, wakewordWarning, info, gatedNotice, llmOptions, llmSelection,
+  llmModelConfig } from './setup-models.js';
 import { integrationCard, wireIntegrationCard } from './setup-ha-integration.js';
 import { createLanguageSelect } from './language-select.js';
 
@@ -79,6 +80,7 @@ export function createWizard({ state, voice, doInstall }) {
       sel.wakeword_id = (wakewords.find(p => p.recommended && p.model) || wakewords.find(p => p.model))?.id || '';
     }
     const existing = sel.tier === 'custom' ? '<option value="custom">Configured in config.yml (unchanged)</option>' : '';
+    const llms = llmOptions(state.schema);
     screen().innerHTML = '';
     screen().appendChild(el(`<div class="card">
       <h2>Choose a preset</h2>
@@ -86,6 +88,8 @@ export function createWizard({ state, voice, doInstall }) {
       <label for="tier-select">Preset ${info('GPU labels are hardware capacity classes, not exact memory usage. Lite needs no GPU. Model files download once; inference is local.')}</label>
       <select id="tier-select">${existing}${tiers.map(t => `<option value="${t.id}"${t.id === sel.tier ? ' selected' : ''}>${esc(t.label)}${t.id === recommended ? ' — recommended' : ''}</option>`).join('')}</select>
       <p class="help" id="tier-description"></p><p class="help warning" id="tier-warn"></p><div id="tier-access"></div>
+      <label for="wizard-ai">AI model ${info('Choose an AI model to use with the preset’s speech models.')}</label>
+      <select id="wizard-ai"></select><p class="help" id="wizard-ai-notes" hidden></p>
       <label for="wizard-wakeword">Wakeword ${info('Choose a bundled acoustic wakeword model. Custom names, model paths, regex and detection tuning are available only in config.yml.')}</label>
       <select id="wizard-wakeword">${wakewordOptions(state.schema, sel.wakeword_id, !sel.wakeword_id)}</select>
       <p class="help warning" id="wakeword-warning"></p><p class="help" id="wakeword-license"></p>
@@ -99,14 +103,33 @@ export function createWizard({ state, voice, doInstall }) {
       onChange: value => { sel.intent_languages = value; refreshTtsLanguage(); } });
     $('wizard-intent-languages').appendChild(languages.element);
     $('wizard-tts-language').addEventListener('change', e => { sel.tts_language = e.target.value; sel.tts_language_manual = true; });
-    const describe = () => { $('tier-description').textContent = preset()?.blurb || 'Your existing model configuration will be preserved.'; renderWarning(); refreshTtsLanguage(); };
+    const refreshAi = () => {
+      const selected = llmSelection(sel.models?.llm, state.schema.default_backends?.llm);
+      const current = llms.find(model => model.backend === selected);
+      const configured = current ? '' : '<option value="" disabled selected>Configured in config.yml (unchanged)</option>';
+      $('wizard-ai').innerHTML = configured + llms.map(model =>
+        `<option value="${esc(model.backend)}"${model === current ? ' selected' : ''}>${esc(model.display_name)}</option>`).join('');
+      $('wizard-ai-notes').textContent = current?.notes || '';
+      $('wizard-ai-notes').hidden = !current?.notes;
+    };
+    const describe = () => {
+      $('tier-description').textContent = preset()?.blurb || 'Using your existing model configuration as the starting point.';
+      refreshAi(); renderWarning(); refreshTtsLanguage();
+    };
     $('tier-select').addEventListener('change', e => {
       sel.tier = e.target.value;
       const wakeword = sel.models?.wakeword;
-      sel.models = clone(preset().models);
+      sel.models = clone(preset()?.models || state.schema.models);
       if (wakeword) sel.models.wakeword = clone(wakeword);
       state.tierChosen = true;
       describe();
+    });
+    $('wizard-ai').addEventListener('change', e => {
+      const model = llms.find(item => item.backend === e.target.value);
+      sel.models.llm = model.backend === llmSelection(preset()?.models.llm)
+        ? clone(preset().models.llm) : llmModelConfig(model);
+      state.tierChosen = true;
+      refreshAi(); renderWarning();
     });
     $('wizard-wakeword').addEventListener('change', e => { sel.wakeword_id = e.target.value; renderWarning(); });
     $('wizard-back').addEventListener('click', () => history.back());

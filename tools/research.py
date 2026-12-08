@@ -27,7 +27,6 @@ thinking_playbook(
     name="academic research",
     triggers=(r"\b(papers?|arxiv|study|studies|academic|literature|scientific|experiments?|clinical trials?)\b|peer[- ]review",),
     capabilities=("search_papers", "get_paper_detail"),
-    task_scoped=True,
 )
 
 

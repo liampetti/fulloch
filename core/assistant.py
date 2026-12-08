@@ -21,21 +21,21 @@ from typing import Callable, Optional
 import numpy as np
 
 from tools import notes
-from tools.capabilities import native_capabilities
-from tools.tool_registry import tool_registry
 from utils.completeness import should_commit_provisional
 from utils.intent_catch import catchAll
 from utils.prompts import (
     CACHE_PRIMING_USER_PROMPT,
+    IMAGE_ANALYSIS_SYSTEM_PROMPT,
     get_agent_system_prompt,
     get_conversation_summary_context,
+    get_conversation_title_prompt,
     get_greeting_system_prompt,
     get_greeting_user_prompt,
     get_idle_conversation_summary_prompt,
     get_web_summary_system_prompt,
 )
 
-from . import thinking_reports, turn_history
+from . import deep_think, thinking_reports, turn_history
 from .agent_loop import (
     _PROMPT_STRIP_CHARS,
     AgentLoop,
@@ -45,6 +45,7 @@ from .backends import ASR, LLM, TTS, get_module, resolve_models
 from .background_jobs import BackgroundJob, BackgroundJobManager
 from .breeze_controls import apply_delivery as apply_breeze_delivery
 from .breeze_controls import extract_delivery_request as extract_breeze_delivery_request
+from .chat_attachments import ChatImage, ImageTurnBusy
 from .higgs_controls import apply_delivery, extract_delivery_request
 from .idle_summaries import IdleSummaryQueue
 from .research_task import (
@@ -54,12 +55,11 @@ from .research_task import (
     task_status_intent,
 )
 from .satellite import SatelliteSession
-from .satellite_context import current_response_language
+from .satellite_context import current_conversation_id
 from .satellite_context import current_satellite_id as _current_satellite_id
 from .slm import RemoteUnreachable, generate_slm, load_slm
 from .telemetry import event as telemetry_event
 from .text_utils import clean_for_tts, split_sentences, spoken_for_tts
-from .thinking_worker import ThinkingWorker
 from .tts_session import TtsSession, parse_barge_time
 from .tts_sinks import BroadcastEvent as _BroadcastEvent
 from .tts_sinks import BroadcastSink as _BroadcastSink
@@ -79,6 +79,9 @@ from .turn_history import (
 from .turn_stats import TurnStats, set_model_labels
 
 logger = logging.getLogger(__name__)
+
+CONVERSATION_TITLE_TIMEOUT_S = 15.0
+RECENT_RESEARCH_SECONDS = 30 * 60
 
 
 def _active_conversation_history(assistant) -> list:
@@ -535,7 +538,6 @@ class Assistant:
         # references. Follow-up answers re-read the saved report rather than
         # asking the conversational model to reconstruct its findings.
         self._completed_thinking_reports: dict[str, dict[str, object]] = {}
-        self._pending_thinking_tasks: dict[str, str] = {}
 
         # Reminder poll deduplication — keyed on (summary, YYYY-MM-DD).
         # Value is the monotonic time after which the entry expires (2 hours),
@@ -552,7 +554,6 @@ class Assistant:
         self.verify_asr_wakeword = True
         thinking = thinking or {}
         self.thinking_enabled = True
-        self.thinking_fact_card_synthesis = bool(thinking.get("fact_card_synthesis", True))
         try:
             requested_slots = int(thinking.get("server_slots", 1))
         except (TypeError, ValueError):
@@ -565,12 +566,6 @@ class Assistant:
                 self.thinking_server_slots,
             )
         self._models = resolve_models(models, tts_language)
-        self.thinking_jobs = BackgroundJobManager(
-            self._run_background_thinking_job,
-            self._on_thinking_job_status,
-            self._background_job_admitted,
-            task_ledger_path=thinking.get("task_ledger_path", "data/research-tasks.json"),
-        )
         self.llm_enabled = self._models[LLM]["backend"] not in {"none", "laya"}
         self.laya_enabled = self._models[LLM]["backend"] == "laya"
         # The resolved LLM backend name (e.g. "llama"/"openai"/"none"). The
@@ -653,6 +648,10 @@ class Assistant:
         # more than one room would make turn attribution and echo control unsafe.
         self._conversation_lock = threading.Lock()
         self._conversation_owner_id: Optional[str] = None
+        self._conversation_owner_token: str | None = None
+        self._conversation_browser_tab: str | None = None
+        self._learning_owner_id: str | None = None
+        self._learning_browser_tab: str | None = None
         # Dashboard text turns (`handle_text_turn`) aren't a satellite at all,
         # but need the same per-turn state (active_session, last_turn_end for
         # the history-timeout check, etc.) as a real one — a reserved,
@@ -709,6 +708,14 @@ class Assistant:
         # Set once `_load_models()` finishes — text turns from the dashboard
         # wait on this before calling into the pipeline.
         self.models_ready = threading.Event()
+        self.thinking_jobs = BackgroundJobManager(
+            self._run_background_thinking_job,
+            self._on_thinking_job_status,
+            self._background_job_admitted,
+            task_ledger_path=thinking.get("task_ledger_path", "data/research-tasks.json"),
+            checkpoint_engine=deep_think.CHECKPOINT_ENGINE,
+            save_result=thinking_reports.save_report,
+        )
 
     @staticmethod
     def _llm_stat_label(llm_cfg: dict) -> str:
@@ -1015,8 +1022,8 @@ class Assistant:
                     model=llm_cfg["model"], **llm_cfg["opts"]
                 )
                 # External endpoints have no portable context-discovery API;
-                # use an explicit configured per-call limit or the safe local
-                # default. Two slots never multiply this allowance.
+                # use an explicit configured per-call limit or a conservative
+                # fallback. Two slots never multiply this allowance.
                 self.slm_model.context_tokens = int(llm_cfg.get("n_context") or 12288)
             else:  # local llama.cpp (default)
                 load_kwargs = {
@@ -1125,6 +1132,10 @@ class Assistant:
         reachable or not yet probed (None), so the banner never flashes on a
         healthy or still-starting endpoint."""
         return self.llm_backend == "openai" and self._llm_remote_ok is False
+
+    @property
+    def supports_image_attachments(self) -> bool:
+        return getattr(self.slm_model, "image_input", False) is True
 
     def _probe_remote_llm(self) -> None:
         """One-shot reachability probe so the dashboard banner reflects a down
@@ -1328,8 +1339,8 @@ class Assistant:
         t = threading.Thread(target=self._reminder_poll_loop, daemon=True)
         t.start()
 
-    def _maybe_reset_session(self, satellite_id: str | None = None) -> None:
-        """Reset only the originating conversation after its idle timeout."""
+    def _maybe_reset_session(self, satellite_id: str | None = None) -> bool:
+        """Return whether the originating conversation expired while idle."""
         satellite_id = satellite_id or _current_satellite_id.get() or "dashboard-text"
         history = self._history_for_id(satellite_id)
         satellite = self.satellites.get(satellite_id)
@@ -1343,8 +1354,10 @@ class Assistant:
             history.clear()
             if satellite is not None:
                 satellite.skip_followup_self_echo = False
+            return True
         if satellite_id == "dashboard-text" and not history:
             self._laya_context = None
+        return False
 
     def _record_laya_action(self, request: str, action: dict, result: str) -> None:
         """Store one successful command result for Laya's next routing attempt."""
@@ -1381,6 +1394,57 @@ class Assistant:
         if histories is None:
             self._satellite_histories = histories = {}
         return histories.setdefault(satellite_id, [])
+
+    def _current_chat_id(self) -> str | None:
+        return getattr(self, "_chat_id_provider", lambda: None)()
+
+    def _bind_chat_turn(self):
+        """Select and pin the conversation for an accepted foreground turn."""
+        self._yield_background_for_foreground()
+        chat_id = current_conversation_id.get()
+        if chat_id is None:
+            begin = getattr(self, "_chat_turn_start", None)
+            if begin is None:
+                chat_id = self._current_chat_id()
+            else:
+                with self._turn_lock:
+                    chat_id = begin()
+        return current_conversation_id.set(chat_id)
+
+    def generate_conversation_title(self, messages: list[str]) -> str | None:
+        """Name a chat when the model is free, yielding its single slot to foreground turns."""
+        model = self.slm_model
+        if not self.llm_enabled or model is None or self._remote_llm_retry_blocked():
+            return None
+        cancel_check = None
+        if self.thinking_server_slots == 1:
+            def model_busy():
+                return self._turn_lock.locked() or not self._background_job_admitted()
+
+            # Avoid taking the turn lock: chat management and model-free turns
+            # should proceed even while a title is streaming.
+            deadline = time.monotonic() + CONVERSATION_TITLE_TIMEOUT_S
+            while model_busy():
+                if time.monotonic() >= deadline:
+                    return None
+                time.sleep(0.1)
+            cancel_check = model_busy
+        diagnostics = {}
+        title = generate_slm(
+            model,
+            system_prompt=get_conversation_title_prompt(),
+            user_prompt=json.dumps(messages, ensure_ascii=False),
+            max_new_tokens=24,
+            temperature=0.0,
+            read_timeout=4.0,
+            generation_timeout=CONVERSATION_TITLE_TIMEOUT_S,
+            recover_on_failure=False,
+            cancel_check=cancel_check,
+            diagnostics=diagnostics,
+        )
+        if diagnostics.get("termination") in {"cancelled", "timed_out", "failed", "truncated"}:
+            return None
+        return title
 
     def _trim_history(self) -> None:
         """Cap the current conversation under the caller-owned turn lock."""
@@ -1541,6 +1605,9 @@ class Assistant:
         stats: Optional[TurnStats] = None,
         satellite_id: Optional[str] = None,
         artifact: Optional[dict] = None,
+        *,
+        busy: bool = False,
+        attachment: Optional[dict] = None,
     ) -> float:
         """Emit a `user`/`assistant` chat-bubble event to `/stream` subscribers.
 
@@ -1563,12 +1630,21 @@ class Assistant:
             "satellite_id": satellite_id,
             "satellite_label": (sat.label or sat.ha_area_name) if sat is not None else None,
         }
+        chat_id = current_conversation_id.get()
+        if chat_id is None and source in {"text", "voice"}:
+            chat_id = self._current_chat_id()
+        if chat_id is not None:
+            event["conversation_id"] = chat_id
+        if busy:
+            event["busy"] = True
         if role == "assistant" and source == "voice":
             event["tts_backend"] = getattr(self, "_tts_backend", None)
         if stats is not None:
             event["stats"] = stats.to_payload()
         if artifact is not None:
             event["artifact"] = artifact
+        if attachment is not None:
+            event["attachment"] = attachment
         self._dispatch_event(event)
         return ts
 
@@ -1582,6 +1658,7 @@ class Assistant:
                 "ref_ts": ref_ts,
                 "source": source,
                 "patch": patch,
+                "conversation_id": current_conversation_id.get() or self._current_chat_id(),
             }
         )
 
@@ -1626,6 +1703,8 @@ class Assistant:
             "satellite_id": satellite_id,
             "satellite_label": (sat.label or sat.ha_area_name) if sat is not None else None,
         }
+        if chat_id := current_conversation_id.get():
+            event["conversation_id"] = chat_id
         if replan:
             event["replan"] = True
         self._dispatch_event(event)
@@ -1646,36 +1725,31 @@ class Assistant:
         origin_source: str = "integration",
         handoff: dict | None = None,
     ) -> dict:
-        """Queue a bounded, non-speaking thinking task from the integration API."""
+        """Queue a Markdown report from conversation or the integration API."""
         if self.thinking_jobs is None:
             raise RuntimeError("thinking is not ready")
         if getattr(getattr(self, "slm_model", None), "_fulloch_memory_cooldown", False):
             raise RuntimeError("System memory protection is cooling down. Please try again later.")
-        pending_task = (
-            self._pending_thinking_tasks.get(origin_satellite_id)
-            if origin_source == "conversation" and origin_satellite_id is not None
-            else None
-        )
-        if pending_task:
-            job_id = pending_task.get("job_id") if isinstance(pending_task, dict) else None
-            if job_id and self.thinking_jobs.resume_with_input(
-                job_id, task, **({"handoff": handoff} if handoff is not None else {})
-            ):
-                self._pending_thinking_tasks.pop(origin_satellite_id, None)
-                return self.thinking_jobs.status(job_id) or {"id": job_id}
-            prior_task = pending_task.get("task", "") if isinstance(pending_task, dict) else pending_task
-            task = f"{prior_task}\n\nAdditional user detail: {task}"
-        if origin_source == "conversation" and not pending_task:
+        chat_id = current_conversation_id.get()
+        thread_id = chat_id or origin_satellite_id
+        brief = None
+        if origin_source == "conversation":
             from .research_task import resolve_approved_research
 
-            task = resolve_approved_research(task, handoff, self._history_for_id(origin_satellite_id))
+            brief = (handoff or {}).get("research_brief")
+            if brief is None:
+                task = resolve_approved_research(task, handoff, self._history_for_id(origin_satellite_id))
+            else:
+                task = brief["objective"]
+                if is_unresolved_task_reference(task):
+                    raise RuntimeError("I need the research topic this refers to before I can continue.")
         prior_job = (
-            self.thinking_jobs.latest_for_thread(origin_satellite_id)
-            if origin_source == "conversation" and origin_satellite_id is not None
+            self.thinking_jobs.latest_for_thread(origin_satellite_id, conversation_id=chat_id)
+            if origin_source == "conversation" and thread_id is not None
             else None
         )
-        if origin_source == "conversation" and origin_satellite_id is not None and self.thinking_jobs:
-            candidates = self.thinking_jobs.jobs_for_thread(origin_satellite_id)
+        if origin_source == "conversation" and thread_id is not None and self.thinking_jobs:
+            candidates = self.thinking_jobs.jobs_for_thread(origin_satellite_id, conversation_id=chat_id)
             # Keep retries/refinements attached to the uniquely matching task,
             # not simply whichever concurrent task was submitted last.
             unique_candidates = {}
@@ -1689,14 +1763,14 @@ class Assistant:
                 prior_job = matched
             elif is_unresolved_task_reference(task) and len(unique_candidates) > 1:
                 raise RuntimeError("Several research tasks are available. Please specify the topic or task ID.")
-        if (origin_source == "conversation" and prior_job is None
-                and is_unresolved_task_reference(task)):
-            raise RuntimeError("I need the research topic this refers to before I can continue.")
         task_record = None
-        retry_handoff = None
         origin_turn_id = getattr(getattr(self, "_turn_local", None), "turn_id", None)
-        if not pending_task and origin_source == "conversation":
+        if origin_source == "conversation":
             task, task_record = resolve_research_task(task, prior_job)
+            if is_unresolved_task_reference(task):
+                raise RuntimeError("I need the research topic this refers to before I can continue.")
+            if brief is not None:
+                task_record["research_brief"] = brief
             if origin_turn_id:
                 task_record.setdefault("source_turn_ids", []).append(origin_turn_id)
                 for amendment in reversed(task_record.get("amendments", [])):
@@ -1705,62 +1779,21 @@ class Assistant:
                         break
             if (prior_job is not None
                     and prior_job.status.value in {"QUEUED", "RUNNING", "PAUSED"}
-                    and task == prior_job.snapshot.task):
+                    and task == prior_job.snapshot.task
+                    and (brief is None or
+                         brief["request"] == prior_job.snapshot.task_record.get("research_brief", {}).get("request"))):
                 return self.thinking_jobs.status(prior_job.id) or {"id": prior_job.id}
-            # Only a genuine retry ("just do it" / "try again") inherits the
-            # prior job's evidence for revalidation. A fresh analysis of the
-            # same or a related topic must search from scratch — a new
-            # deep-think request implies current information, not the
-            # predecessor's historical ledger.
-            if (prior_job is not None
-                    and task_record.get("parent_job_id") == prior_job.id
-                    and not task_record.get("fresh")):
-                retry_handoff = self._retained_evidence_handoff(prior_job)
-        if handoff is not None or retry_handoff:
-            combined = dict(handoff or {})
-            for key, value in (retry_handoff or {}).items():
-                if key != "observations":
-                    combined.setdefault(key, value)
-            observations = [
-                item for item in (combined.get("observations") or []) if isinstance(item, dict)
-            ]
-            observations.extend((retry_handoff or {}).get("observations", []))
-            combined["observations"] = observations[:32]
-            handoff = combined
+        if not 1 <= len(task.strip()) <= deep_think.MAX_QUESTION_CHARS:
+            raise RuntimeError(f"Use a research question of 1–{deep_think.MAX_QUESTION_CHARS} characters.")
         job_id = self.thinking_jobs.submit(
             task,
-            conversation=self._history_for_id(origin_satellite_id),
-            notes=notes.recall_facts(),
             origin_satellite_id=origin_satellite_id,
             origin_source=origin_source,
             origin_turn_id=origin_turn_id,
+            **({"origin_conversation_id": chat_id} if chat_id else {}),
             **({"task_record": task_record} if task_record is not None else {}),
-            **({"handoff": handoff} if handoff is not None else {}),
         )
-        if pending_task:
-            self._pending_thinking_tasks.pop(origin_satellite_id, None)
         return self.thinking_jobs.status(job_id) or {"id": job_id}
-
-    @staticmethod
-    def _retained_evidence_handoff(job: BackgroundJob) -> dict:
-        """Carry original evidence into a linked retry for independent revalidation."""
-        observations = []
-        for entry in job.evidence:
-            evidence = entry.get("evidence")
-            if entry.get("status") != "evidence" or not isinstance(evidence, dict):
-                continue
-            artifact_record = job.artifacts.get(entry.get("artifact_id"), {})
-            artifact = artifact_record.get("data") if isinstance(artifact_record, dict) else None
-            observations.append({
-                "tool": entry.get("tool"), "status": "evidence", "scope": entry.get("scope"),
-                "evidence": evidence, "artifact": artifact,
-                "retrieved_at": entry.get("retrieved_at"),
-                "metadata": entry.get("metadata") or {},
-                "text": "Retained original evidence from linked predecessor; revalidate against current requirements.",
-            })
-            if len(observations) >= 16:
-                break
-        return {"version": 1, "source_job_id": job.id, "observations": observations}
 
     def research_task_follow_up(self, satellite_id: str | None, user_prompt: str) -> str | None:
         """Answer task-status complaints from the task record; never queue them."""
@@ -1769,7 +1802,18 @@ class Assistant:
         intent = task_status_intent(user_prompt)
         if intent is None:
             return None
-        jobs = self.thinking_jobs.jobs_for_thread(satellite_id) if self.thinking_jobs else []
+        chat_id = current_conversation_id.get()
+        jobs = self.thinking_jobs.jobs_for_thread(satellite_id, conversation_id=chat_id) if self.thinking_jobs else []
+        if intent == "what_happened":
+            cutoff = time.time() - RECENT_RESEARCH_SECONDS
+            jobs = [job for job in jobs if job.updated_at >= cutoff or job.status.value in {
+                "QUEUED", "RUNNING", "PAUSED", "NEEDS_INPUT",
+            }]
+            if not jobs:
+                return None
+            intent = "why_not"
+        if chat_id and not jobs:
+            return None
         selector_match = re.search(r"\b(?:about|for|regarding)\s+(.+?)[?.!]*$", user_prompt, re.I)
         if selector_match and jobs:
             job, ambiguous = match_research_task(selector_match.group(1), jobs)
@@ -1778,7 +1822,9 @@ class Assistant:
             if job is None:
                 return response("research_match_missing")
         else:
-            unique = {str(item.snapshot.task_record.get("task_id") or item.id): item for item in jobs}
+            unique = {}
+            for item in jobs:
+                unique.setdefault(item.snapshot.task_record.get("task_id") or item.id, item)
             if len(unique) > 1:
                 return response("research_multiple_tasks")
             job = next(iter(unique.values()), None)
@@ -1792,7 +1838,7 @@ class Assistant:
         if intent == "why_not":
             failure_reason = str(job.snapshot.task_record.get("failure_reason") or job.error or "")
             failure_stage = research_stage(str(job.snapshot.task_record.get("failure_stage") or job.stage))
-            partial_link = str(job.snapshot.task_record.get("partial_artifact_link") or "")
+            partial_link = job.snapshot.task_record.get("partial_artifact_link") or job.view()["partial_artifact_link"]
             if failure_reason:
                 reason = response("research_failure_detail", stage=failure_stage, reason=failure_reason)
                 if partial_link:
@@ -1815,29 +1861,16 @@ class Assistant:
             return response("research_task_ready", task=job.snapshot.task)
         return response("research_task_last_status", task=job.snapshot.task, status=label)
 
-    def resume_pending_thinking_task(self, satellite_id: str | None, user_input: str) -> bool:
-        """Resume a pending deep-think clarification on an unambiguous confirmation."""
-        if satellite_id is None or self.thinking_jobs is None:
-            return False
-        pending = self._pending_thinking_tasks.get(satellite_id)
-        if not isinstance(pending, dict):
-            return False
-        if not re.fullmatch(r"\s*(?:yes|yeah|yep|yes please|please do|go ahead)\s*[.!]?\s*", user_input, re.I):
-            return False
-        job_id = pending.get("job_id")
-        if not isinstance(job_id, str) or not self.thinking_jobs.resume_with_input(job_id, user_input):
-            return False
-        self._pending_thinking_tasks.pop(satellite_id, None)
-        return True
-
     def thinking_task_status(self, job_id: str) -> dict | None:
         return self.thinking_jobs.status(job_id) if self.thinking_jobs is not None else None
 
     def cancel_thinking_task(self, job_id: str) -> bool:
         return self.thinking_jobs.cancel(job_id) if self.thinking_jobs is not None else False
 
-    def active_thinking_task(self) -> dict | None:
-        return self.thinking_jobs.active() if self.thinking_jobs is not None else None
+    def active_thinking_task(self, conversation_id: str | None = None) -> dict | None:
+        if self.thinking_jobs is None:
+            return None
+        return self.thinking_jobs.active(conversation_id) if conversation_id else self.thinking_jobs.active()
 
     def consume_completed_thinking_report(self, satellite_id: str | None) -> str | None:
         """Deliver a voice summary first, then the complete report on request."""
@@ -1846,18 +1879,18 @@ class Assistant:
     def _completed_thinking_report_entry(
         self, satellite_id: str | None
     ) -> dict[str, object] | None:
+        if chat_id := current_conversation_id.get() or self._current_chat_id():
+            if entry := self._completed_thinking_reports.get(chat_id):
+                return entry
+            for job in self.thinking_jobs.jobs_for_thread(conversation_id=chat_id) if self.thinking_jobs else ():
+                if job.status.value == "READY" and job.note_id:
+                    return self._completed_thinking_reports.setdefault(chat_id, {
+                        "note_id": job.note_id, "task": job.snapshot.task, "summary_delivered": False,
+                    })
+            return None
         return thinking_reports.completed_entry(
             satellite_id, self._completed_thinking_reports, self.satellites
         )
-
-    @staticmethod
-    def _read_completed_thinking_report(pending: dict[str, object]) -> str | None:
-        return thinking_reports.read_report(pending)
-
-    @staticmethod
-    def _read_completed_thinking_evidence(pending: dict[str, object]) -> dict:
-        """Read the bounded artifact ledger paired with a completed report."""
-        return thinking_reports.read_evidence(pending)
 
     def answer_completed_thinking_report(
         self, satellite_id: str | None, question: str, cancel_check, stats=None
@@ -1873,68 +1906,79 @@ class Assistant:
             stats=stats,
         )
 
-    @staticmethod
-    def _report_summary(report: str) -> str:
-        return thinking_reports.report_summary(report)
-
-    @staticmethod
-    def _spoken_report_summary(report: str) -> str:
-        """Quote the report's conclusion without another model call."""
-        return thinking_reports.spoken_summary(report)
-
     def _run_background_thinking_job(
         self, job: BackgroundJob, cancelled: Callable[[], bool]
     ) -> tuple[str, str]:
-        """Bind current model/services for the job-manager callback."""
-        job.synthesis_state.setdefault("idle_summaries_enabled", getattr(self, "idle_summaries_enabled", False))
-        generation = getattr(self.slm_model, "_fulloch_process_generation", None)
-        if generation is not None:
-            job.synthesis_state.setdefault("process_generation", generation)
-        return ThinkingWorker(
-            model=self.slm_model,
-            grammar=self.grammar,
-            jobs=self.thinking_jobs,
-            generate=generate_slm,
-            capabilities=native_capabilities,
-            registry=tool_registry,
-            summarise_search=self._summarise_search_result,
-            model_lock=self._turn_lock,
-            server_slots=self.thinking_server_slots,
-            fact_card_synthesis=getattr(self, "thinking_fact_card_synthesis", True),
-            context_tokens=getattr(self.slm_model, "context_tokens", None),
-        ).run(job, cancelled)
+        """Run the reporter against the assistant's configured model."""
+        from tools import ha_client
+
+        from .report_grounding import is_home_request
+
+        if saved := thinking_reports.read_report({"note_id": thinking_reports.report_note_id(job)}):
+            return saved, ""
+        if job.snapshot.origin_source == "conversation" and is_unresolved_task_reference(job.snapshot.task):
+            raise deep_think.ReporterError("I need the research topic this refers to before I can continue.")
+        if self.slm_model is None:
+            raise deep_think.ReporterError("No language model is available for Deep Think.")
+        reporter = deep_think.Reporter(
+            self.slm_model,
+            home_only=is_home_request(
+                job.snapshot.task, home_scopes=(*ha_client._AREA_MAP.values(), *ha_client._FLOOR_MAP.values()),
+            ),
+            cancelled=cancelled,
+            on_stage=lambda stage, progress: self.thinking_jobs.update_stage(job, stage, progress=progress),
+            model_lock=self._turn_lock if self.thinking_server_slots == 1 else None,
+            research_brief=job.snapshot.task_record.get("research_brief"),
+        )
+        try:
+            report = reporter.run_retrieval_loop(
+                job.snapshot.task, checkpoint=job.research_checkpoint,
+                save_checkpoint=lambda state: self.thinking_jobs.checkpoint(job, research=state),
+            )
+        except deep_think.ReportInterrupted:
+            return "", ""
+        finally:
+            job.progress = reporter.progress.copy()
+        if title := re.search(r"(?m)^# (.+)$", report):
+            job.title = title[1].strip()
+        return report, ""
 
     def _on_thinking_job_status(self, job: BackgroundJob) -> None:
         """Publish job transitions for dashboard and Home Assistant SSE clients."""
-        thinking_reports.publish_status(
-            job,
-            pending_tasks=self._pending_thinking_tasks,
-            completed_reports=self._completed_thinking_reports,
-            record_history=lambda message: self._record_thinking_history(
-                message, job.snapshot.origin_satellite_id,
-            ),
-            dispatch_event=self._dispatch_event,
-            emit_turn_event=self._emit_turn_event,
-            speak_proactive=self.speak_proactive,
-        )
+        chat_id = job.snapshot.origin_conversation_id
+        token = current_conversation_id.set(chat_id)
+        deliver = chat_id is not None or self._current_chat_id() is None
+        try:
+            thinking_reports.publish_status(
+                job,
+                completed_reports=self._completed_thinking_reports if deliver else {},
+                record_history=lambda message: self._record_thinking_history(
+                    message, job.snapshot.origin_satellite_id, chat_id,
+                ),
+                dispatch_event=self._dispatch_event,
+                emit_turn_event=self._emit_turn_event if deliver else None,
+                speak_proactive=self.speak_proactive if deliver else None,
+            )
+        finally:
+            current_conversation_id.reset(token)
 
-    def _record_thinking_history(self, message: dict, satellite_id: str | None = None) -> None:
-        """Serialize terminal background evidence into its originating history."""
+    def _record_thinking_history(
+        self, message: dict, satellite_id: str | None = None, chat_id: str | None = None,
+    ) -> None:
+        """Retain report context when there is no dashboard transcript to read."""
+        if chat_id is not None and callable(getattr(self, "_chat_events_provider", None)):
+            return
         with self._turn_lock:
+            if chat_id != self._current_chat_id():
+                return
             history = self._history_for_id(satellite_id)
             history.append(message)
             turn_history.trim(history, HISTORY_MAX_MESSAGES)
 
-    def _thinking_report_artifact(self, job: BackgroundJob) -> dict | None:
-        """Build a compact, domain-specific card for a completed thinking job."""
-        return thinking_reports.report_artifact(job)
-
-    def _save_thinking_report(self, job: BackgroundJob) -> str:
-        """Append a completed worker result to a durable, retrievable Markdown report."""
-        return thinking_reports.save_report(job)
-
     def _background_job_admitted(self) -> bool:
         """One-slot jobs run only when no foreground turn or speech is live."""
+        if not self.models_ready.is_set():
+            return False
         if self.thinking_server_slots == 2:
             return True
         if self._turn_arbiter.owner is not None:
@@ -1944,9 +1988,10 @@ class Assistant:
         )
 
     def _yield_background_for_foreground(self) -> None:
-        if self.thinking_jobs is not None:
-            self.thinking_jobs.pause_active()
-            self.thinking_jobs.wake()
+        if (jobs := getattr(self, "thinking_jobs", None)) is not None:
+            if self.thinking_server_slots == 1:
+                jobs.pause_active()
+            jobs.wake()
 
     def _emit_satellite_state(self, satellite_id: str, state: str, **extra) -> None:
         """Publish an authoritative lifecycle transition for a native satellite."""
@@ -2137,6 +2182,8 @@ class Assistant:
         server_vad: bool = True,
         auth_token: Optional[str] = None,
         device_id: Optional[str] = None,
+        browser_tab: str | None = None,
+        learning_session: str | None = None,
     ) -> "queue.Queue":
         """Start a satellite session (browser `/ws/satellite` or a
         `/ws/satellite-v2` client). Returns the audio chunk queue.
@@ -2183,12 +2230,19 @@ class Assistant:
             server_vad=server_vad,
             auth_token=auth_token,
             device_id=device_id,
+            browser_tab=browser_tab,
+            learning_session=learning_session,
+            conversation_mode=bool(learning_session),
         )
         # Check and register under one lock. Otherwise a satellite could pass
         # the ownership check just as another connection enables Conversation
         # mode, then appear after that mode's disconnect snapshot.
         with self._conversation_lock:
-            if self._conversation_owner_id is not None:
+            if learning_session:
+                if (self._learning_owner_id != learning_session or self._learning_browser_tab != browser_tab
+                        or any(sat.learning_session for sat in self.satellites.values())):
+                    raise ConversationModeUnavailable("That learning voice session is unavailable.")
+            elif self._conversation_owner_id is not None or getattr(self, "_learning_owner_id", None):
                 raise ConversationModeUnavailable("Conversation mode is active on another device.")
             voice_sessions = [sid for sid in self.satellites if sid != "dashboard-text"]
             if len(voice_sessions) >= self.max_voice_satellites:
@@ -2199,7 +2253,9 @@ class Assistant:
         requested_mode = (
             self.conversation_mode_default if conversation_mode is None else conversation_mode
         )
-        if requested_mode:
+        if learning_session:
+            self.audio_capture.arm_follow_up(session, 3600)
+        elif requested_mode:
             enabled, reason = self.set_satellite_conversation_mode(satellite_id, True)
             if not enabled:
                 self.satellites.pop(satellite_id, None)
@@ -2214,6 +2270,7 @@ class Assistant:
         logger.info(
             "Satellite %s connected (conversation_mode=%s)", satellite_id, session.conversation_mode
         )
+        self._dispatch_event({"type": "satellites.changed"})
         return chunk_q
 
     def disconnect_satellite(self, satellite_id: str) -> None:
@@ -2262,6 +2319,7 @@ class Assistant:
         # otherwise a satellite that vanished mid-reply would wedge every
         # other satellite's turns behind a lock nobody will ever release.
         self._turn_arbiter.release(satellite_id)
+        self._dispatch_event({"type": "satellites.changed"})
         logger.info("Satellite %s disconnected", satellite_id)
 
     @property
@@ -2269,26 +2327,94 @@ class Assistant:
         with self._conversation_lock:
             return self._conversation_owner_id
 
-    def set_satellite_conversation_mode(self, satellite_id: str, enabled: bool) -> tuple[bool, str]:
+    def conversation_reservation(self) -> tuple[str | None, str | None, str | None]:
+        with self._conversation_lock:
+            return (
+                self._conversation_owner_id, getattr(self, "_conversation_owner_token", None),
+                getattr(self, "_conversation_browser_tab", None),
+            )
+
+    def acquire_learning(self, owner_id: str, browser_tab: str) -> bool:
+        """Reserve voice connections for the dashboard that owns Learn."""
+        with self._conversation_lock:
+            if self._conversation_owner_id or self._learning_owner_id:
+                return False
+            self._learning_owner_id = owner_id
+            self._learning_browser_tab = browser_tab
+            others = [satellite_id for satellite_id in self.satellites if satellite_id != "dashboard-text"]
+        try:
+            for satellite_id in others:
+                self.disconnect_satellite(satellite_id)
+        except Exception:
+            self.release_learning(owner_id)
+            raise
+        return True
+
+    def release_learning(self, owner_id: str) -> None:
+        with self._conversation_lock:
+            if self._learning_owner_id != owner_id:
+                return
+            self._learning_owner_id = None
+            self._learning_browser_tab = None
+            voice_ids = [sat.id for sat in self.satellites.values() if sat.learning_session == owner_id]
+        for satellite_id in voice_ids:
+            self.disconnect_satellite(satellite_id)
+
+    def route_learning_transcript(self, sat, text, onset, capture_id):
+        """Accept final learner speech before it can enter assistant routing."""
+        if not re.search(r"\w", text) or sat.learning_session != self._learning_owner_id:
+            return
+        # Learners may deliberately repeat the prompt verbatim after it ends.
+        if (sat.tts_active.is_set() or onset < sat.last_turn_end) and self._is_self_echo(sat.id, text.lower()):
+            return
+        if capture_id is not None:
+            sat.committed_capture_id = capture_id
+            self.audio_capture.commit_capture(sat, capture_id)
+        self._dispatch_event({
+            "type": "learn.transcript", "session": sat.learning_session,
+            "satellite_id": sat.id, "text": text,
+        })
+
+    def set_satellite_conversation_mode(
+        self, satellite_id: str, enabled: bool, *,
+        expected_token: str | None = None, browser_tab: str | None = None,
+    ) -> tuple[bool, str]:
         """Enable or disable exclusive Conversation mode for one satellite."""
         satellites_to_disconnect: list[str] = []
-        with self._conversation_lock:
-            session = self.satellites.get(satellite_id)
-            if session is None:
-                return False, "Satellite is no longer connected."
-            if not enabled:
+        if not enabled:
+            with self._conversation_lock:
+                if expected_token is not None and (
+                    self._conversation_owner_id != satellite_id or self._conversation_owner_token != expected_token
+                ):
+                    return False, "That exclusive session has already changed."
+                session = self.satellites.get(satellite_id)
+                if session is None:
+                    return False, "Satellite is no longer connected."
+                was_enabled = session.conversation_mode
                 session.conversation_mode = False
                 session.conversation_listening_pending = False
                 self._clear_pending_conversation_turn(session)
                 if self._conversation_owner_id == satellite_id:
                     self._conversation_owner_id = None
+                    self._conversation_owner_token = None
+                    self._conversation_browser_tab = None
+                session.manual_listen_deadline = 0.0
                 self.audio_capture.clear_follow_up(session)
                 self._satellite_idle(session)
-                return True, ""
-            if self._conversation_owner_id not in (None, satellite_id):
+            if was_enabled:
+                self._dispatch_event({"type": "satellites.changed"})
+            return True, ""
+        with self._conversation_lock:
+            session = self.satellites.get(satellite_id)
+            if session is None:
+                return False, "Satellite is no longer connected."
+            if getattr(self, "_learning_owner_id", None) or self._conversation_owner_id not in (None, satellite_id):
                 return False, "Conversation mode is active on another device."
             was_enabled = session.conversation_mode
             self._conversation_owner_id = satellite_id
+            if not was_enabled:
+                self._conversation_owner_token = uuid.uuid4().hex
+                self._conversation_browser_tab = session.browser_tab or browser_tab
             session.conversation_mode = True
             if not was_enabled:
                 session.conversation_listening_pending = True
@@ -2308,6 +2434,7 @@ class Assistant:
             self.request_stop(other_id)
             self.disconnect_satellite(other_id)
         self._play_conversation_listening_phrase(session)
+        self._dispatch_event({"type": "satellites.changed"})
         logger.info("Conversation mode enabled for satellite %s", satellite_id)
         return True, ""
 
@@ -2318,8 +2445,38 @@ class Assistant:
             return False, "Satellite is no longer connected."
         session.user_muted = muted
         if muted:
+            session.manual_listen_deadline = 0.0
             self.audio_capture.clear_follow_up(session)
+        elif session.learning_session:
+            self.audio_capture.arm_follow_up(session, 3600)
+        self._dispatch_event({"type": "satellites.changed"})
         return True, ""
+
+    def activate_satellite_listening(self, satellite_id: str) -> tuple[bool, str]:
+        """Interrupt the selected satellite and open a short manual listening window."""
+        sat = self.satellites.get(satellite_id)
+        if sat is None or satellite_id == "dashboard-text":
+            return False, "Satellite is no longer connected."
+        if sat.user_muted or not self.audio_capture.mic_globally_enabled:
+            return False, "Microphone is muted."
+        self.request_stop(satellite_id)
+        now = time.monotonic()
+        window = 10.0
+        sat.last_turn_end = now
+        sat.manual_listen_deadline = now + window
+        sat.skip_followup_self_echo = True
+        self.audio_capture.arm_follow_up(sat, window, start_at=now)
+        self._begin_satellite_follow_up_turn(sat)
+        self._schedule_satellite_follow_up(sat, now, window)
+        return True, ""
+
+    def interrupt_satellite(self, satellite_id: str) -> None:
+        """Stop a turn without silently disabling an active conversation."""
+        self.request_stop(satellite_id)
+        sat = self.satellites.get(satellite_id)
+        if sat is not None and sat.conversation_mode:
+            self.audio_capture.arm_follow_up(sat, 3600)
+            self._begin_satellite_follow_up_turn(sat)
 
     def send_satellite_control(self, satellite_id: str, event: dict) -> None:
         """Best-effort delivery of a dashboard-originated control event."""
@@ -2653,7 +2810,9 @@ class Assistant:
         # let the matcher read the shared cache after it has loaded.
         matcher.start_discovery()
 
-    def handle_text_turn(self, text: str, *, ha_area: Optional[str] = None) -> str:
+    def handle_text_turn(
+        self, text: str, *, ha_area: Optional[str] = None, image: ChatImage | None = None,
+    ) -> str:
         """Run a typed input through the full intent/SLM/tool pipeline.
 
         Same routing as a voice turn — wakeword strip + regex catch +
@@ -2667,6 +2826,9 @@ class Assistant:
         `ha_area` is the browser's selected room for this request only. Never
         store it on the shared dashboard-text session: other browsers and
         integration callers may have a different room (or none).
+
+        Image turns share cancellation and conversation bookkeeping, but only
+        request a reply. Attachment content never enters the tool pipeline.
         """
         prompt = (text or "").strip()
         if not prompt:
@@ -2693,38 +2855,60 @@ class Assistant:
         # "Hey Atticus ...".
         lowered = prompt.lower()
         leading = self._wakeword_re.match(lowered)
-        if leading is not None:
+        if leading is not None and image is None:
             prompt = prompt[leading.end() :].lstrip(" ,.:;-")
             if not prompt:
                 return ""
 
-        self._emit_turn_event("user", prompt, "text", satellite_id="dashboard-text")
         # Text turns get the same per-turn bookkeeping a real satellite would,
         # via the reserved "dashboard-text" pseudo-session (see __init__).
         text_session = self.satellites["dashboard-text"]
         if not self._turn_arbiter.try_acquire("dashboard-text"):
+            if image is not None:
+                raise ImageTurnBusy
             # A satellite's voice turn already owns the arbiter — text turns
             # have no TTS, so the bounce is just a spoken-style text reply
             # rather than an audio clip.
             busy = random.choice(BUSY_PHRASES)
-            self._emit_turn_event("assistant", busy, "text", satellite_id="dashboard-text")
+            token = current_conversation_id.set(current_conversation_id.get() or self._current_chat_id())
+            try:
+                self._emit_turn_event("user", prompt, "text", satellite_id="dashboard-text", busy=True)
+                self._emit_turn_event("assistant", busy, "text", satellite_id="dashboard-text")
+            finally:
+                current_conversation_id.reset(token)
             return busy
-        self._yield_background_for_foreground()
         # Per-turn cancel handle so the dashboard Stop button can abort the SLM
         # stream mid-turn (request_stop signals `active_session`).
         session = TtsSession()
         text_session.active_session = session
+        chat_token = None
         try:
-            self._maybe_reset_session()
+            chat_token = self._bind_chat_turn()
             stats = TurnStats()  # text turns have no ASR/TTS
-            answer = self._handle_wakeword(
-                prompt, session=session, source="text", stats=stats, satellite_id="dashboard-text",
-                ha_area=ha_area or "",
-            )
+            if image is not None:
+                stats.route = "image"
+                answer = self.slm_model.generate(
+                    user_prompt=prompt, system_prompt=IMAGE_ANALYSIS_SYSTEM_PROMPT,
+                    image_url=image.data_url, cancel_check=lambda: session.cancelled, stats=stats,
+                )
+            else:
+                user_event_ts = self._emit_turn_event("user", prompt, "text", satellite_id="dashboard-text")
+                self._maybe_reset_session()
+                answer = self._handle_wakeword(
+                    prompt, session=session, source="text", stats=stats, satellite_id="dashboard-text",
+                    ha_area=ha_area or "", user_event_ts=user_event_ts,
+                )
             if session.cancelled:
                 # Stopped from the dashboard — stand down silently, no bubble.
                 return ""
             cleaned = clean_for_tts(answer)
+            if image is not None:
+                if not cleaned:
+                    raise RemoteUnreachable("The model returned no image analysis")
+                self._emit_turn_event(
+                    "user", prompt, "text", satellite_id="dashboard-text",
+                    attachment={"filename": image.filename, "media_type": image.media_type},
+                )
             self._emit_turn_event(
                 "assistant", cleaned, "text", stats=stats, satellite_id="dashboard-text"
             )
@@ -2732,27 +2916,25 @@ class Assistant:
             self._last_turn_stats = stats.to_payload()
             return cleaned
         except Exception as e:
+            if image is not None:
+                if session.cancelled:
+                    return ""
+                raise
             logger.error(f"Text turn error: {e}")
             self._note_runtime_error(e)
             err = "Sorry, something went wrong handling that."
             self._emit_turn_event("assistant", err, "text", satellite_id="dashboard-text")
             return err
         finally:
+            if chat_token is not None:
+                current_conversation_id.reset(chat_token)
             text_session.active_session = None
-            # Feeds `_maybe_reset_session`'s "most recently active satellite"
-            # scan — without this, dashboard-text never contributes to it and
-            # active text chatting alone couldn't keep the shared history alive.
             text_session.last_turn_end = time.monotonic()
             self._turn_arbiter.release("dashboard-text")
             self._queue_idle_history_summary("dashboard-text")
 
     def _record_spoken(self, spoken: str) -> None:
-        """Replace the most recent assistant entry with one whose `reply` is
-        the spoken text the user actually heard. Called after a successful
-        dispatch turn where the spoken answer is joined tool outputs (not
-        the agent's raw JSON). Keeps `_history` representative of what the
-        user experienced for downstream SLM calls.
-        """
+        """Append the actual spoken reply after a tool or fallback response."""
         if not spoken:
             return
         self._history_for(None).append(
@@ -2972,6 +3154,7 @@ class Assistant:
         stats: Optional[TurnStats] = None,
         satellite_id: Optional[str] = None,
         ha_area: Optional[str] = None,
+        user_event_ts: Optional[float] = None,
     ) -> str:
         """Run a user prompt through the unified agent loop.
 
@@ -3001,10 +3184,10 @@ class Assistant:
         Serialised under `_turn_lock` so local model turns and history remain ordered
         and dashboard text turns share this method with voice turns.
         """
-        self._yield_background_for_foreground()
         with self._turn_lock:
             previous_turn_id = getattr(self._turn_local, "turn_id", None)
             self._turn_local.turn_id = getattr(stats, "turn_id", uuid.uuid4().hex)
+            chat_token = current_conversation_id.set(current_conversation_id.get() or self._current_chat_id())
             try:
                 return AgentLoop(
                     self,
@@ -3015,8 +3198,10 @@ class Assistant:
                     satellite_id=satellite_id,
                     satellite=self.satellites.get(satellite_id),
                     ha_area=ha_area,
+                    user_event_ts=user_event_ts,
                 ).run(user_prompt)
             finally:
+                current_conversation_id.reset(chat_token)
                 if previous_turn_id is None:
                     self._turn_local.__dict__.pop("turn_id", None)
                 else:
@@ -3033,146 +3218,25 @@ class Assistant:
         """Synchronous handle + speak, with mic muted during TTS playback."""
         sat = self.satellites.get(satellite_id)
         if sat is None:
-            # The satellite disconnected between this utterance being
-            # captured and dispatch — nowhere to reply, drop the turn.
             logger.info("Dropping turn: satellite %s no longer connected", satellite_id)
             return
-        if not self._turn_arbiter.try_acquire(satellite_id):
-            # Another satellite (or the dashboard's text turn) already owns
-            # the arbiter — bounce audibly on this satellite's own sink
-            # rather than interleaving into the winner's turn.
-            logger.info("Turn bounced (busy): satellite %s", satellite_id)
-            from utils.response_language import detect_response_language
+        session = TtsSession()
+        if self._claim_voice_turn(sat, user_prompt):
+            self._run_turn(
+                user_prompt, session, satellite_id, stt_seconds,
+                endpoint_wait_seconds, endpoint_kind, half_duplex=True,
+            )
 
-            language = detect_response_language(user_prompt)
-            if not self._play_busy_phrase(sat, **({"language": language} if language != "en" else {})):
-                self._satellite_idle(sat)
-            return
-        self._satellite_thinking(sat)
-        # Resolve which satellite's sink/tts_active this turn's TTS goes to
-        # before anything downstream (ack, fallback phrases, the final
-        # reply) can call play_chunks/speak_stream — those read
-        # self._turn_local (this thread's slot) rather than taking a sink
-        # argument, so it must be set first.
-        self._turn_local.sink = _safe_sink(sat.tts_sink)
-        self._turn_local.tts_active_event = sat.tts_active
-        # A real turn is starting — close the prior follow-up window; it's
-        # re-armed at the end of this method via `_mark_turn_end`.
-        self.audio_capture.clear_follow_up(sat)
-        self._maybe_reset_session(satellite_id)
-        self._emit_turn_event("user", user_prompt, "voice", satellite_id=satellite_id)
-        agent_prompt = self._prepare_delivery_request(user_prompt, sat)
+    def _claim_voice_turn(self, sat: SatelliteSession, prompt: str) -> bool:
+        if self._turn_arbiter.try_acquire(sat.id):
+            return True
+        logger.info("Turn bounced (busy): satellite %s", sat.id)
         from utils.response_language import detect_response_language
 
-        self._turn_local.response_language = detect_response_language(agent_prompt)
-        self._turn_local.tts_gain = sat.tts_gain
-        if agent_prompt != user_prompt:
-            logger.debug(
-                "Delivery extracted: original=%r agent=%r tag=%s gain=%s",
-                user_prompt,
-                agent_prompt,
-                sat.higgs_delivery,
-                sat.tts_gain,
-            )
-        stats = TurnStats(
-            stt_seconds=stt_seconds,
-            endpoint_wait_seconds=endpoint_wait_seconds,
-            endpoint_kind=endpoint_kind,
-        )
-
-        # Per-turn cancel handle so the dashboard Stop button can abort the SLM
-        # stream and TTS (request_stop signals `active_session`).
-        session = TtsSession()
-        sat.active_session = session
-
-        ack_thread: list = []
-
-        def _start_ack() -> None:
-            # Cached PCM cannot inherit a per-turn expressive delivery control. Skip
-            # it rather than breaking a whisper/slow/fast request with a loud,
-            # unstyled acknowledgement immediately before the answer.
-            if sat.tts_gain != 1.0 or (
-                self._tts_backend in {"higgs-gguf", "breeze-tts-2-gguf"} and sat.higgs_delivery
-            ):
-                return
-            # Mute this satellite's recorder before the ack plays so it
-            # doesn't re-enter the ASR queue. Half-duplex relies on this
-            # flag, not on AEC.
-            sat.transcribing = False
-            t = threading.Thread(
-                target=self._play_random_ack,
-                args=(session,),
-                kwargs={
-                    "sink": getattr(self._turn_local, "sink", None),
-                    "tts_active_event": getattr(self._turn_local, "tts_active_event", None),
-                    **({"language": self._turn_local.response_language,
-                        "intents_dir": getattr(self, "_hassil_intents_dir", "./data/intents")}
-                       if getattr(self._turn_local, "response_language", "en") != "en" else {}),
-                },
-                daemon=True,
-            )
-            t.start()
-            ack_thread.append(t)
-
-        try:
-            answer = self._handle_wakeword(
-                agent_prompt,
-                session=session,
-                source="voice",
-                on_slm_start=_start_ack,
-                stats=stats,
-                satellite_id=satellite_id,
-            )
-            cleaned = clean_for_tts(answer)
-            if self._tts_backend == "higgs-gguf":
-                cleaned = apply_delivery(cleaned, sat.higgs_delivery)
-            elif self._tts_backend == "breeze-tts-2-gguf":
-                cleaned = apply_breeze_delivery(cleaned, sat.higgs_delivery)
-            sat.transcribing = False
-            try:
-                if ack_thread:
-                    ack_thread[0].join()
-                # Stopped mid-SLM or during the ack: stand down silently — no
-                # answer bubble, no speech.
-                if session.cancelled:
-                    return
-                # Empty answer = the no-LLM bypass already played a pre-rendered
-                # fallback clip (and emitted its bubble), so don't speak again.
-                playback_end = None
-                if cleaned:
-                    # Emit before speaking so the dashboard can reveal the text while
-                    # TTS plays, not only after playback finishes.
-                    ts = self._emit_turn_event(
-                        "assistant", cleaned, "voice", stats=stats, satellite_id=satellite_id
-                    )
-                    # Emit the TTS stat as soon as the first audio chunk is ready, so the
-                    # panel doesn't wait for the whole reply to finish playing.
-                    playback_end = self.speak_stream(
-                        cleaned,
-                        self.voice_clone_prompt,
-                        session=session,
-                        stats=stats,
-                        on_first_audio=lambda: self._emit_stats_patch(
-                            ts,
-                            "voice",
-                            {"tts": stats.tts_payload(), "total": stats.total_with_tts()},
-                        ),
-                    )
-                logger.info(stats.log_line())
-                self._last_turn_stats = stats.to_payload()
-            finally:
-                sat.transcribing = True
-        finally:
-            sat.active_session = None
-            self._turn_local.sink = None
-            self._turn_local.tts_active_event = None
-            self._turn_local.tts_gain = 1.0
-            self._turn_local.__dict__.pop("response_language", None)
-            self._turn_arbiter.release(satellite_id)
-            self._queue_idle_history_summary(satellite_id)
-        # A stop stands down without a follow-up window.
-        if not session.cancelled:
-            self._mark_turn_end(satellite_id, playback_end)
+        language = detect_response_language(prompt)
+        if not self._play_busy_phrase(sat, **({"language": language} if language != "en" else {})):
+            self._satellite_idle(sat)
+        return False
 
     def _start_turn(
         self,
@@ -3182,49 +3246,41 @@ class Assistant:
         endpoint_wait_seconds=None,
         endpoint_kind=None,
     ) -> None:
-        """Kick off a barge-in turn (handle + speak) on a worker thread."""
+        """Start a barge-in turn on a worker thread."""
         sat = self.satellites.get(satellite_id)
         if sat is None:
             logger.info("Dropping turn: satellite %s no longer connected", satellite_id)
             return
-        # Wait briefly for any prior turn *on this satellite* to wind down so
-        # its session can't leak forward and abort the new turn, *before*
-        # trying the arbiter — a same-satellite re-trigger (e.g. barge-in
-        # redirect) should win its own turn back, not get bounced by its own
-        # not-yet-released prior attempt.
-        if sat.turn_thread is not None and sat.turn_thread.is_alive():
-            sat.turn_thread.join(timeout=2.0)
-        if not self._turn_arbiter.try_acquire(satellite_id):
-            # A different satellite (or the dashboard's text turn) owns the
-            # arbiter — bounce audibly rather than interleaving into it.
-            logger.info("Turn bounced (busy): satellite %s", satellite_id)
-            from utils.response_language import detect_response_language
-
-            language = detect_response_language(user_prompt)
-            if not self._play_busy_phrase(sat, **({"language": language} if language != "en" else {})):
-                self._satellite_idle(sat)
-            return
-        self._satellite_thinking(sat)
-        # A real turn is starting — close the prior follow-up window; the new
-        # turn re-arms it at its end via `_mark_turn_end`.
-        self.audio_capture.clear_follow_up(sat)
+        # Let a cancelled turn on this satellite release its state before a
+        # redirect can take over.
+        previous_turn = sat.turn_thread
+        if previous_turn is not None and previous_turn.is_alive():
+            previous_turn.join(timeout=2.0)
         session = TtsSession()
-        sat.turn_session = session
-        sat.active_session = session
-        sat.turn_active = True
-        sat.turn_thread = threading.Thread(
-            target=self._run_turn,
-            args=(
-                user_prompt,
-                session,
-                satellite_id,
-                stt_seconds,
-                endpoint_wait_seconds,
-                endpoint_kind,
-            ),
-            daemon=True,
-        )
-        sat.turn_thread.start()
+        if not self._claim_voice_turn(sat, user_prompt):
+            return
+        started = False
+        try:
+            if self.satellites.get(satellite_id) is not sat:
+                return
+            self._satellite_thinking(sat)
+            self.audio_capture.clear_follow_up(sat)
+            sat.turn_session = sat.active_session = session
+            sat.turn_active = True
+            sat.turn_thread = threading.Thread(
+                target=self._run_turn,
+                args=(user_prompt, session, satellite_id, stt_seconds, endpoint_wait_seconds, endpoint_kind),
+                daemon=True,
+            )
+            sat.turn_thread.start()
+            started = True
+        finally:
+            if not started:
+                if sat.active_session is session:
+                    sat.turn_thread = None
+                    sat.turn_session = sat.active_session = None
+                    sat.turn_active = False
+                self._turn_arbiter.release(satellite_id)
 
     def _clear_pending_conversation_turn(self, sat: SatelliteSession) -> None:
         """Cancel an unstarted conversation-mode request for `sat`."""
@@ -3283,49 +3339,53 @@ class Assistant:
         stt_seconds=None,
         endpoint_wait_seconds=None,
         endpoint_kind=None,
+        *,
+        half_duplex: bool = False,
     ) -> None:
-        """Worker-thread body: handle the prompt, then speak the answer."""
-        sat = self.satellites.get(satellite_id)
-        if sat is None:
-            logger.info("Dropping turn: satellite %s no longer connected", satellite_id)
-            return
-        # See _run_half_duplex: must be resolved before any nested
-        # play_chunks/speak_stream call (ack, fallback phrases, the reply).
-        # This is thread-local, so a concurrent turn on another satellite's
-        # own worker thread has its own independent slot.
-        self._turn_local.sink = _safe_sink(sat.tts_sink)
-        self._turn_local.tts_active_event = sat.tts_active
+        """Handle the prompt and speak the reply while owning the voice turn."""
+        sat = None
+        chat_token = None
+        ack_thread = None
+        playback_end = None
+        mic_muted = False
         try:
-            self._maybe_reset_session(satellite_id)
-            self._emit_turn_event("user", user_prompt, "voice", satellite_id=satellite_id)
+            sat = self.satellites.get(satellite_id)
+            if sat is None:
+                logger.info("Dropping turn: satellite %s no longer connected", satellite_id)
+                return
+            if half_duplex:
+                sat.active_session = session
+                self._satellite_thinking(sat)
+                self.audio_capture.clear_follow_up(sat)
+            if self.satellites.get(satellite_id) is not sat or session.cancelled:
+                return
+            self._turn_local.sink = _safe_sink(sat.tts_sink)
+            self._turn_local.tts_active_event = sat.tts_active
+            chat_token = self._bind_chat_turn()
+            if self._maybe_reset_session(satellite_id):
+                self._emit_turn_event("context_reset", "", "voice", satellite_id=satellite_id)
+            user_event_ts = self._emit_turn_event("user", user_prompt, "voice", satellite_id=satellite_id)
             agent_prompt = self._prepare_delivery_request(user_prompt, sat)
             from utils.response_language import detect_response_language
 
             self._turn_local.response_language = detect_response_language(agent_prompt)
             self._turn_local.tts_gain = sat.tts_gain
-            if agent_prompt != user_prompt:
-                logger.debug(
-                    "Delivery extracted: original=%r agent=%r tag=%s gain=%s",
-                    user_prompt,
-                    agent_prompt,
-                    sat.higgs_delivery,
-                    sat.tts_gain,
-                )
             stats = TurnStats(
                 stt_seconds=stt_seconds,
                 endpoint_wait_seconds=endpoint_wait_seconds,
                 endpoint_kind=endpoint_kind,
             )
 
-            ack_thread: list = []
-
             def _start_ack() -> None:
-                if sat.tts_gain != 1.0 or (
+                nonlocal ack_thread, mic_muted
+                # Cached audio cannot follow per-turn gain or delivery controls.
+                if session.cancelled or sat.tts_gain != 1.0 or (
                     self._tts_backend in {"higgs-gguf", "breeze-tts-2-gguf"} and sat.higgs_delivery
                 ):
                     return
-                # Barge-in mode: recorder stays live; ack shares the turn's
-                # session so a user interruption stops it mid-utterance.
+                if half_duplex:
+                    sat.transcribing = False
+                    mic_muted = True
                 t = threading.Thread(
                     target=self._play_random_ack,
                     args=(session,),
@@ -3339,7 +3399,7 @@ class Assistant:
                     daemon=True,
                 )
                 t.start()
-                ack_thread.append(t)
+                ack_thread = t
 
             answer = self._handle_wakeword(
                 agent_prompt,
@@ -3348,15 +3408,15 @@ class Assistant:
                 on_slm_start=_start_ack,
                 stats=stats,
                 satellite_id=satellite_id,
+                user_event_ts=user_event_ts,
             )
+            if ack_thread is not None and (half_duplex or not session.cancelled):
+                ack_thread.join()
             if session.cancelled:
-                logger.info("Turn cancelled before TTS")
                 return
-            if ack_thread:
-                ack_thread[0].join()
-                if session.cancelled:
-                    logger.info("Turn cancelled during ack")
-                    return
+            if half_duplex:
+                sat.transcribing = False
+                mic_muted = True
             cleaned = clean_for_tts(answer)
             if self._tts_backend == "higgs-gguf":
                 cleaned = apply_delivery(cleaned, sat.higgs_delivery)
@@ -3364,17 +3424,16 @@ class Assistant:
                 cleaned = apply_breeze_delivery(cleaned, sat.higgs_delivery)
             # Empty answer = the no-LLM bypass already played a pre-rendered
             # fallback clip (and emitted its bubble), so don't speak again.
-            playback_end = None
             if cleaned:
-                # ASR may transcribe spoken numbers as either words or digits.
-                # Retain both the actual TTS text and display form for echo checks.
-                language = getattr(self._turn_local, "response_language", None) or current_response_language.get()
-                if self._tts_backend == "pocket-tts-pytorch":
-                    from .tts_pocket import _speech_language
+                if not half_duplex:
+                    # ASR may transcribe spoken numbers as either words or digits.
+                    language = self._turn_local.response_language
+                    if self._tts_backend == "pocket-tts-pytorch":
+                        from .tts_pocket import _speech_language
 
-                    language = _speech_language(cleaned, language)
-                spoken = spoken_for_tts(cleaned, language)
-                sat.last_spoken_text = (f"{spoken} {cleaned}" if spoken != cleaned else cleaned).lower()
+                        language = _speech_language(cleaned, language)
+                    spoken = spoken_for_tts(cleaned, language)
+                    sat.last_spoken_text = (f"{spoken} {cleaned}" if spoken != cleaned else cleaned).lower()
                 # Emit before speaking so the dashboard reveals the text while TTS
                 # plays. Barge-in may cut speech short; the full text still shows,
                 # while _history is reconciled to the spoken text via _record_spoken.
@@ -3396,7 +3455,7 @@ class Assistant:
                 )
             logger.info(stats.log_line())
             self._last_turn_stats = stats.to_payload()
-            if not session.cancelled:
+            if not half_duplex and not session.cancelled:
                 # Mic stays live during barge-in TTS, so the queue contains
                 # audio of our own voice captured while we were speaking.
                 # Flush it before opening the follow-up window — same treatment
@@ -3408,17 +3467,30 @@ class Assistant:
                 sat.drop_results_until = time.monotonic() + DROP_AFTER_CANCEL_S
                 self._mark_turn_end(satellite_id, playback_end)
         except Exception as e:
+            session.stop()
+            if half_duplex:
+                raise
             logger.error(f"Turn error: {e}")
             self._note_runtime_error(e)
         finally:
-            sat.turn_active = False
-            sat.active_session = None
-            self._turn_local.sink = None
-            self._turn_local.tts_active_event = None
-            self._turn_local.tts_gain = 1.0
-            self._turn_local.__dict__.pop("response_language", None)
+            if chat_token is not None:
+                current_conversation_id.reset(chat_token)
+            if sat is not None:
+                if mic_muted:
+                    sat.transcribing = True
+                if not half_duplex:
+                    sat.turn_active = False
+                if sat.active_session is session:
+                    sat.active_session = None
+                self._turn_local.sink = None
+                self._turn_local.tts_active_event = None
+                self._turn_local.tts_gain = 1.0
+                self._turn_local.__dict__.pop("response_language", None)
             self._turn_arbiter.release(satellite_id)
-            self._queue_idle_history_summary(satellite_id)
+            if sat is not None:
+                self._queue_idle_history_summary(satellite_id)
+        if half_duplex and not session.cancelled:
+            self._mark_turn_end(satellite_id, playback_end)
 
     def _cancel_turn(self, satellite_id: str) -> None:
         """Signal `satellite_id`'s active turn to abort and wait briefly for
@@ -3462,7 +3534,8 @@ class Assistant:
         `for sid in self.satellites: self.request_stop(sid)`.
         """
         target = satellite_id if satellite_id is not None else self._turn_arbiter.owner
-        active_job = self.active_thinking_task()
+        chat_id = current_conversation_id.get() or self._current_chat_id()
+        active_job = self.active_thinking_task(chat_id) if chat_id else self.active_thinking_task()
         if (
             active_job is not None
             and active_job.get("origin_source") == "conversation"
@@ -3481,10 +3554,16 @@ class Assistant:
             # own the arbiter or expose an active session yet.
             for sat in self.satellites.values():
                 self._clear_pending_conversation_turn(sat)
+        sat = None
         if target is not None:
             sat = self.satellites.get(target)
             if sat is not None:
                 self._clear_pending_conversation_turn(sat)
+                # A stop stands down even if only a listening window is active.
+                sat.manual_listen_deadline = 0.0
+                sat.last_turn_end = 0.0
+                self.audio_capture.clear_follow_up(sat)
+                self._satellite_idle(sat)
             if sat is not None and sat.active_session is not None:
                 sat.active_session.stop()
                 # On fast (GPU) hardware, generation can outrun playback
@@ -3502,14 +3581,13 @@ class Assistant:
                     # mirroring a voice barge-in.
                     self.audio_capture.flush(target)
                     sat.drop_results_until = time.monotonic() + DROP_AFTER_CANCEL_S
-                # A stop means stand down — no wakeword-free follow-up window.
-                sat.last_turn_end = 0.0
-                self.audio_capture.clear_follow_up(sat)
-                self._satellite_idle(sat)
             self._turn_arbiter.release(target)
         # Belt-and-suspenders for any out-of-band playback on the shared
         # session (greeting replay / warmup — not a satellite's own turn).
-        self.tts_session.stop()
+        if satellite_id is None or (
+            sat is not None and sat.active_session is None and sat.tts_active.is_set()
+        ):
+            self.tts_session.stop()
         self._dispatch_event({"role": "stopped", "ts": time.time()})
         logger.info("Stop requested — standing down")
 
@@ -3969,7 +4047,11 @@ class Assistant:
                     if capture_id <= sat.committed_capture_id:
                         logger.debug("Dropping committed capture %s (%s)", capture_id, turn_satellite_id)
                         continue
-                elif sat.provisional_committed_onset > 0 and not (wake_probe or kws_early_verification):
+                if sat.learning_session:
+                    if not provisional and not wake_probe and not sat.user_muted:
+                        self.route_learning_transcript(sat, text, self._asr_onset.get("t", 0.0), capture_id)
+                    continue
+                if capture_id is None and sat.provisional_committed_onset > 0 and not (wake_probe or kws_early_verification):
                     # Compatibility for external ASR streams without identity.
                     onset = self._asr_onset.get("t", 0.0)
                     same_onset = abs(onset - sat.provisional_committed_onset) < 0.5
@@ -4064,7 +4146,11 @@ class Assistant:
                         turn_id=sat.protocol_turn_id, capture_id=capture_id,
                     )
 
-                if time.monotonic() < sat.drop_results_until:
+                manual_onset = (
+                    sat.manual_listen_deadline > 0
+                    and sat.last_turn_end <= self._asr_onset.get("t", 0.0) < sat.manual_listen_deadline
+                )
+                if time.monotonic() < sat.drop_results_until and not manual_onset:
                     logger.debug("Dropping post-cancel ASR result")
                     continue
 
@@ -4216,7 +4302,10 @@ class Assistant:
                         self.follow_up_seconds > 0
                         and sat.last_turn_end > 0
                         and 0 <= onset_gap < self.follow_up_seconds
-                    ) or sat.conversation_mode
+                    ) or sat.conversation_mode or (
+                        sat.manual_listen_deadline > 0
+                        and sat.last_turn_end <= self._asr_onset["t"] < sat.manual_listen_deadline
+                    )
                     if not in_follow_up:
                         self._reject_pending_satellite_wake(sat)
                         # Genuine background: non-wakeword, not an accepted
@@ -4320,6 +4409,7 @@ class Assistant:
                         sat.committed_capture_id = max(sat.committed_capture_id, capture_id)
                         self.audio_capture.commit_capture(sat, capture_id)
                     sat.last_turn_end = 0.0
+                    sat.manual_listen_deadline = 0.0
                     sat.skip_followup_self_echo = False
                     self._clear_pending_conversation_turn(sat)
                     self.audio_capture.clear_follow_up(sat)
@@ -4459,6 +4549,7 @@ class Assistant:
                     sat.committed_capture_id = max(sat.committed_capture_id, capture_id)
                     self.audio_capture.commit_capture(sat, capture_id)
 
+                sat.manual_listen_deadline = 0.0
                 # Snapshot the ASR latency of the utterance that triggered this
                 # turn before later (echo/cross-talk) transcriptions overwrite it.
                 stt_seconds = getattr(self.asr_pipe, "last_transcribe_seconds", None)
@@ -4565,6 +4656,7 @@ class Assistant:
         emit_event: bool = True,
         satellite_id: Optional[str] = None,
         follow_up: bool = False,
+        requires_current_chat: bool = False,
     ) -> None:
         """Speak `text` through the cloned voice without a user turn.
 
@@ -4580,7 +4672,10 @@ class Assistant:
         voice satellite; an explicit target never falls back to another device.
         `follow_up` is only for proactive questions that expect an immediate
         spoken response, such as a completed deep-think report prompt.
+        `requires_current_chat` ties a spoken prompt to the chat that requested it.
         """
+        if getattr(self, "_learning_owner_id", None):
+            return
         if not self.models_ready.wait(timeout=30):
             logger.warning("speak_proactive: models not ready")
             return
@@ -4591,6 +4686,11 @@ class Assistant:
                 break
             time.sleep(0.05)
         with self._turn_lock:
+            if getattr(self, "_learning_owner_id", None):
+                return
+            chat_id = current_conversation_id.get()
+            if requires_current_chat and self._current_chat_id() != chat_id:
+                return
             if satellite_id is None:
                 proactive_sats = [
                     sat for sat in self.satellites.values() if sat.tts_sink is not None

@@ -2,14 +2,10 @@
 Tests for the regex intent catching module.
 """
 
-import sys
-from pathlib import Path
 
 import pytest
 
 # Add project root to path
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 from utils.intent_catch import (
     catchAll,
     extract_after_play,
@@ -124,7 +120,7 @@ class TestExtractAfterPlay:
     def test_midsentence_play_routes_to_slm(self):
         # End-to-end through catchAll: the over-matching turn falls through to
         # the SLM (returned unchanged) instead of emitting a play_song action.
-        msg = "search the web for the best new ps5 games that i can play with my daughter"
+        msg = "search the web for new games that I can play offline"
         assert catchAll(msg) == msg
 
 

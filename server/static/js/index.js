@@ -1,33 +1,59 @@
 import { escapeHtml } from './browser-utils.js';
 import { createLifetime } from './browser-lifetime.js';
 import { createChatUI } from './chat-ui.js';
+import { createChatSidebar } from './chat-sidebar.js';
 import { createBrowserSatellite } from './browser-satellite.js';
 import { createBrandLogo } from './brand-logo.js';
 import { createSatelliteSetup } from './satellite-setup.js';
+import { createLanguageLearning } from './language-learning.js';
 
 const lifetime = createLifetime();
 const brandLogo = createBrandLogo(document.getElementById('brand-logo'));
+let activeChatId = null;
+let exclusiveStatus = null;
+const tab = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 const chatUI = createChatUI({
+  tab,
+  onExclusiveChange: () => pollStatus(),
+  submitPractice: text => learning.submit(text),
   connectSpeaker: async () => await satellite.connect(true) ? satellite.id : null,
   getChatContext: () => satellite.chatContext,
+  onHistoryChange: () => sidebar.refresh(),
+  onSelectionChange: (id, chatId) => {
+    sidebar.setSelection(id);
+    if (chatId && activeChatId !== chatId) {
+      activeChatId = chatId;
+      renderThinkingJob(null);
+      pollStatus();
+    }
+  },
   onThinking: ev => {
+    if (ev.conversation_id && ev.conversation_id !== activeChatId) return;
     const id = ev.job_id || ev.id;
     renderThinkingJob({ ...(thinkingJob?.id === id ? thinkingJob : {}), ...ev, id });
     pollStatus();
   },
 });
 const satellite = createBrowserSatellite({
-  clearEmpty: chatUI.clearEmpty, scrollEnd: chatUI.scrollEnd,
+  tab,
   onPlaybackChange: brandLogo.setTalking,
+  onLearningDisconnect: session => learning.micDisconnected(session),
 });
   // Session cookie auth — the browser sends the cookie automatically on every
   // fetch and WebSocket upgrade. On 401 (session expired after server restart)
   // redirect to /login so the user can re-authenticate.
   const _origFetch = window.fetch.bind(window);
-  window.fetch = (url, opts = {}) => _origFetch(url, opts).then((r) => {
-    if (r.status === 401) location.href = '/login';
-    return r;
-  });
+   window.fetch = (url, opts = {}) => {
+     if (typeof url === 'string' && url.startsWith('/') && !url.startsWith('//')) {
+       const headers = new Headers(opts.headers);
+       headers.set('X-Fulloch-Tab', tab);
+       opts = { ...opts, headers };
+     }
+     return _origFetch(url, opts).then((r) => {
+     if (r.status === 401) location.href = '/login';
+     return r;
+     });
+   };
   // Busy-status banner: another satellite or browser session is mid-turn.
   // Typed chat shares the server's ``dashboard-text`` pseudo-session, while
   // this tab only has a satellite ID after Voice mode connects. Treat this
@@ -69,14 +95,10 @@ const satellite = createBrowserSatellite({
     const seconds = Math.floor(Math.max(0, duration + extra));
     const durationText = Number.isFinite(duration)
       ? `${terminal ? 'Duration' : 'Elapsed'}: ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}` : '';
-    const progress = thinkingJob.progress || {};
-    const processed = Number(progress.processed_unique_documents) || 0;
-    const fetched = Number(progress.fetched_documents) || 0;
-    const saved = Number(progress.saved_sections) || 0;
-    const sources = processed || fetched;
-    const sourceText = sources ? `${sources} source${sources === 1 ? '' : 's'} ${processed ? 'reviewed' : 'collected'}` : '';
-    const sectionText = saved ? `${saved} section${saved === 1 ? '' : 's'} saved` : '';
-    thinkingJobOutcome.textContent = [durationText, sourceText, sectionText].filter(Boolean).join(' · ');
+    const sources = Number(thinkingJob.progress?.processed_unique_documents) || 0;
+    const sourceStatus = thinkingJob.status === 'FAILED' ? 'collected' : 'reviewed';
+    const sourceText = sources ? `${sources} source${sources === 1 ? '' : 's'} ${sourceStatus}` : '';
+    thinkingJobOutcome.textContent = [durationText, sourceText].filter(Boolean).join(' · ');
     thinkingJobOutcome.hidden = !thinkingJobOutcome.textContent;
   };
   const renderThinkingJob = (job) => {
@@ -127,35 +149,24 @@ const satellite = createBrowserSatellite({
         ? `${terminal ? 'Research duration' : 'Elapsed'}: ${duration.toFixed(1)}s` : '';
       const reason = terminal && !['completed', 'complete', 'ready'].includes(thinkingJob.terminal_reason)
         ? String(thinkingJob.terminal_reason || '') : '';
-      const progress = thinkingJob.progress && typeof thinkingJob.progress === 'object'
-        ? thinkingJob.progress : {};
-      const count = (key) => Number.isFinite(Number(progress[key])) ? Number(progress[key]) : 0;
-      const progressText = [
-        `${count('processed_unique_documents')} processed · ${count('fetched_documents')} fetched · ${count('discovered_documents')} discovered`,
-        `${count('cited_documents')} cited`,
-        `${count('saved_sections')} sections saved`,
-        `${Array.isArray(progress.unresolved_obligations) ? progress.unresolved_obligations.length : 0} open questions`,
-      ].join(' · ');
+      const cited = thinkingJob.progress?.cited_documents;
+      const progressText = Number.isFinite(cited) ? `${cited} source${cited === 1 ? '' : 's'} cited` : '';
       const ack = thinkingJob.acknowledgement_seconds == null ? NaN : Number(thinkingJob.acknowledgement_seconds);
       const jobDuration = Number(thinkingJob.job_duration_seconds);
       const lifecycleText = Number.isFinite(ack)
         ? `Acknowledged in ${ack.toFixed(3)}s · job ${Number.isFinite(jobDuration) ? jobDuration.toFixed(1) : '0.0'}s` : durationText;
-      const requests = Array.isArray(thinkingJob.request_metrics) ? thinkingJob.request_metrics : [];
-      const latest = requests.length ? requests[requests.length - 1] : null;
-      const requestText = latest
-        ? `Request ${latest.input_tokens} in / ${latest.output_reservation} reserved out${latest.measured_prefill_seconds != null || latest.measured_decode_seconds != null
-          ? ` · prefill ${latest.measured_prefill_seconds ?? 'n/a'}s / decode ${latest.measured_decode_seconds ?? 'n/a'}s`
-          : ' · prefill/decode timing unavailable'}`
-        : '';
       const error = thinkingJob.error || reason;
-      thinkingJobDiagnostics.textContent = [thinkingJob.task, lifecycleText, progressText, requestText, error]
+      thinkingJobDiagnostics.textContent = [thinkingJob.task, lifecycleText, progressText, error]
         .filter(Boolean).join('\n');
     }
     if (thinkingJobReport) {
       const link = String(thinkingJob.partial_artifact_link || '');
       const valid = link.startsWith('/reports/') && !link.startsWith('//');
       thinkingJobReport.hidden = !valid;
-      if (valid) thinkingJobReport.href = link;
+      if (valid) {
+        thinkingJobReport.href = link;
+        thinkingJobReport.textContent = thinkingJob.status === 'FAILED' ? 'Open saved research notes' : 'Open saved report';
+      }
       else thinkingJobReport.removeAttribute('href');
     }
     if (thinkingJobCancel) {
@@ -202,8 +213,8 @@ const satellite = createBrowserSatellite({
         : 'Busy — talking to another room';
     }
   };
-  // ---- Tabs + facts viewer ----
-  const tabs = document.querySelectorAll('.tab');
+  // ---- Dashboard views ----
+  const viewButtons = document.querySelectorAll('.nav-button[data-view]');
   const views = {
     chat: document.getElementById('chat'),
     facts: document.getElementById('facts'),
@@ -507,7 +518,7 @@ const satellite = createBrowserSatellite({
   };
 
   // The server refreshes HA in the background; update an open view as well.
-  setInterval(() => {
+  lifetime.setInterval(() => {
     if (!document.getElementById('entities').hidden) loadEntities();
   }, 30000);
 
@@ -942,8 +953,9 @@ const satellite = createBrowserSatellite({
     type.textContent = satellite.transport === 'native' ? 'Native satellite' : 'Browser satellite';
     orbit.append(mode, type);
 
-    const controls = document.createElement('div');
-    controls.className = 'satellite-controls';
+   const controls = document.createElement('div');
+   controls.className = 'satellite-controls';
+   controls.inert = Boolean(exclusiveStatus && !exclusiveStatus.own);
     controls.append(
       satelliteButton(
         satellite.conversation_mode ? 'End conversation' : 'Start conversation',
@@ -986,7 +998,34 @@ const satellite = createBrowserSatellite({
     return card;
   };
 
+  const mobileHeaders = { 'X-Fulloch-Provisioning': '1' };
+  let mobileState = null;
+  const shownPairingRequests = new Set();
+  const loadMobileApps = async () => {
+    if (location.protocol !== 'https:') return;
+    try {
+      const response = await fetch('/mobile/manage', { headers: mobileHeaders, cache: 'no-store' });
+      if (!response.ok) return;
+      mobileState = await response.json();
+      for (const request of mobileState.pending) {
+        if (!shownPairingRequests.has(request.id)) {
+          shownPairingRequests.add(request.id);
+          window.alert(`Phone pairing request: ${request.label}\n\nCode: ${request.code}\n\nOnly enter this code on a phone you are pairing now.`);
+        }
+      }
+    } catch (_) { /* Dashboard may be reconnecting. */ }
+  };
+  loadMobileApps();
+  lifetime.setInterval(() => {
+    if (document.getElementById('satellites').hidden) loadMobileApps();
+    else loadSatellites();
+  }, 3000);
+
+  let satelliteSnapshot = null;
   const renderSatellites = (state, error = '') => {
+    const snapshot = JSON.stringify([state, mobileState, exclusiveStatus, error]);
+    if (snapshot === satelliteSnapshot) return;
+    satelliteSnapshot = snapshot;
     satellitesStage.innerHTML = '';
     const satellites = state.satellites || [];
     const masthead = document.createElement('section');
@@ -999,11 +1038,32 @@ const satellite = createBrowserSatellite({
     copy.className = 'satellite-masthead-copy';
     copy.textContent = satellites.length
       ? 'Conversation mode belongs to one room at a time. Pause listening without disconnecting a room.'
-      : 'Open Voice mode in the dashboard or connect a native satellite to bring a room online.';
+      : 'Start a voice conversation in Chat or connect a satellite to bring a room online.';
     const refresh = satelliteButton('Refresh rooms', 'satellite-refresh', () => loadSatellites());
-    const setup = satelliteButton('Set up Waveshare via USB', 'satellite-refresh', () => satelliteSetup.open());
+    const setup = satelliteButton('Set up satellite via USB', 'satellite-refresh', () => satelliteSetup.open());
     masthead.append(eyebrow, heading, copy, refresh, setup);
     satellitesStage.append(masthead);
+    if (exclusiveStatus) {
+      const exclusive = exclusiveStatus;
+      const card = document.createElement('section');
+      card.className = 'satellite-card conversation-owner';
+      const mode = exclusive.mode === 'learn' ? 'Learn mode' : 'Conversation mode';
+      const title = document.createElement('h2');
+      title.textContent = `${exclusive.label} · ${mode}`;
+      card.append(title);
+      if (exclusive.can_end && !exclusive.own) {
+        card.append(satelliteButton('End exclusive session', 'satellite-action', async () => {
+          if (!window.confirm(`End ${mode} on ${exclusive.label}?`)) return;
+          const response = await fetch('/exclusive/end', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ session: exclusive.session }),
+          }).catch(() => null);
+          await pollStatus();
+          if (!response?.ok) loadSatellites('Could not end that session; it may have already changed.');
+        }));
+      }
+      satellitesStage.append(card);
+    }
     if (error) {
       const message = document.createElement('p');
       message.className = 'satellite-error';
@@ -1020,10 +1080,68 @@ const satellite = createBrowserSatellite({
       map.append(empty);
     }
     satellitesStage.append(map);
+    const apps = document.createElement('section');
+    const title = document.createElement('h2');
+    title.textContent = 'Paired apps';
+    apps.append(title);
+    if (!mobileState) {
+      const message = document.createElement('p');
+      message.textContent = 'Paired apps are available from a password-authenticated HTTPS dashboard.';
+      apps.append(message);
+    } else if (!mobileState.devices.length) {
+      const message = document.createElement('p');
+      message.textContent = 'No paired apps.';
+      apps.append(message);
+    } else {
+      const appMap = document.createElement('div');
+      appMap.className = 'satellite-map';
+      mobileState.devices.forEach((device) => {
+        const card = document.createElement('div');
+        card.className = 'satellite-card';
+        card.style.setProperty('--sat-delay', '0ms');
+        const name = document.createElement('h3');
+        name.textContent = device.label;
+        const id = document.createElement('p');
+        id.textContent = `Paired app · ${device.id}`;
+        const unpair = satelliteButton('Unpair', 'satellite-refresh', async () => {
+          if (!window.confirm(`Unpair ${device.label}? This phone will need to pair again.`)) return;
+          try {
+            const response = await fetch(`/mobile/manage/${encodeURIComponent(device.id)}`, {
+              method: 'DELETE', headers: mobileHeaders,
+            });
+            if (!response.ok) throw new Error('Unpair failed');
+            await loadMobileApps();
+            await loadSatellites();
+          } catch (_) { window.alert('Could not unpair this app.'); }
+        });
+        card.append(name, id);
+        if (device.satellite_authorized) {
+          const authorization = document.createElement('p');
+          authorization.textContent = 'Satellite mode authorized';
+          const revoke = satelliteButton('Revoke satellite access', 'satellite-refresh', async () => {
+            if (!window.confirm(`Revoke satellite access for ${device.label}? The app will stay paired.`)) return;
+            try {
+              const response = await fetch(`/mobile/manage/${encodeURIComponent(device.id)}/satellite`, {
+                method: 'DELETE', headers: mobileHeaders,
+              });
+              if (!response.ok) throw new Error('Revocation failed');
+              await loadMobileApps();
+              await loadSatellites();
+            } catch (_) { window.alert('Could not revoke satellite access.'); }
+          });
+          card.append(authorization, revoke);
+        }
+        card.append(unpair);
+        appMap.append(card);
+      });
+      apps.append(appMap);
+    }
+    satellitesStage.append(apps);
   };
 
   const loadSatellites = async (error = '') => {
     try {
+      await loadMobileApps();
       const r = await fetch('/satellites');
       if (!r.ok) throw new Error(`status ${r.status}`);
       renderSatellites(await r.json(), error);
@@ -1033,21 +1151,22 @@ const satellite = createBrowserSatellite({
     }
   };
 
-  const setTab = (name) => {
-    tabs.forEach((t) => {
-      const on = t.dataset.tab === name;
-      t.classList.toggle('active', on);
-      t.setAttribute('aria-selected', on ? 'true' : 'false');
+  const setView = (name) => {
+    viewButtons.forEach(button => {
+      const on = button.dataset.view === name;
+      button.classList.toggle('active', on);
+      if (on) button.setAttribute('aria-current', 'page');
+      else button.removeAttribute('aria-current');
     });
     for (const [k, el] of Object.entries(views)) el.hidden = k !== name;
     chatFooter.hidden = name !== 'chat';
+    document.getElementById('thinking-job-surface').hidden = name !== 'chat';
     if (name === 'facts') loadFacts();
     if (name === 'entities') loadEntities();
     if (name === 'obsidian') { loadObsidian(); loadDocuments(); }
     if (name === 'satellites') loadSatellites();
   };
 
-  tabs.forEach((t) => t.addEventListener('click', () => setTab(t.dataset.tab)));
   // Keep Auto in sync with the browser or OS while this dashboard is open.
   const themeMeta = document.querySelector('meta[name="theme-color"]');
   const darkMql = window.matchMedia('(prefers-color-scheme: dark)');
@@ -1080,11 +1199,26 @@ const satellite = createBrowserSatellite({
       // remains open, so force a fresh document request for the wizard.
       if (s.phase === 'NEEDS_SETUP') { location.reload(); return; }
       if (s.phase && s.phase !== 'READY') { location.href = '/'; return; }
+      const previousExclusive = exclusiveStatus;
+      exclusiveStatus = s.exclusive;
+      const locked = Boolean(exclusiveStatus && !exclusiveStatus.own);
+      const notice = document.getElementById('exclusive-chat-notice');
+      notice.hidden = !locked;
+      notice.textContent = locked ? `Chat is in use in another session: ${exclusiveStatus.label}. See Satellites for details.` : '';
+      document.body.classList.toggle('chat-is-locked', locked);
+      document.getElementById('messages').inert = locked;
+      document.getElementById('chat-footer').inert = locked;
+      sidebar.setLocked(locked);
+      learning.apply(s.learning, s.exclusive, s.learn_enabled);
+      if (JSON.stringify(previousExclusive) !== JSON.stringify(exclusiveStatus)
+          && !document.getElementById('satellites').hidden) loadSatellites();
       const busy = s.state !== 'idle';
       chatUI.setVoiceBusy(busy);
+      chatUI.setImageAttachments(!!s.image_attachments, !!s.remote_llm);
       applyBranding(!!s.remote_llm);
       setLlmUnreachable(!!s.llm_unreachable);
       setSatelliteBusy(s.active_owner_id, s.active_owner_label);
+      if (s.conversation_id && s.conversation_id !== activeChatId) return;
       if (s.thinking_job) renderThinkingJob(s.thinking_job);
       else if (thinkingJob?.id && (!terminalThinkingJob(thinkingJob)
         || (thinkingJob.status === 'READY' && !thinkingJob.partial_artifact_link))) {
@@ -1101,12 +1235,17 @@ const satellite = createBrowserSatellite({
   };
 
   // Remote-LLM mode: when the LLM runs off-device (remote OpenAI endpoint) the
-  // assistant isn't fully local — update the tagline. Static characters and
-  // favicons still use /logo.png; the header uses Fulloch's animated sprite.
+  // assistant isn't fully local — update the tagline and animated character.
   let brandRemote = null;
   const applyBranding = (remote) => {
     if (remote === brandRemote) return;
     brandRemote = remote;
+    brandLogo.setRemote(remote);
+    const name = remote ? 'Parloch' : 'Fulloch';
+    document.getElementById('brand-name').textContent = name;
+    const composer = document.getElementById('input');
+    composer.placeholder = `Message ${name}…`;
+    composer.setAttribute('aria-label', `Message ${name}`);
     const sub = document.getElementById('brand-sub');
     const logo = document.getElementById('brand-logo');
     if (remote) {
@@ -1118,7 +1257,7 @@ const satellite = createBrowserSatellite({
     }
   };
   // Remote-LLM-unreachable surface: a full banner the user can minimise to a
-  // small warning chip beside the tabs (choice persisted in localStorage) and
+  // small warning chip in the header (choice persisted in localStorage) and
   // re-expand by clicking the chip. Hidden entirely while the LLM is reachable.
   const LLM_MIN_KEY = 'fulloch.llmAlertMinimised';
   let llmMinimised = localStorage.getItem(LLM_MIN_KEY) === '1';
@@ -1175,13 +1314,35 @@ const satellite = createBrowserSatellite({
   loadObsidian();
   lifetime.setInterval(loadObsidian, 5000);
 
-chatUI.start().then(() => {
-  if (!lifetime.destroyed) satellite.showAreaPicker();
+const sidebar = createChatSidebar({
+  openView: setView,
+  navigate: async name => {
+    if (learning.active) await learning.stop();
+    setView(name);
+  },
+  loadTranscript: chatUI.loadHistory,
+  focusComposer: chatUI.focusComposer,
+  focusTranscript: chatUI.focusTranscript,
+  syncExclusive: pollStatus,
 });
+const learning = createLanguageLearning({
+  sync: pollStatus,
+  openChat: async revision => {
+    sidebar.closeMobile();
+    setView('chat');
+    await chatUI.loadHistory(revision);
+    chatUI.focusTranscript();
+  },
+  setComposer: chatUI.setPractice,
+  satellite,
+});
+chatUI.start();
 window.addEventListener('pagehide', () => {
+  learning.destroy();
   lifetime.destroy();
   brandLogo.destroy();
   chatUI.destroy();
+  sidebar.destroy();
   satellite.destroy();
 }, { once: true });
 // A cached document has already disposed its audio and event streams.

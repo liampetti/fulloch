@@ -5,6 +5,7 @@ import io
 import urllib.error
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from urllib.parse import urlsplit
 
 import pytest
@@ -20,8 +21,9 @@ from tools import satellite_usb_setup as cli
 
 
 @pytest.mark.parametrize("fail", [False, True])
-def test_cli_transaction_and_cleanup(monkeypatch, fail):
-    answers = iter(
+@pytest.mark.parametrize("profile", ["waveshare", "respeaker-lite"])
+def test_cli_transaction_and_cleanup(monkeypatch, fail, profile):
+    values = (
         [
             "https://device.example:8765",
             "",
@@ -38,10 +40,15 @@ def test_cli_transaction_and_cleanup(monkeypatch, fail):
             "/dev/ttyACM0",
         ]
     )
+    if profile == "respeaker-lite":
+        del values[10:12]
+        values.insert(2, "FACTORY16")
+    answers = iter(values)
     monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
     secrets = iter(["dashboard-password", "wifi-password"])
     monkeypatch.setattr(cli.getpass, "getpass", lambda prompt: next(secrets))
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(cli, "check_flash_size", lambda *args: None)
     calls = []
     image = b"image"
 
@@ -53,10 +60,12 @@ def test_cli_transaction_and_cleanup(monkeypatch, fail):
             calls.append((path, kwargs))
             if path == "/status":
                 return {"auth_enabled": True}
-            if path.endswith("/waveshare/transactions"):
+            if path.endswith(f"/{profile}/transactions"):
                 return {"transaction_id": "transaction"}
-            if path.endswith("/waveshare/manifest"):
+            if path.endswith(f"/{profile}/manifest"):
                 return {
+                    "board": cli.BOARDS[profile][0],
+                    "flash_size": cli.BOARDS[profile][1],
                     "images": [
                         {
                             "file": "application.bin",
@@ -86,7 +95,7 @@ def test_cli_transaction_and_cleanup(monkeypatch, fail):
             raise cli.subprocess.CalledProcessError(1, command)
 
     monkeypatch.setattr(cli.subprocess, "run", flash)
-    assert cli.main([]) == (1 if fail else 0)
+    assert cli.main(["--board", profile]) == (1 if fail else 0)
     assert paths and all(not path.exists() for path in paths)
     assert any(kwargs.get("method") == "DELETE" for _, kwargs in calls) is fail
 
@@ -94,6 +103,25 @@ def test_cli_transaction_and_cleanup(monkeypatch, fail):
 def test_cli_rejects_untrusted_url_before_login():
     with pytest.raises(ValueError, match="HTTPS"):
         cli.Client("http://device.example", "")
+
+
+@pytest.mark.parametrize("reported,expected,valid", [
+    ("8MB", 0x800000, True),
+    ("16MB", 0x800000, False),
+    ("8MB", 0x1000000, False),
+    ("unknown", 0x800000, False),
+])
+def test_cli_checks_physical_flash_without_writing(monkeypatch, reported, expected, valid):
+    def probe(command, **kwargs):
+        assert command[-1] == "flash_id"
+        assert kwargs["capture_output"] is True
+        return SimpleNamespace(stdout=f"Detected flash size: {reported}\n")
+    monkeypatch.setattr(cli.subprocess, "run", probe)
+    if valid:
+        cli.check_flash_size("/dev/ttyACM0", expected)
+    else:
+        with pytest.raises(ValueError, match="no firmware written"):
+            cli.check_flash_size("/dev/ttyACM0", expected)
 
 
 @pytest.fixture
@@ -157,6 +185,7 @@ def test_real_password_session_provision_confirm_and_logout(
     passwords = iter(["correct-password", "wifi-password"])
     monkeypatch.setattr(cli.getpass, "getpass", lambda _: next(passwords))
     monkeypatch.setattr(cli.importlib.util, "find_spec", lambda _: object())
+    monkeypatch.setattr(cli, "check_flash_size", lambda *args: None)
     monkeypatch.setattr(satellite_waveshare, "generate_nvs", lambda *args: b"x" * 0x10000)
 
     def flash(*args, **kwargs):

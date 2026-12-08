@@ -6,16 +6,11 @@ disconnect cleanup.
 """
 import json
 import secrets
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from fastapi.testclient import TestClient  # noqa: E402
-from starlette.websockets import WebSocketDisconnect  # noqa: E402
+from fastapi.testclient import TestClient
+from starlette.websockets import WebSocketDisconnect
 
 from server.dashboard import create_app  # noqa: E402
 from server.lifecycle import READY, AppContext, Lifecycle  # noqa: E402

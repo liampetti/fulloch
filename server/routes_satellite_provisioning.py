@@ -18,36 +18,43 @@ _NO_CACHE = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 
 
 def register_satellite_provisioning_routes(app: FastAPI, context) -> None:
-    """Serve only checked, public Rev 2 release artifacts to authorized clients."""
+    """Serve checked, board-specific public artifacts to authorized clients."""
 
-    def release():
+    def check_profile(profile):
+        if profile not in satellite_usb.BOARD_PROFILES:
+            raise HTTPException(status_code=404, detail="Unsupported satellite board")
+
+    def release(profile="waveshare"):
+        check_profile(profile)
         try:
-            return satellite_usb.load_release()
+            return satellite_usb.load_profile_release(profile)
         except satellite_usb.ArtifactError as error:
             raise HTTPException(
-                status_code=503, detail="Rev 2 firmware release is unavailable or invalid"
+                status_code=503, detail="Selected board firmware release is unavailable or invalid"
             ) from error
 
-    @app.get("/api/satellite-provisioning/waveshare/manifest")
-    def firmware_manifest(request: Request):
+    @app.get("/api/satellite-provisioning/{profile}/manifest")
+    def firmware_manifest(profile: str, request: Request):
         satellite_authorization.authorize(request, context)
-        manifest, _ = release()
+        manifest, _ = release(profile)
         return JSONResponse(manifest, headers=_NO_CACHE)
 
-    @app.get("/api/satellite-provisioning/waveshare/wifi")
-    def wifi(request: Request):
+    @app.get("/api/satellite-provisioning/{profile}/wifi")
+    def wifi(profile: str, request: Request):
         satellite_authorization.authorize(request, context)
+        check_profile(profile)
         return JSONResponse({"networks": satellite_setup_discovery.wifi_networks()}, headers=_NO_CACHE)
 
-    @app.get("/api/satellite-provisioning/waveshare/sonos")
-    def sonos(request: Request):
+    @app.get("/api/satellite-provisioning/{profile}/sonos")
+    def sonos(profile: str, request: Request):
         satellite_authorization.authorize(request, context)
+        check_profile(profile)
         return JSONResponse({"hosts": satellite_setup_discovery.sonos_hosts()}, headers=_NO_CACHE)
 
-    @app.get("/api/satellite-provisioning/waveshare/images/{name}")
-    def firmware_image(name: str, request: Request):
+    @app.get("/api/satellite-provisioning/{profile}/images/{name}")
+    def firmware_image(profile: str, name: str, request: Request):
         satellite_authorization.authorize(request, context)
-        _, images = release()
+        _, images = release(profile)
         if name not in images:
             raise HTTPException(status_code=404, detail="Firmware image not found")
         return Response(images[name], media_type="application/octet-stream", headers=_NO_CACHE)
@@ -89,9 +96,10 @@ def register_satellite_provisioning_routes(app: FastAPI, context) -> None:
         await context.revalidate_satellite_connections()
         return JSONResponse({"revoked": removed}, headers=_NO_CACHE)
 
-    @app.post("/api/satellite-provisioning/waveshare/transactions")
-    async def prepare(request: Request):
+    @app.post("/api/satellite-provisioning/{profile}/transactions")
+    async def prepare(profile: str, request: Request):
         data = await body(request)
+        check_profile(profile)
         if set(data) not in ({"config", "credentials"}, {"config", "credentials", "auto_setup"}) or not all(
             isinstance(data[key], dict) for key in ("config", "credentials")
         ) or ("auto_setup" in data and data["auto_setup"] is not True):
@@ -124,7 +132,8 @@ def register_satellite_provisioning_routes(app: FastAPI, context) -> None:
             satellite_waveshare.validate_bundle(
                 config, credentials, identity_certificate=identity_certificate
             )
-            release()
+            satellite_bundle.validate_board(config, satellite_usb.BOARD_PROFILES[profile][0])
+            release(profile)
 
             def generate(token):
                 credentials["fulloch"]["device_token"] = token

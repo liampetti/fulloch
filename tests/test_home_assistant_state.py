@@ -38,6 +38,35 @@ def _patch_history(states, entity_id="light.dining_room", friendly="Dining Room 
     ]
 
 
+def test_climate_report_uses_attribute_changes_and_distinguishes_modes_from_activity(monkeypatch):
+    rows = [
+        {"state": "cool", "last_changed": "2026-06-01T00:00:00Z", "attributes": {"hvac_action": "idle"}},
+        {"state": "cool", "last_changed": "2026-06-01T00:00:00Z", "last_updated": "2026-06-01T01:00:00Z",
+         "attributes": {"hvac_action": "cooling"}},
+        {"state": "cool", "last_changed": "2026-06-01T00:00:00Z", "last_updated": "2026-06-01T02:00:00Z",
+         "attributes": {"hvac_action": "idle"}},
+    ]
+    monkeypatch.setattr(client, "HA_TOKEN", "test")
+    monkeypatch.setattr(client, "_ensure_loaded", lambda: None)
+    with patch.object(client, "_get", return_value=_history_response(rows)) as get:
+        result = state_module.get_entity_history(
+            "climate.office", "2026-06-01T00:00:00Z", "2026-06-01T03:00:00Z", report_details=True,
+        )
+    assert "selected mode {'cool': 3.0}" in result
+    assert "recorded HVAC action {'cooling': 1.0, 'idle': 2.0}" in result
+    assert "transitions to active operation: 1" in result
+    assert not {"minimal_response", "no_attributes"} & get.call_args.kwargs["params"].keys()
+
+    for row in rows:
+        row["attributes"].clear()
+    with patch.object(client, "_get", return_value=_history_response(rows)):
+        result = state_module.get_entity_history(
+            "climate.office", "2026-06-01T00:00:00Z", "2026-06-01T03:00:00Z", report_details=True,
+        )
+    assert "selected mode {'cool': 3.0}" in result
+    assert "No HVAC action was recorded" in result
+
+
 def test_humanize_condition_maps_ha_slugs_to_speech():
     from tools.ha_state import _humanize_condition
 
@@ -620,6 +649,44 @@ def test_conversation_history_sorts_normalised_timestamps(monkeypatch):
     result = state_module.get_conversation_history("2026-06-24")
 
     assert result.index("You: question") < result.index("Fulloch: answer")
+
+
+def test_chat_history_recall_uses_the_bound_transcript_instead_of_ha(monkeypatch):
+    from types import SimpleNamespace
+
+    from core.satellite_context import current_conversation_id
+    from tools import ha_client as client
+
+    now = datetime.datetime(2026, 6, 25, 12, tzinfo=datetime.timezone.utc)
+    monkeypatch.setattr(client._local_tz, "now", lambda: now)
+    monkeypatch.setattr(client._local_tz, "get_tz", lambda: datetime.timezone.utc)
+
+    def history(chat_id):
+        assert chat_id == "current-chat"
+        return [
+            {"role": "assistant", "source": "text", "content": "This chat's answer", "ts": now.timestamp()},
+            {"role": "thinking", "status": "FAILED", "title": "Solar options", "stage": "Analysing evidence",
+             "error": "The model timed out.", "partial_artifact_link": "/reports/solar-partial", "ts": now.timestamp()},
+            {"role": "assistant", "source": "proactive", "content": "I saved the evidence notes.", "ts": now.timestamp(),
+             "artifact": {"type": "generated_report", "title": "Solar options", "summary": "I saved the evidence notes.",
+                          "partial": True, "report_url": "/reports/solar-partial"}},
+        ]
+
+    def ha_history(*_):
+        raise AssertionError("A scoped recall must never read the global HA sensors")
+
+    monkeypatch.setattr(state_module, "_fetch_history_states", ha_history)
+    monkeypatch.setattr(state_module, "get_current_assistant", lambda: SimpleNamespace(_chat_events_provider=history))
+    token = current_conversation_id.set("current-chat")
+    try:
+        recalled = state_module.get_conversation_history("2026-06-25")
+        assert "This chat's answer" in recalled
+        assert recalled.count("I saved the evidence notes.") == 1
+        assert "The model timed out." in recalled
+        assert recalled.count("Solar options") == 1
+        assert recalled.count("/reports/solar-partial") == 1
+    finally:
+        current_conversation_id.reset(token)
 
 
 def test_get_entity_state_not_found_is_reactive():

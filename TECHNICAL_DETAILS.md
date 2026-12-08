@@ -1,9 +1,14 @@
 ## llama.cpp experimental options
-> Native MTP speculative decoding and llama.cpp's built-in Flash Attention are
-> off by default for every GPU. Enable them individually in `data/config.yml`
-> only after stability-testing the selected model, driver, and hardware.
-> This does not affect the Python FlashAttention 2 dependency used by the GPU
-> speech models.
+
+Native MTP speculative decoding is on by default for models that ship an MTP
+draft head (Qwen3.5-9B, Ornith, Qwen3.8-27B, Qwen4), with decode speedups measured on 12 GB
+and 16 GB VRAM systems (~1.5x and ~1.7x). Set `models.llm.mtp: false` to
+disable it.
+llama.cpp Flash Attention is on with the default quantized KV cache. Selecting
+an `f16` cache defaults Flash Attention off unless you explicitly enable it;
+setting `models.llm.flash_attn: false` forces an `f16` cache.
+See [local model defaults](MODELS.md#language-models). These options do not
+affect Python FlashAttention 2 for the GPU speech models.
 
 ## Docker Data Directory Permissions
 
@@ -11,9 +16,10 @@ Fulloch starts its entrypoint as root only long enough to make `/app/data`
 owned by the in-container `appuser` (UID/GID `1000`), then launches the app as
 that non-root user. This repairs a fresh Docker named volume automatically.
 
-For a bind mount, the source directory must be writable by the container. If
-the entrypoint logs `chown failed` or Fulloch reports `PermissionError`, fix the
-host directory, then restart the container:
+To use a bind mount in place of the named volume, supply an existing writable
+directory, for example `-v "$PWD/data:/app/data:rw"`. If the entrypoint logs
+`chown failed` or Fulloch reports `PermissionError`, fix the host directory,
+then restart the container:
 
 ```bash
 sudo chown -R 1000:1000 /path/to/fulloch-data
@@ -24,8 +30,21 @@ directory is already writable by the user you select; either bypasses the
 automatic ownership repair. Read-only, root-squashed network mounts, and host
 security policies can also prevent the repair.
 
-## Obsidian Information
-> The optional Obsidian mount exposes your vault to Fulloch so voice notes can read/write it. Add it before the image name and set the notes directory to the container path. The optional plugin needs `obsidian.path_translation` when host and container paths differ; see below.
+## Docker memory limits and recovery
+
+The GPU quick-start command gives the container 16 GiB of system RAM and
+disables swap by setting `--memory-swap` equal to `--memory`. Change those
+limits in Docker and leave enough RAM for the host and other services.
+`--gpus all` makes the GPUs available without imposing a VRAM limit.
+
+Fulloch monitors system memory headroom and Linux cgroup limits. On a memory
+emergency it stops the local language-model server, cancels active research,
+and waits 300 seconds before attempting to restore the backend without
+replaying research. If pressure persists or a second emergency occurs, it
+leaves the backend stopped. Memory checks are best effort, especially without
+a container limit. They cannot catch every allocation spike or driver hang.
+If the container itself is killed, Docker may restart it immediately; the
+in-process cooldown does not survive a container restart.
 
 ## SearXNG sidecar (optional, for live web answers)
 
@@ -65,10 +84,9 @@ nothing in the timeline surprises you:
    optionally connect Home Assistant, then optionally enter a SearXNG URL.
    Continue without changing anything for the defaults. Voice selection,
    individual models and external AI endpoints are in Settings afterwards.
-4. **Models download.** This is the long bit. The CPU stack pulls
-      roughly 1.4 GB for Lite (Moonshine Base, Kokoro and Laya). The Pro GPU
-    stack pulls roughly 13 GB (Qwen3 1.7B PyTorch ASR + Qwen3 1.7B PyTorch TTS + the
-   9B language model).
+4. **Models download.** The CPU stack pulls roughly 1.4 GB for Lite (Moonshine
+   Base, Kokoro, and Laya). The Pro GPU stack pulls roughly 13 GB (Qwen3 1.7B
+   PyTorch ASR and TTS, plus the 9B language model).
 5. **Startup.** Once models are downloaded, Fulloch loads them on this and every
    later restart. This normally takes a minute or two; Qwen3 TTS takes longest
    to warm up. The wizard then opens chat directly. Set a password in
@@ -99,15 +117,91 @@ or addresses before clients use them, for example:
 python scripts/create_local_ca.py --force --host fulloch.home --ip 192.168.1.20
 ```
 
+If iOS rejects certificates from an older version of this script, rerun the
+command with `--force --repair-ca` and the same extra `--host` and `--ip` values.
+This keeps the CA key, updates the public root certificate if it was missing its
+key identifier, and replaces the dashboard certificate. Restart Fulloch, remove
+the old Fulloch Home CA profile from the iPhone, install the updated
+`fulloch-home-ca.crt`, and enable full trust in **Settings → General → About →
+Certificate Trust Settings**.
+
+Keep a copy of the old public CA certificate if it also signed another service's
+certificate. A service certificate that identifies its issuer by serial number
+still needs the old CA until it is reissued. For Home Assistant, point
+`home_assistant.ca_cert` at that copy rather than at the updated dashboard CA.
+
 ## Configuration
 
-The **setup wizard** configures Fulloch on first boot. Settings exposes Presets, General, Models, Dashboard, Wakeword, Voice, Home Assistant and Web Search. Other options—including academic paper search (`research.enabled`), wakeword regex/tuning, barge-in, timezone overrides, Spotify OAuth, native `satellite_tokens`, and external-LLM timeouts—remain in [`data/config.example.yml`](data/config.example.yml). Restart after changing the research setting. The setup browser seeds `general.timezone` only when unset. Ordinary dashboard visits never change the household timezone. Saving an unrelated visible control preserves hidden configuration.
+The **setup wizard** configures Fulloch on first boot. Use **Settings → Models**
+for individual models, a custom GGUF path on the GPU image, or an
+OpenAI-compatible endpoint on either image. Model changes require a restart.
+Fulloch downloads missing weights for an existing installation or reopens setup
+when needed.
 
-Most secrets are stored in `data/credentials.json`; native satellite tokens and provisioning state are currently stored in `data/config.yml`, so protect both files. The wizard saves the HA token; Settings also saves API keys and the dashboard password. Advanced Obsidian setup uses the script below. Create Home Assistant integration tokens in Settings or add them manually. Copying `data/` to a new machine transfers everything. To configure headlessly, copy [`data/credentials.example.json`](data/credentials.example.json) to `data/credentials.json` and fill in the values, or set the equivalent env vars (`HA_TOKEN`, `LLM_API_KEY`, `DASHBOARD_PASSWORD`, `OBSIDIAN_TOKEN`) in `.env`.
+Advanced settings—including academic paper search (`research.enabled`),
+wakeword tuning, barge-in, timezone overrides, Spotify OAuth, native
+`satellite_tokens`, and external LLM timeouts—are in
+[`data/config.example.yml`](data/config.example.yml). Restart after changing
+the research setting. The setup browser seeds `general.timezone` only when
+unset; ordinary dashboard visits leave it alone. Saving an unrelated visible
+control preserves config-file options.
+
+Most secrets, including the Home Assistant access token, API keys, and the
+dashboard password, are stored in `data/credentials.json`. Native satellite
+tokens and provisioning state are stored in `data/config.yml`. Protect both
+files and copy the `data/` directory when moving your installation. For
+headless setup, fill in a copy of
+[`data/credentials.example.json`](data/credentials.example.json) at
+`data/credentials.json`, or set `HA_TOKEN`, `LLM_API_KEY`, `DASHBOARD_PASSWORD`,
+and `OBSIDIAN_TOKEN` as needed in `.env`.
+
+## Pocket TTS configuration
+
+Pocket TTS clones from the selected `data/voices/<name>.wav` reference. See
+[voice-cloning consent and weight provenance](MODELS.md#pocket-tts-pytorch-provenance-and-consent).
+
+For Pocket TTS ONNX and PyTorch, set the default language in **Settings →
+Voice** or set `general.tts_language` in `data/config.yml`. Changing it
+requires a restart and may download weights. This setting applies only to
+these two backends and is independent of recognition and intent languages.
+It does not translate responses. For PyTorch, local compatible config, weights,
+and tokenizer files can override individual languages through
+`models.tts.language_models`; see [`data/config.example.yml`](data/config.example.yml).
+
+Pocket PyTorch can switch to a supported response language automatically.
+Missing weights and tokenizers download in the background from the pinned
+Pocket mirror. While a download is pending or an uncached language is
+unavailable offline, speech uses the configured default. Once cached, the
+alternate loads on CPU for the next matching utterance. This can delay first
+use, and only one alternate is kept in system RAM, so the alternate does not
+use additional GPU VRAM. Detection can be imperfect for short or mixed-language
+responses. Automatic switching is available only on the PyTorch backend.
 
 ## Web Dashboard
 
 The web dashboard is **unauthenticated and bound to `127.0.0.1` by default**. To reach it from another device, set `dashboard_host: "0.0.0.0"` and a password in **Settings → Dashboard**.
+
+## Paired mobile app HTTP listener
+
+Fulloch mobile apps are planned for Android and iOS. Follow the pairing
+instructions in your app.
+
+The optional mobile app listener is disabled by default. To opt in, set
+`general.mobile_http_enabled: true` in `data/config.yml`. For Docker access
+from a phone, set `general.mobile_http_host: "0.0.0.0"` inside the container,
+set a dashboard password, and add this port mapping before the image name
+when creating the container:
+
+```bash
+-p "${FULLOCH_LAN_IP:-127.0.0.1}:8770:8770"
+```
+
+Keep the existing data volume when recreating a container. The port maps to
+host loopback unless you set `FULLOCH_LAN_IP` to the host's private LAN IPv4
+address. Enter that address and port `8770` in the app. Restrict access with a
+firewall on a trusted network: plain HTTP is unencrypted, and pairing and
+private addresses do not prevent interception or replay. If you change
+`general.mobile_http_port`, adjust the Docker mapping and app accordingly.
 
 ## Voice Satellites
 
@@ -116,6 +210,12 @@ device, enable Voice mode, and its microphone and speaker connect to the
 Fulloch server over WebSocket. Expose the dashboard with
 `general.dashboard_host: "0.0.0.0"`, use the server's HTTPS URL, and set a
 dashboard password before using it from another device.
+
+For Waveshare ESP32-S3 Touch LCD 1.85C Box Rev 2 and experimental ReSpeaker Lite
+with XIAO ESP32-S3 (factory 16 kHz I2S XMOS firmware), use the USB wizard on
+the dashboard's **Satellites** tab or the
+[satellite USB setup and CLI guide](server/static/satellite-usb-cli.txt).
+The guide covers certificate trust, token migration, revocation, and recovery.
 
 For a dedicated Raspberry Pi, laptop, or other native microphone/speaker
 device, use [fulloch-satellite](https://github.com/liampetti/fulloch-satellite).
@@ -152,10 +252,14 @@ wakeword-free conversation mode with `conversation_mode.enable` or return to
 normal wakeword-gated operation with `conversation_mode.disable`; the server
 confirms either request with `conversation_mode.changed`.
 
+### Wakeword verification
+
 When the optional openWakeWord gate is enabled, it gives a native satellite
 immediate wake feedback. ASR normally verifies the final endpointed utterance;
 Moonshine Base/Tiny and Parakeet ONNX instead trust the acoustic gate by default.
-The `verify_asr` configuration can override this policy.
+This avoids rejecting unusual names such as Atticus, at the cost of possible
+false activations. Custom wakeword models, names, regexes, and `verify_asr`
+overrides are configured in `config.yml`. See [wakeword model sources](MODELS.md#wakeword).
 Verification work has priority in the bounded, single-consumer ASR scheduler,
 with one pending candidate per satellite. A new candidate may replace the
 oldest ordinary queued request rather than wait behind stale speech. A candidate
@@ -164,24 +268,113 @@ satellite to idle. This preserves real-time capture and prevents an optimistic
 listening indicator from becoming stuck during ASR overload.
 
 ## OpenAI Endpoint Grammar
+Docker images use the `agent.gbnf` from the image, so an upgrade uses the new
+grammar even if the data volume contains an older copy. A source checkout uses
+`data/models/grammars/agent.gbnf`.
+
 > **Note:** When `agent.gbnf` is available, Fulloch sends it as the `grammar`
 > request option to OpenAI-compatible endpoints. llama.cpp-family servers enforce
 > it; endpoints that ignore it can return unconstrained text. Fulloch validates
 > the result locally and may attempt one repair round-trip, so tool-call errors
 > are more likely on servers without grammar support.
 
+## Home Assistant connection and sensors
+
+In the wizard or **Settings → Home Assistant**, enter Home Assistant's LAN
+address (for example, `http://192.168.1.50:8123`) and long-lived access token.
+From Docker, `localhost` refers to the Fulloch container.
+
+For a private HTTPS CA, place the CA that signed Home Assistant's certificate
+where Fulloch can read it and configure its public PEM file:
+
+```yaml
+home_assistant:
+  url: "https://192.168.1.50:8123"
+  ca_cert: "/app/data/certs/home-assistant-ca.pem"
+```
+
+For temperature and humidity questions, Fulloch looks for matching sensor
+device classes in the requested area or floor and prefers an exact name such
+as `Upstairs Temperature`. Equally plausible sources are reported. For outside
+readings it looks for outdoor-named areas and sensors; weather forecasts are
+not treated as sensor readings.
+
+To prefer a sensor, assign the **Fulloch Preferred** label directly to its
+entity or sensor group helper, and assign the entity or helper to the relevant
+area. Labels on devices or areas do not apply to the entities within them.
+Equally ranked preferred sources are reported. A group helper can provide a
+Home Assistant average; its history starts when Home Assistant begins recording
+it. Discovery refreshes about every five minutes.
+
 ## HACS Integration
-Fulloch exposes a token-authenticated plain-HTTP integration API at port `8766` by default for HACS and future trusted native integrations. Add one or more tokens to `data/credentials.json` before configuring HACS:
+
+Install Fulloch from HACS or add `https://github.com/liampetti/fulloch` in
+**HACS → Custom repositories** (category **Integration**), download it, and
+restart Home Assistant.
+
+In the wizard's Home Assistant step or **Settings → Home Assistant → Connect
+from Home Assistant**, select **Create Fulloch token** and copy it while it is
+shown. In Home Assistant, go to **Settings → Integrations → Add → Fulloch**
+and enter Fulloch's LAN address, port `8766` (default), and that token. The
+Fulloch token is separate from the Home Assistant access token, the dashboard
+password, and `satellite_tokens`. Creating a token does not revoke existing ones.
+
+For headless setup, add a token to `data/credentials.json` instead:
 
 ```json
 {"integration_tokens": ["a-long-random-token"]}
 ```
 
-Enter the Fulloch host, integration port, and that token in the HACS config flow. This API is separate from dashboard authentication and `satellite_tokens`; set `general.integration_api_enabled: false` to disable it, or change `general.integration_api_port` to use another port. It uses `general.dashboard_host` as its bind address.
-
-Manual install to HACS → **Custom repositories** → paste `https://github.com/liampetti/fulloch`, category **Integration** → **Download** → restart HA → **Settings → Integrations → Add → Fulloch**.
+The token-authenticated integration API uses plain HTTP on a trusted network.
+It uses `general.dashboard_host` as its bind address. To connect from another
+host when Fulloch is listening only on loopback, set **Dashboard Host** to
+`0.0.0.0`, set a dashboard password, and restart. In Docker, publish the
+integration port. Set `general.integration_api_enabled: false` to disable the
+API, or change `general.integration_api_port` to use a different port.
 
 Use events in automations, e.g. dim lights on `fulloch_wakeword_detected`, restore on `fulloch_turn_ended`. Use `fulloch.speak` for proactive notifications from your home.
+
+| Entity | Description |
+| --- | --- |
+| `sensor.fulloch_status` | `idle` / `thinking` / `speaking` |
+| `sensor.fulloch_last_utterance` | Last thing the user said |
+| `sensor.fulloch_last_response` | Last thing Fulloch said (`full_text` contains the full string) |
+| `sensor.fulloch_thinking_task` | Active deliberate-thinking task and status |
+| `sensor.fulloch_conversation_satellite` | Conversation owner connection ID, or `idle`; its `satellites` attribute lists connected IDs, stable device IDs, labels, and mute state |
+| `switch.fulloch_mic` | Mute or unmute the microphone |
+| `text.fulloch_speak` | Submit text for Fulloch to speak |
+| `text.fulloch_chat` | Submit a query to the full agent |
+
+| Action | Field | Description |
+| --- | --- | --- |
+| `fulloch.speak` | `text`, optional `satellite_id` | Speak a message on one satellite or all |
+| `fulloch.speak_satellite` | `text`, `satellite_id` | Speak a message on the specified satellite or all |
+| `fulloch.chat` | `text` | Run a full agent query and speak the result |
+| `fulloch.mic` | `enabled` | Turn the mic on or off |
+| `fulloch.activate_wakeword` | optional `satellite_id` | Interrupt and listen without a wakeword for up to 10 seconds |
+| `fulloch.interrupt` | optional `satellite_id` | Stop speech and the current turn |
+| `fulloch.activate_conversation` | `satellite_id` | Start exclusive conversation mode on one satellite |
+| `fulloch.stop_conversation` | optional `satellite_id` | End conversation mode |
+| `fulloch.mute_satellite` / `fulloch.unmute_satellite` | optional `satellite_id` | Pause or resume listening independently of the global mic |
+| `fulloch.replay` | optional `satellite_id` | Speak the last assistant response again |
+| `fulloch.run_thinking_task` | `task` | Queue a deeper background investigation |
+| `fulloch.cancel_thinking_task` | `job_id` | Cancel a queued or active investigation |
+| `fulloch.get_thinking_task_status` | `job_id` | Retrieve an investigation's current status |
+
+For satellite actions, use a connected satellite's stable `device_id`
+(recommended for native devices) or current connection `id`, shown in the
+conversation satellite sensor's `satellites` attribute. Omit `satellite_id` or
+use `all` to target all connected satellites, except for `activate_conversation`,
+which requires one explicit satellite and disconnects the others. Browser IDs
+change on reconnect. Manual listening does not unmute a muted microphone.
+Replay synthesizes the last assistant response observed since the integration
+API started. Broadcast announcements share one playback session, so
+interrupting one satellite can stop the broadcast on the others.
+
+| Event | When |
+| --- | --- |
+| `fulloch_wakeword_detected` | Voice turn starts |
+| `fulloch_turn_ended` | Fulloch finishes speaking |
 
 The dashboard's **Entities** tab blocks specific entities (locks, alarms) from voice control without affecting dashboard or automation access. Changes apply immediately.
 
@@ -195,26 +388,31 @@ The optional Fulloch plugin adds live Obsidian-app integration. It supplies the 
 
 **Setup (about 2 minutes):**
 
-1. Set **Settings → General → Notes directory** to your server/container vault path. This is sufficient for ordinary Markdown notes.
+1. In Docker, mount the vault before the image name, for example
+   `-v /path/to/your/ObsidianVault:/vault:rw`. Set **Settings → General → Notes
+   directory** to the mounted path (`/vault` in the example), or to the vault's
+   native path when running outside Docker. This is sufficient for ordinary Markdown notes.
 2. For the optional plugin, use [`scripts/setup_obsidian.py`](scripts/setup_obsidian.py) to select the vault, download the plugin archive and reveal the pairing token. See [`scripts/OBSIDIAN.md`](scripts/OBSIDIAN.md). Extract the archive into `<your-vault>/.obsidian/plugins/fulloch/`, then enable the Fulloch plugin in Obsidian's **Settings → Community plugins** and enter the token.
 
    In the plugin settings, use the HTTPS dashboard URL (for example, `https://localhost` with port `8765`). A plain `localhost` value creates an insecure `ws://` connection, which Fulloch redirects and WebSockets cannot follow. The default self-signed dashboard certificate must be trusted on the computer running Obsidian; use the private-CA instructions above for a permanent trust setup.
 
-Once the plugin connects, voice notes go straight to your vault. Closing Obsidian doesn't break anything; Fulloch remembers the notes directory and voice keeps working. Plugin controls are not part of the web setup/settings UI.
+Once the plugin connects, voice notes go straight to your vault. Closing Obsidian doesn't break anything; Fulloch remembers the notes directory and voice keeps working. Plugin controls are not part of the web setup/settings UI. Existing bridge configurations remain supported.
 
 By default, voice can only create and append notes. Advanced users can configure `obsidian.allow_edit_delete` in config.yml for active-editor actions. Treat this as an explicit opt-in and disable it when no longer needed.
 
 To point Fulloch at a different vault later, update the Notes directory or use the optional script's `--vault-path` argument.
 
-The plugin runs on the host, so it reports host paths (e.g. `/Users/you/Documents/MyVault`). Fulloch inside the container can't see those. Two edits to wire it up:
+The plugin reports host paths (e.g. `/Users/you/Documents/MyVault`), which
+Fulloch inside Docker cannot see directly. After mounting the vault, map the
+host path to the container path in `data/config.yml`:
 
-1. Add your vault's directory as a volume when launching Docker container `-v /Users/you/Documents/MyVault:/vault:rw`
-2. Add the same mapping under `obsidian.path_translation` in `data/config.yml`:
+```yaml
+obsidian:
+  path_translation:
+    "/Users/you/Documents/MyVault": "/vault"
+```
 
-   ```yaml
-   obsidian:
-     path_translation:
-       "/Users/you/Documents/MyVault": "/vault"
-    ```
-
-   This mapping is currently host-to-container only. Live context and immediate re-indexing work in Docker, but automatic navigation from a container path such as `/vault/note.md` back to the host-side Obsidian app is unavailable when the two paths differ. Standard filesystem note features are unaffected.
+This mapping goes from host to container. Live context and immediate
+re-indexing work in Docker, but automatic navigation from a container path
+such as `/vault/note.md` back to Obsidian is unavailable when the paths differ.
+Standard filesystem note features are unaffected.

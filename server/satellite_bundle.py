@@ -217,6 +217,20 @@ def write_csv(entries: list[tuple[str, str, str]], output: Path) -> None:
             writer.writerow((key, "data", "string", value))
 
 
+def validate_board(config: dict, board: str) -> None:
+    """Additional board limits, applied after validating the shared schema."""
+    if board == "waveshare_touch_lcd_185c_box_rev2":
+        return
+    if board != "respeaker_lite":
+        raise BundleError("unsupported board profile")
+    if config["audio"].get("uplink_channels", 1) != 1:
+        raise BundleError("ReSpeaker Lite requires mono XMOS uplink")
+    if config["music"]["player"] != "none":
+        raise BundleError("ReSpeaker Lite has no music-control display; use music.player none")
+    if config.get("display", {}).get("rotation_degrees", 0) != 0:
+        raise BundleError("ReSpeaker Lite has no display rotation")
+
+
 def generate_nvs(
     config: dict, credentials: dict, *, size: int = 0x10000, nvs_generator: Path | None = None
 ) -> bytes:
@@ -256,6 +270,8 @@ def main() -> int:
         command_parser = subparsers.add_parser(command)
         command_parser.add_argument("--config", required=True, type=Path)
         command_parser.add_argument("--credentials", required=True, type=Path)
+        command_parser.add_argument("--board", default="waveshare_touch_lcd_185c_box_rev2",
+                                    choices=("waveshare_touch_lcd_185c_box_rev2", "respeaker_lite"))
         if command == "stage":
             command_parser.add_argument("--output", required=True, type=Path)
             command_parser.add_argument(
@@ -269,6 +285,8 @@ def main() -> int:
     try:
         config = load_json(args.config)
         credentials = load_json(args.credentials)
+        validate(config, credentials)
+        validate_board(config, args.board)
         if args.command == "stage":
             try:
                 size = int(args.size, 0)

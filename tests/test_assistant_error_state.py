@@ -10,13 +10,9 @@ The full Assistant is too heavy to instantiate, so we exercise the pure helpers
 instance built with `__new__`.
 """
 
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
 def _bare_assistant():

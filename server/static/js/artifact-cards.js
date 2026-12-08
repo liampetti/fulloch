@@ -633,8 +633,11 @@ export function createArtifactCards({ submitCommand }) {
     return card;
   };
 
+  const validReportUrl = value => typeof value === 'string'
+    && /^\/reports\/fulloch-reports\/(?:[0-9]{8}T[0-9]{12}Z-[a-z0-9-]{1,64}-[0-9a-f]{8}(?:-partial)?|[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{8})$/.test(value);
+
   const renderGeneratedReportCard = (data) => {
-    if (!data || data.type !== 'generated_report' || typeof data.title !== 'string' || typeof data.summary !== 'string' || !Number.isFinite(data.created_at) || typeof data.report_url !== 'string' || !/^\/reports\/fulloch-reports\/\d{4}-\d{2}-\d{2}-[0-9a-f]{8}$/.test(data.report_url)) return null;
+    if (!data || data.type !== 'generated_report' || typeof data.title !== 'string' || typeof data.summary !== 'string' || !Number.isFinite(data.created_at) || !validReportUrl(data.report_url)) return null;
     const card = document.createElement('section');
     card.className = 'artifact generated-report-card';
     const heading = document.createElement('div');
@@ -646,26 +649,29 @@ export function createArtifactCards({ submitCommand }) {
     const created = document.createElement('time');
     created.dateTime = new Date(data.created_at * 1000).toISOString();
     created.textContent = `Created ${new Date(data.created_at * 1000).toLocaleString()}`;
-    const summary = document.createElement('p');
-    summary.textContent = data.summary;
+    const linkLabel = data.partial === true ? 'Open research notes' : 'Open full report';
     const preview = document.createElement('a');
     preview.className = 'report-preview-link';
     preview.href = data.report_url;
     preview.target = '_blank';
     preview.rel = 'noopener noreferrer';
-    preview.title = 'Open full report in a new tab';
-    preview.append(heading, created, summary);
+    preview.title = `${linkLabel} in a new tab`;
+    preview.append(heading, created);
+    if (data.summary) {
+      const summary = document.createElement('p');
+      summary.textContent = data.summary;
+      preview.append(summary);
+    }
     const download = document.createElement('a');
     download.className = 'report-card-link';
     download.href = data.report_url;
     download.target = '_blank';
     download.rel = 'noopener';
-    download.textContent = 'Open full report';
+    download.textContent = linkLabel;
     card.append(preview, download);
     return card;
   };
 
-  const validReportUrl = value => typeof value === 'string' && /^\/reports\/fulloch-reports\/\d{4}-\d{2}-\d{2}-[0-9a-f]{8}$/.test(value);
   const appendReportLink = (card, url) => {
     if (!validReportUrl(url)) return;
     const link = document.createElement('a');

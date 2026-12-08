@@ -1,9 +1,5 @@
 """First-run data-directory scaffolding."""
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.bootstrap import _SUBDIRS, ensure_scaffolding  # noqa: E402
 
@@ -14,7 +10,7 @@ def _make_seed(tmp_path):
     (seed / "grammars" / "agent.gbnf").write_text('root ::= "x"')
     (seed / "wakeword").mkdir()
     (seed / "wakeword" / "hey_atticus_v0.3.onnx").write_bytes(b"wakeword model")
-    (seed / "wakeword" / "hey_atticus_v0.6.onnx").write_bytes(b"new wakeword model")
+    (seed / "wakeword" / "hey_atticus_v0.7.onnx").write_bytes(b"new wakeword model")
     (seed / "config.example.yml").write_text("general:\n  wakeword: hey atticus\n")
     return seed
 
@@ -44,7 +40,7 @@ def test_seeds_wakeword_models_without_overwriting_a_replacement(tmp_path):
 
     wakeword = data / "models" / "wakeword" / "hey_atticus_v0.3.onnx"
     assert wakeword.read_bytes() == b"wakeword model"
-    assert (data / "models" / "wakeword" / "hey_atticus_v0.6.onnx").read_bytes() == b"new wakeword model"
+    assert (data / "models" / "wakeword" / "hey_atticus_v0.7.onnx").read_bytes() == b"new wakeword model"
 
     wakeword.write_bytes(b"user replacement")
     ensure_scaffolding(str(data), seed_dir=str(seed))
@@ -67,7 +63,7 @@ def test_seeds_english_intents_without_overwriting_existing(tmp_path):
 def test_response_defaults_seed_all_languages_preserving_edits_and_packs(tmp_path):
     seed = _make_seed(tmp_path)
     data = tmp_path / "data"
-    for language in ("en", "fr", "de"):
+    for language in ("en", "fr", "de", "es"):
         source = seed / "intents" / language / "fulloch-responses.yaml"
         source.parent.mkdir(parents=True, exist_ok=True)
         source.write_text(f"default-{language}")
@@ -79,10 +75,11 @@ def test_response_defaults_seed_all_languages_preserving_edits_and_packs(tmp_pat
     ensure_scaffolding(str(data), seed_dir=str(seed))
     assert (data / "intents" / "en" / "fulloch-responses.yaml").read_text() == "default-en"
     assert (data / "intents" / "de" / "fulloch-responses.yaml").read_text() == "default-de"
+    assert (data / "intents" / "es" / "fulloch-responses.yaml").read_text() == "default-es"
     assert (data / "intents" / "fr" / "fulloch-responses.yaml").read_text() == "custom"
     (seed / "intents" / "en" / "fulloch-responses.yaml").write_text("updated-default")
     ensure_scaffolding(str(data), seed_dir=str(seed))
-    for language in ("en", "fr", "de"):
+    for language in ("en", "fr", "de", "es"):
         assert (data / "intents" / language / "2025.6.23.yaml").read_text() == "downloaded-pack"
     assert (data / "intents" / "en" / "fulloch-responses.yaml").read_text() == "default-en"
 
@@ -92,8 +89,34 @@ def test_native_response_seed_fallback(tmp_path):
 
     data = tmp_path / "data"
     _seed_response_files(data, tmp_path / "absent", native_fallback=True)
-    for language in ("en", "fr", "de"):
+    for language in ("en", "fr", "de", "es"):
         assert (data / "intents" / language / "fulloch-responses.yaml").is_file()
+        assert (data / "intents" / language / "fulloch-fastpath.yaml").is_file()
+
+
+def test_new_language_defaults_are_discovered_and_preserve_edits(tmp_path):
+    seed = _make_seed(tmp_path)
+    source = seed / "intents" / "pt-BR"
+    source.mkdir(parents=True)
+    (source / "fulloch-responses.yaml").write_text("original")
+    (source / "fulloch-fastpath.yaml").write_text("patterns:\n  custom: default\n")
+    (source / "2025.6.23.yaml").write_text("not a bundled sentence pack")
+    data = tmp_path / "data"
+
+    ensure_scaffolding(str(data), seed_dir=str(seed))
+    target = data / "intents" / "pt-BR"
+    assert (target / "fulloch-responses.yaml").read_text() == "original"
+    assert (target / "fulloch-fastpath.yaml").read_text() == "patterns:\n  custom: default\n"
+    assert not (target / "2025.6.23.yaml").exists()
+
+    (target / "fulloch-responses.yaml").write_text("user response")
+    (target / "fulloch-fastpath.yaml").write_text("patterns:\n  custom: user\n")
+    (source / "fulloch-fastpath.yaml").write_text("patterns:\n  custom: default\n  added: value\n")
+    ensure_scaffolding(str(data), seed_dir=str(seed))
+    assert (target / "fulloch-responses.yaml").read_text() == "user response"
+    content = (target / "fulloch-fastpath.yaml").read_text()
+    assert "custom: user" in content
+    assert "added: value" in content
 
 
 def test_response_seed_race_does_not_overwrite_user_file(tmp_path, monkeypatch):

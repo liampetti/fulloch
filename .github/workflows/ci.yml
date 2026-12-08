@@ -28,8 +28,6 @@ jobs:
           cache: pip
 
       - name: Install light dependencies
-        # The full Qwen3 pipeline is GPU-resident and stubbed in tests; CI only
-        # needs the lightweight deps the suite imports unstubbed.
         run: pip install -r requirements-ci.txt
 
       - name: Ruff
@@ -37,3 +35,34 @@ jobs:
 
       - name: Pytest
         run: pytest tests/
+
+  cpu-imports:
+    name: CPU image import smoke test
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      - name: Build the CPU image
+        run: docker build -f Dockerfile.cpu -t fulloch:ci-cpu .
+      - name: Import the app and CPU backends offline
+        run: |
+          docker run --rm -i --network none \
+            -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+            --entrypoint python fulloch:ci-cpu - < tests/cpu_import_smoke.py
+
+  browser:
+    name: Dashboard browser tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      FULLOCH_CONFIG_PATH: ${{ github.workspace }}/data/config.example.yml
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+          cache: pip
+      - run: pip install -r requirements-ci.txt playwright
+      - run: python -m playwright install --with-deps chromium
+      - run: python -m pytest tests/test_dashboard_workspace_scroll.py tests/test_satellite_setup_ui.py
+      - run: python tests/browser_js_integration.py

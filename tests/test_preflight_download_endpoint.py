@@ -7,13 +7,10 @@ shape (status code, JSON keys, error structure) and that all three
 checks run on a single call.
 """
 
-import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from server.dashboard import create_app  # noqa: E402
 from server.lifecycle import NEEDS_SETUP, AppContext, Lifecycle  # noqa: E402

@@ -1,12 +1,9 @@
 """Tests for the unified action dispatcher + replan predicate."""
 
-import sys
 from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tools.tool_registry import UnknownToolError, tool_registry  # noqa: E402
 from utils import intents  # noqa: E402

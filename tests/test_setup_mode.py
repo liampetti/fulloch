@@ -5,12 +5,10 @@ dashboard serves a setup page, reports NEEDS_SETUP on `/status`, and every
 assistant-backed route returns 503 — without crashing on absent models.
 """
 
-import sys
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.setup import detect_setup_state  # noqa: E402
 from server import lifecycle as lc  # noqa: E402
@@ -321,8 +319,11 @@ def test_llama_requires_gguf_and_grammar(tmp_path):
     assert not d2.needs_setup
 
 
-def test_qwen27b_requires_gguf_and_grammar(tmp_path):
+@pytest.mark.parametrize("bundled", [False, True])
+def test_qwen27b_requires_gguf_and_grammar(tmp_path, monkeypatch, bundled):
     models = tmp_path / "models"
+    seed = tmp_path / "seed"
+    monkeypatch.setenv("FULLOCH_SEED_DIR", str(seed))
     _mk_hub(models, "Qwen/Qwen3-ASR-1.7B")
     _mk_hub(models, "Qwen/Qwen3-TTS-12Hz-1.7B-Base")
     gguf = models / "Qwen3.8-27B-UD-IQ4_XS.gguf"
@@ -337,8 +338,60 @@ def test_qwen27b_requires_gguf_and_grammar(tmp_path):
     assert "llm:qwen27b" in joined and "grammar" in joined
 
     gguf.write_text("x")
+    grammar = (seed if bundled else models) / "grammars" / "agent.gbnf"
+    grammar.parent.mkdir(parents=True)
+    grammar.write_text('root ::= "x"')
+    assert not detect_setup_state(config, models_dir=str(models)).needs_setup
+
+
+def test_qwen4_setup_requires_both_shards_and_opt_in_projector(tmp_path, monkeypatch):
+    from core.backends import resolve_models
+    from server.downloader import plan_assets
+
+    monkeypatch.chdir(tmp_path)
+    models = tmp_path / "data" / "models"
+    _mk_hub(models, "Qwen/Qwen3-ASR-1.7B")
+    _mk_hub(models, "Qwen/Qwen3-TTS-12Hz-1.7B-Base")
+    bundle = models / "Qwen4-35B-A3B-GGUF"
+    config = {
+        "general": {"wakeword": "hey atticus"},
+        "models": {"llm": {"backend": "local", "local_model": "qwen4", "model": str(bundle)}},
+    }
+    resolved = resolve_models(config["models"])
+    first, second = sorted(
+        (asset for asset in plan_assets(resolved) if asset.key.startswith("llm:")), key=lambda asset: asset.key,
+    )
+    assert first.key != second.key
+    assert first.filename == resolved["llm"]["opts"]["model_file"]
+    assert first.filename.endswith("-00001-of-00002.gguf")
+    assert second.filename.endswith("-00002-of-00002.gguf")
+    assert first.dest == second.dest == str(bundle)
+
+    first_shard = bundle / first.filename
+    first_shard.parent.mkdir(parents=True)
+    first_shard.touch()
+    assert first.snapshot()["present"] and not second.snapshot()["present"]
+    missing = detect_setup_state(config, models_dir=str(models)).missing_assets
+    assert any(asset.startswith("llm:qwen4") for asset in missing)
+    assert "grammar (agent.gbnf)" in missing
+
+    (bundle / second.filename).touch()
     (models / "grammars").mkdir()
-    (models / "grammars" / "agent.gbnf").write_text('root ::= "x"')
+    (models / "grammars" / "agent.gbnf").touch()
+    assert not detect_setup_state(config, models_dir=str(models)).needs_setup
+
+    config["models"]["llm"]["vision"] = True
+    resolved = resolve_models(config["models"])
+    projector, = (asset for asset in plan_assets(resolved) if asset.key == "llm:vision")
+    projector_path = Path(projector.dest) / projector.filename
+    assert projector_path == Path(resolved["llm"]["opts"]["vision_projector"])
+    assert projector.repo == first.repo
+
+    missing = detect_setup_state(config, models_dir=str(models)).missing_assets
+    assert missing == [f"llm:vision ({projector_path})"]
+
+    projector_path.parent.mkdir(parents=True)
+    projector_path.touch()
     assert not detect_setup_state(config, models_dir=str(models)).needs_setup
 
 

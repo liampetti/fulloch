@@ -1,8 +1,7 @@
 # Lightweight dependency set for CI (ruff + pytest), no GPU stack.
 #
-# The full pipeline (torch / llama_cpp / qwen_asr / qwen_tts /
-# silero_vad / sentence_transformers ...) is GPU-resident and only meaningfully
-# testable on real hardware — those are stubbed in tests/conftest.py when absent.
+# The speech and model runtimes are stubbed in tests/conftest.py when absent.
+# The CPU image smoke test uses the actual CPU dependencies in a separate job.
 # This file lists only the pure-Python / light packages the test suite actually
 # imports unstubbed, so CI installs in seconds. Keep in sync with the real
 # imports exercised by tests/ (validated by running the suite against this set).
@@ -15,9 +14,12 @@ filelock==3.20.3
 esp-idf-nvs-partition-gen==0.1.7
 
 # Light runtime deps the tests import directly
+srptools==2.0.0
 numpy>=1.24.0
 pyyaml>=6.0
 fastapi>=0.115.0
+python-multipart==0.0.33
+Pillow==12.3.0
 uvicorn>=0.30.0
 websockets==15.0.1             # headless satellite client (test_satellite_v2_protocol)
 httpx>=0.27.0
@@ -35,7 +37,7 @@ pint>=0.24
 python-dateutil>=2.9
 Babel==2.17.0                 # CLDR territory, currency, and timezone metadata (utils/locale.py)
 ruamel.yaml>=0.18           # config_store round-trip (test_config_store, /setup/schema)
-openai>=1.40                # remote LLM client (test_llm_openai; importorskip'd if absent)
+openai==2.16.0               # match requirements.txt and requirements-cpu.txt (httpx timeout API)
 huggingface_hub==0.36.2      # download manager (server/downloader.py, unstubbed in tests)
 cryptography==46.0.3          # self-signed dashboard HTTPS cert (core/tls_certs.py)
 spotipy==2.25.1                # direct Spotify Web API (tools/spotify.py, test_spotify.py)

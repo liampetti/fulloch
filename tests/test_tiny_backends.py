@@ -2,12 +2,8 @@
 contract against a fake pipe (no model load). Kokoro TTS moved to ONNX
 (test_tts_onnx)."""
 
-import sys
-from pathlib import Path
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import core.asr_tiny as asr_tiny  # noqa: E402
 

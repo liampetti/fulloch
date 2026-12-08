@@ -3,10 +3,7 @@
 import importlib
 import sys
 from datetime import date
-from pathlib import Path
 from types import SimpleNamespace
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tools.capabilities import native_access_class, native_requires_deep_think
 from utils.locale import HouseholdLocale
@@ -85,6 +82,7 @@ def test_flights_follow_round_trip_token_and_redact_key(monkeypatch):
     assert calls[1][0]["outbound_date"] == "2026-04-07"
     assert calls[1][0]["return_date"] == "2026-04-14"
     assert "Example Air" in result and "provider-quoted fare 1200" in result
+    assert "provider-quoted fare 1200 USD" in result
     assert "test-key" not in result
     assert result.artifact["journey_type"] == "round_trip"
     assert result.artifact["route"] == {"origin": "ZZZ", "destination": "ZZY"}
@@ -557,6 +555,20 @@ def test_provider_failures_are_safe_and_keyless(monkeypatch):
     result = travel.search_hotels("Tokyo", "2026-04-07", "2026-04-14")
     assert result == "Travel search is temporarily unavailable."
     assert "test-key" not in result
+
+
+def test_provider_error_payload_is_diagnosed_without_logging_its_contents(monkeypatch, caplog):
+    travel = _module(monkeypatch)
+    monkeypatch.setattr(
+        travel.requests, "get", lambda *_args, **_kwargs: _Response({"error": "secret-provider-detail"}),
+    )
+
+    result = travel.search_flights("AAA", "BBB", "2026-04-07")
+
+    assert result.thinking_status == "unavailable"
+    assert "error payload" in caplog.text
+    assert "secret-provider-detail" not in caplog.text
+    assert "test-key" not in caplog.text
 
 
 def test_provider_authentication_failure_explains_how_to_reconfigure(monkeypatch):

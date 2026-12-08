@@ -37,7 +37,7 @@ from utils.locale import household_locale
 from utils.response_language import response
 
 from .thinking_playbooks import thinking_playbook
-from .tool_registry import tool
+from .tool_registry import ArtifactText, tool
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +248,7 @@ def _normalize_expr(text: str) -> str:
     ),
     aliases=["calc", "math", "evaluate_expression"],
 )
-def calculate(expression: str) -> str:
+def calculate(expression: str, *, report_details: bool = False) -> str:
     """Safely evaluate an arithmetic expression string."""
     if _NESTED_DATE_TOOL.search(expression or ""):
         return ("Reactive question: " + response("calc_bad_expression", expression=repr(expression))
@@ -270,7 +270,10 @@ def calculate(expression: str) -> str:
     except Exception as e:
         logger.debug(f"calculate failed for {expression!r} (normalised {expr!r}): {e}")
         return "Reactive question: " + response("calc_bad_expression", expression=repr(expression)) + " Tell the user you couldn't work that out and ask them to rephrase."
-    return response("calculation_result", value=_fmt_number(result))
+    text = response("calculation_result", value=_fmt_number(result))
+    if report_details and type(result) in (int, float) and math.isfinite(result):
+        return ArtifactText(text, {"type": "calculation", "value": result})
+    return text
 
 
 # --------------------------------------------------------------------------
@@ -433,7 +436,7 @@ def _friendly_date(d: date) -> str:
     ),
     aliases=["date_difference", "days_until"],
 )
-def days_between(date_a: str, date_b: str) -> str:
+def days_between(date_a: str, date_b: str, *, report_details: bool = False) -> str:
     """Number of days between two dates, spoken-friendly."""
     try:
         a = _parse_date(date_a)
@@ -442,29 +445,42 @@ def days_between(date_a: str, date_b: str) -> str:
         return "Reactive question: " + response("calc_bad_dates") + " Ask the user to clarify the dates."
     n = abs((b - a).days)
     if n == 0:
-        return response("calc_same_day")
-    language = current_response_language.get()
-    if language == "fr":
-        unit = "jour" if n == 1 else "jours"
-    elif language == "de":
-        unit = "Tag" if n == 1 else "Tage"
+        text = response("calc_same_day")
     else:
-        unit = "day" if n == 1 else "days"
-    return response("calc_days_between", count=n, unit=unit)
+        language = current_response_language.get()
+        if language == "fr":
+            unit = "jour" if n == 1 else "jours"
+        elif language == "de":
+            unit = "Tag" if n == 1 else "Tage"
+        else:
+            unit = "day" if n == 1 else "days"
+        text = response("calc_days_between", count=n, unit=unit)
+    if report_details:
+        return ArtifactText(text, {"type": "calculation", "value": n})
+    return text
 
 
 @tool(
     name="date_of",
     description=(
-        "Resolve a weekday to an absolute calendar date. which: 'next' "
+        "Resolve a weekday, today/tomorrow/yesterday, or an ISO date (YYYY-MM-DD) "
+        "to a checked date with its weekday. For a named weekday, which: 'next' "
         "(default — the upcoming one, never today), 'this'/'coming' (nearest "
         "upcoming including today), or 'last'."
     ),
     aliases=["resolve_weekday", "what_date_is"],
 )
 def date_of(weekday: str, which: str = "next") -> str:
-    """Return the absolute date of a named weekday relative to today."""
-    wd = _WEEKDAYS.get((weekday or "").strip().lower())
+    """Resolve calendar references without having the model calculate dates."""
+    reference = (weekday or "").strip().lower()
+    if reference in {"today", "tomorrow", "yesterday"}:
+        return response("calc_date_of", date=_friendly_date(_parse_date(reference)))
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", reference):
+        try:
+            return response("calc_date_of", date=_friendly_date(date.fromisoformat(reference)))
+        except ValueError:
+            return "Reactive question: " + response("calc_bad_dates") + " Ask the user to clarify the date."
+    wd = _WEEKDAYS.get(reference)
     if wd is None:
         return "Reactive question: " + response("calc_bad_weekday") + " Ask the user which day they mean."
     mod = (which or "next").strip().lower()

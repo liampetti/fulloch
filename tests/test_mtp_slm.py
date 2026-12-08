@@ -1,13 +1,9 @@
 """Native llama-server MTP launch configuration."""
 
-import sys
-from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from core import slm  # noqa: E402
+from core import backends, slm  # noqa: E402
 
 
 def test_mtp_server_command_enables_native_speculation(monkeypatch):
@@ -35,13 +31,23 @@ def test_server_command_uses_configured_port_and_loopback_only(monkeypatch):
     assert "0.0.0.0" not in command
 
 
+def test_server_command_can_load_the_vision_projector_on_cpu(monkeypatch):
+    monkeypatch.setattr(slm, "_local_server_binary", lambda: "/opt/llama-cpp/llama-server")
+    command = slm._local_server_command(
+        "model.gguf", 12288, 4, 512, vision_projector="projector.gguf", vision_on_cpu=True,
+    )
+    assert command[command.index("--mmproj") + 1] == "projector.gguf"
+    assert "--no-mmproj-offload" in command
+    assert "--no-mmproj" not in command
+
+
 def test_two_slot_server_command_doubles_total_context(monkeypatch):
     monkeypatch.setattr(slm, "_local_server_binary", lambda: "/opt/llama-cpp/llama-server")
 
-    command = slm._local_server_command("model.gguf", 12288, 4, 512, server_slots=2)
+    command = slm._local_server_command("model.gguf", 24576, 4, 512, server_slots=2)
 
     assert command[command.index("--parallel") + 1] == "2"
-    assert command[command.index("--ctx-size") + 1] == "24576"
+    assert command[command.index("--ctx-size") + 1] == "49152"
 
 
 def test_server_command_rejects_unknown_slot_count(monkeypatch):
@@ -54,18 +60,22 @@ def test_server_command_rejects_unknown_slot_count(monkeypatch):
 def test_mtp_server_command_can_disable_flash_attention(monkeypatch):
     monkeypatch.setattr(slm, "_local_server_binary", lambda: "/opt/llama-cpp/llama-server")
 
-    command = slm._local_server_command("model.gguf", 12288, 4, 512, mtp=True, flash_attn=False)
+    command = slm._local_server_command("model.gguf", 18432, 4, 512, mtp=True, flash_attn=False, kv_cache_type="q4_0")
 
     assert command[command.index("--flash-attn") + 1] == "off"
+    assert "--cache-type-k" not in command
+    assert "--cache-type-v" not in command
 
 
-def test_server_command_disables_experimental_features_by_default(monkeypatch):
+def test_server_command_uses_quantized_cache_without_mtp_by_default(monkeypatch):
     monkeypatch.setattr(slm, "_local_server_binary", lambda: "/opt/llama-cpp/llama-server")
 
     command = slm._local_server_command("model.gguf", 12288, 4, 512)
 
     assert "--spec-type" not in command
-    assert command[command.index("--flash-attn") + 1] == "off"
+    assert command[command.index("--flash-attn") + 1] == "on"
+    assert command[command.index("--cache-type-k") + 1] == "q8_0"
+    assert command[command.index("--cache-type-v") + 1] == "q8_0"
 
 
 @pytest.mark.parametrize("size", [0, 512, 1024, 2048])
@@ -88,11 +98,43 @@ def test_server_command_rejects_invalid_prompt_cache(monkeypatch, size):
         slm._local_server_command("model.gguf", 12288, 4, 512, prompt_cache_mib=size)
 
 
-def test_load_slm_forwards_prompt_cache(monkeypatch):
-    received = []
-    monkeypatch.setattr(slm, "_load_local_slm", lambda *args: received.append(args))
-    slm.load_slm(prompt_cache_mib=2048)
-    assert received[0][-1] == 2048
+@pytest.mark.parametrize(("config", "expected_cache_type"), [
+    *[
+        ({"backend": "local", "local_model": model}, "q8_0")
+        for model in ("qwen", "gemma", "ornith", "qwen27b", "qwen4")
+    ],
+    ({"backend": "local", "local_model": "custom", "model": "custom.gguf"}, "q8_0"),
+    ({}, "q8_0"),
+    ({"q8_kv_cache": True}, "q8_0"),
+    ({"q8_kv_cache": False}, None),
+    ({"q8_kv_cache": True, "kv_cache_type": "q4_0"}, "q4_0"),
+    ({"kv_cache_type": "f16"}, None),
+    ({"flash_attn": False}, None),
+])
+def test_local_gguf_load_uses_default_context_and_configured_kv_cache(monkeypatch, config, expected_cache_type):
+    monkeypatch.setattr(slm, "_local_server_binary", lambda: "/opt/llama-cpp/llama-server")
+    commands = []
+
+    def stop_after_launch(command, *_args):
+        commands.append(command)
+        raise AssertionError("test launch")
+
+    monkeypatch.setattr(slm, "_start_local_server", stop_after_launch)
+    llm = backends.resolve_models({"llm": config})["llm"]
+    with pytest.raises(AssertionError, match="test launch"):
+        slm.load_slm(model_path=llm["model"], n_ctx=llm["n_context"], prompt_cache_mib=2048, **llm["opts"])
+
+    command, = commands
+    assert command[command.index("--ctx-size") + 1] == "16384"
+    if expected_cache_type is None:
+        assert command[command.index("--flash-attn") + 1] == "off"
+        assert "--cache-type-k" not in command
+        assert "--cache-type-v" not in command
+    else:
+        assert command[command.index("--flash-attn") + 1] == "on"
+        assert command[command.index("--cache-type-k") + 1] == expected_cache_type
+        assert command[command.index("--cache-type-v") + 1] == expected_cache_type
+    assert command[command.index("--cache-ram") + 1] == "2048"
 
 
 def test_mtp_server_requires_native_binary(monkeypatch):

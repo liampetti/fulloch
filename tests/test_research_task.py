@@ -234,14 +234,11 @@ def test_related_user_request_starts_a_fresh_task_with_carried_constraints():
         ),
     )
 
-    task, record = resolve_research_task(
-        "can you find latest info on trending local models with 9B parameters? Keep sources recent",
-        prior,
-    )
+    request = "can you find latest info on trending local models with 9B parameters? Keep sources recent"
+    task, record = resolve_research_task(request, prior)
 
-    # Related request: fresh task (new evidence, no carry-over) based on the
-    # prior objective, with standing constraints plus the new text carried over.
-    assert task == prior.snapshot.task
+    # Related requests keep standing constraints and lineage, but run the current objective.
+    assert task == record["objective"] == request
     assert record["task_id"] != "task-home-ai"
     assert record["attempt"] == 1
     assert record["fresh"] is True
@@ -263,11 +260,12 @@ def test_repeating_objective_starts_a_fresh_task_not_a_retry():
         "constraints": ["Use official schedules"], "amendments": [], "attempt": 1,
     }))
 
-    task, record = resolve_research_task("  GIVE ME A DEEP ANALYSIS on the next Solar League race coming up  ", prior)
+    request = "GIVE ME A DEEP ANALYSIS on the next Solar League race coming up"
+    task, record = resolve_research_task(f"  {request}  ", prior)
 
     # A repeated analysis request wants a fresh run: new task identity, no
     # evidence carry-over (fresh=True), standing constraints preserved.
-    assert task == objective
+    assert task == request
     assert record["task_id"] != "example-task"
     assert record["attempt"] == 1
     assert record["fresh"] is True
@@ -311,14 +309,11 @@ def test_reworded_request_is_fresh_even_when_it_restates_the_objective():
         },
     ))
 
-    task, record = resolve_research_task(
-        "deep analysis of the next Solar League race coming up", prior,
-    )
+    request = "deep analysis of the next Solar League race coming up"
+    task, record = resolve_research_task(request, prior)
 
-    # Related wording: fresh task based on the prior objective, no carry-over
-    # of evidence (fresh=True), standing constraints preserved, the request
-    # recorded as an amendment of the current intent.
-    assert task == prior.snapshot.task
+    # Related wording keeps standing constraints and lineage without inheriting evidence.
+    assert task == record["objective"] == request
     assert record["task_id"] != "example-task"
     assert record["attempt"] == 1
     assert record["fresh"] is True

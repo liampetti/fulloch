@@ -35,6 +35,8 @@ class SatelliteSession:
     control_sink: Optional["queue.Queue"] = None
     recorder_thread: Optional[threading.Thread] = None
     conversation_mode: bool = False
+    browser_tab: str | None = None
+    learning_session: str | None = None
     # A connection can enter Conversation mode before its WebSocket TTS sink is
     # attached. Deliver the listening acknowledgement once that route exists.
     conversation_listening_pending: bool = False
@@ -63,6 +65,9 @@ class SatelliteSession:
     conversation_turn_generation: int = 0
     conversation_turn_lock: threading.Lock = field(default_factory=threading.Lock)
     follow_up_deadline: float = 0.0  # monotonic; 0.0 = window closed
+    # A manual activation accepts one wakeword-free utterance even when normal
+    # follow-ups are disabled. Judged against speech onset, not ASR completion.
+    manual_listen_deadline: float = 0.0
     # Native satellite-v2 lifecycle. The ID remains stable through a
     # wake-word-free continuation and is cleared only when the window closes.
     protocol_turn_id: Optional[str] = None

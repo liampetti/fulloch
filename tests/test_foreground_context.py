@@ -1,14 +1,31 @@
 """Narrow prompt profiles never replace contextual or mixed-action routing."""
 
 import json
+from unittest.mock import Mock
 
 import pytest
 
 from core import agent_loop as al
-from core.foreground_context import is_standalone_research_request, select_prompt_profile
+from core.assistant import Assistant
+from core.background_jobs import BackgroundJob, BackgroundJobManager
+from core.foreground_context import (
+    is_standalone_research_request,
+    requests_research,
+    research_uses_conversation,
+    select_prompt_profile,
+)
+from core.satellite_context import current_conversation_id
 from tests.test_agent_plan import research_tool
 from tests.test_assistant_web_search import _emissions
 from tests.test_assistant_web_search import turn as turn
+from tools import thinking
+from utils.intent_catch import catchAll
+from utils.response_language import response
+
+TEMPERATURE_REQUEST = (
+    "Do a deep analysis of upstairs, downstairs and front yard temperatures over the last three days. "
+    "Compare indoor and outdoor temperature stability and check how often the air conditioner ran."
+)
 
 
 def profile(prompt, prior=(), **kwargs):
@@ -23,6 +40,11 @@ def test_standalone_social_turns_are_lean(prompt):
 @pytest.mark.parametrize("prompt", [
     "Research the latest local AI trends for running capable models at home",
     "Please investigate home AI privacy and performance",
+    "Do a deep analysis of the drivers and teams in the next Formula 1 race.",
+    TEMPERATURE_REQUEST,
+    f"Yes, {TEMPERATURE_REQUEST}",
+    "Find the cheapest return flights from Paris to Madrid from 17 January to 3 March next year.",
+    "Find the best retrieved options for a return journey.",
 ])
 def test_explicit_standalone_research_is_a_scoped_handoff(prompt):
     assert profile(prompt) == "research"
@@ -60,6 +82,20 @@ def test_pending_work_and_clarifications_keep_context_even_for_social_turns(prio
 
 def test_replans_never_discard_tool_results_or_plan_state():
     assert profile("Hello", plan_active=True) == "full"
+
+
+@pytest.mark.parametrize("prompt", [
+    "When did I last have the garage heater on?",
+    "When did I ask you about the garage heater?",
+    "What did I write down about the garage heater?",
+    "When did I last go for a run?",
+])
+def test_history_questions_keep_model_routing(turn, prompt, monkeypatch):
+    monkeypatch.setattr(al, "catchAll", catchAll)
+    al.tool_registry.register_tool(lambda entity: "", name="get_entity_history")
+    _emissions(turn, {"reply": "Here's what I know."})
+    assert turn.loop.run(prompt) == "Here's what I know."
+    assert turn.stats.route == "agent"
 
 
 def test_social_agent_call_omits_old_history_without_mutating_canonical_turns(turn):
@@ -128,6 +164,50 @@ def test_scoped_research_agent_still_dispatches_original_request_to_worker(turn,
     assert al.tool_registry.get_tool("deep_think") is not None
 
 
+def test_deep_analysis_handoff_skips_foreground_lookups(turn, monkeypatch):
+    assistant = research_tool(monkeypatch)
+    question = TEMPERATURE_REQUEST
+    _emissions(turn, {"actions": [
+        {"intent": "find_calendar_event", "args": ["Formula 1"]},
+        {"intent": "external_information", "args": ["Formula 1 schedule"]},
+        {"intent": "deep_think", "args": ["invented race"]},
+    ]})
+    assert "I'll look into that" in turn.loop.run(question)
+    assistant.run_thinking_task.assert_called_once()
+    assert assistant.run_thinking_task.call_args.args == (question,)
+    assert turn.stats.tool_dispatches == 1
+    plans = [call.args[1] for call in turn.host._emit_agent_event.call_args_list if call.args[0] == "plan"]
+    assert plans == [{"actions": [{"intent": "deep_think", "args": [question]}]}]
+
+
+@pytest.mark.parametrize("prompt", [
+    "deep research", "do the report based on what i said", "yes, do research as above",
+    "investigate as above", "yes", "yes, what i said above",
+])
+def test_research_follow_up_queues_the_original_topic(turn, monkeypatch, prompt):
+    assistant = research_tool(monkeypatch)
+    turn.history.extend([
+        {"role": "user", "content": TEMPERATURE_REQUEST},
+        {"role": "user", "content": "do the report based on what i said"},
+        {"role": "assistant", "content": response("research_request_clarification")},
+    ])
+    assert "I'll look into that" in turn.loop.run(prompt)
+    assistant.run_thinking_task.assert_called_once()
+    assert assistant.run_thinking_task.call_args.args == (TEMPERATURE_REQUEST,)
+    turn.host._generate_with_context_recovery.assert_not_called()
+
+
+def test_bare_yes_to_a_different_proposal_does_not_authorize_research(turn, monkeypatch):
+    assistant = research_tool(monkeypatch)
+    turn.history.extend([
+        {"role": "user", "content": TEMPERATURE_REQUEST},
+        {"role": "assistant", "content": '{"reply":"Shall I turn on the lights?"}'},
+    ])
+    _emissions(turn, {"actions": [{"intent": "deep_think", "args": [TEMPERATURE_REQUEST]}]})
+    assert turn.loop.run("yes") == response("research_request_clarification")
+    assistant.run_thinking_task.assert_not_called()
+
+
 RESEARCH_PROMISE = (
     "Happy to dig into that. This is a substantial research task, so I'll queue "
     "a bounded background investigation and report back when it's ready."
@@ -152,7 +232,7 @@ def test_research_reply_without_dispatch_is_replaced_with_real_handoff(turn, mon
     assert queued.args == (question,)
     assert queued.kwargs["origin_satellite_id"] is None
     assert queued.kwargs["origin_source"] == "conversation"
-    assert queued.kwargs["handoff"]["original_request"] == question
+    assert queued.kwargs["handoff"]["research_brief"]["objective"] == question
     assert answer == "I'll look into that and let you know when I'm done."
     assert turn.stats.tool_dispatches == 1
     turn.host._generate_with_context_recovery.assert_called_once()
@@ -173,6 +253,26 @@ def test_research_guard_reports_queue_failure_instead_of_model_promise(turn, mon
     assert "The research queue is full." in answer
     assert "I'll queue" not in answer and "I'll look into" not in answer
     assistant.run_thinking_task.assert_called_once()
+
+
+@pytest.mark.parametrize("promise_only", [True, False])
+def test_comparison_research_confirms_submission_and_drops_invented_independent_actions(turn, monkeypatch, promise_only):
+    from unittest.mock import Mock
+
+    assistant = research_tool(monkeypatch)
+    countdown = Mock(return_value="Timer set.")
+    al.tool_registry.register_tool(countdown, name="start_countdown")
+    question = "Find cheapest return flights from City A to City B on fixed dates."
+    _emissions(turn, {"reply": "I'll look into that."} if promise_only else {"actions": [
+        {"intent": "deep_think", "args": ["Invent a date window and unrelated sports connections."]},
+        {"intent": "start_countdown", "args": ["in 10 minutes"], "depends_on": []},
+    ]})
+    assert "I'll look into that" in turn.loop.run(question)
+    assistant.run_thinking_task.assert_called_once()
+    assert assistant.run_thinking_task.call_args.args == (question,)
+    assert assistant.run_thinking_task.call_args.kwargs["handoff"]["research_brief"]["objective"] == question
+    assert turn.stats.tool_dispatches == 1
+    countdown.assert_not_called()
 
 
 def test_research_guard_also_applies_when_prior_question_requires_full_profile(turn, monkeypatch):
@@ -221,3 +321,115 @@ def test_cancelled_research_generation_never_queues_work(turn, monkeypatch):
     turn.host._generate_with_context_recovery.side_effect = generate
     assert turn.loop.run("Research capable home AI models") == ""
     assistant.run_thinking_task.assert_not_called()
+
+
+@pytest.mark.parametrize(("question", "preference", "report_request", "objective", "title"), [
+    (
+        "Could solar or a heat pump cut our heating costs?",
+        "Keep the upfront budget under $8,000.",
+        "Take our above conversation and create a deep report. Cover what happened to rebates and compare payback periods.",
+        "Compare solar and heat pumps for heating, including payback periods and an $8,000 budget.",
+        "Solar vs heat pumps: costs and payback",
+    ),
+    (
+        "How would rail and coach compare between Lisbon and Madrid?",
+        "We need space for two bicycles.",
+        "Turn what we discussed into an in-depth report and include border rules.",
+        "Compare rail and coach between Lisbon and Madrid for two bicycles, including border rules.",
+        "Rail and coach options with bicycles",
+    ),
+    (
+        "Should we move backups from disks to cloud storage?",
+        "We need to recover within two hours.",
+        "Yes, investigate the above topic.",
+        "Compare disk and cloud backups with a two-hour recovery requirement.",
+        "Disk vs cloud backup recovery",
+    ),
+])
+def test_contextual_report_queues_a_titled_brief_from_the_originating_chat(
+    turn, monkeypatch, question, preference, report_request, objective, title,
+):
+    research_tool(monkeypatch)
+    assistant = Assistant.__new__(Assistant)
+    assistant.thinking_jobs = BackgroundJobManager(lambda *_: ("", ""), admission_check=lambda: False)
+    monkeypatch.setattr(thinking, "get_current_assistant", lambda: assistant)
+    turn.host.answer_completed_thinking_report = Mock(return_value="An older report.")
+    turn.host.research_task_follow_up = Mock(side_effect=assistant.research_task_follow_up)
+    turn.history.append({"role": "user", "content": "Unrelated in-memory chat"})
+    events = []
+
+    def transcript(chat_id):
+        assert chat_id == "report-chat"
+        return events
+
+    turn.host._chat_events_provider = transcript
+
+    def submit(text, *emissions):
+        events.append({"role": "user", "content": text, "ts": len(events) + 1.0})
+        turn.loop.user_event_ts = events[-1]["ts"]
+        _emissions(turn, *emissions)
+        reply = turn.loop.run(text)
+        events.append({"role": "assistant", "content": reply, "ts": len(events) + 1.0})
+        return reply
+
+    token = current_conversation_id.set("report-chat")
+    try:
+        assert submit(question, {"actions": [{"intent": "deep_think", "args": [question]}]}) == response(
+            "research_request_clarification",
+        )
+        submit(
+            "No, just do a quick web search and tell me your opinion.",
+            {"actions": [{"intent": "external_information", "args": [question]}]},
+            {"reply": "A short answer based on the quick search."},
+        )
+        turn.search.assert_called_once_with(question)
+        assert not assistant.thinking_jobs.jobs_for_thread(conversation_id="report-chat")
+        submit(preference, {"reply": "I'll take that into account."})
+        answer = submit(report_request, {"actions": [{"intent": "deep_think", "args": [objective, title]}]})
+        assert "I'll look into that" in answer
+        turn.host.answer_completed_thinking_report.assert_not_called()
+        assert all(call.args[1] != report_request for call in turn.host.research_task_follow_up.call_args_list)
+        (job,) = assistant.thinking_jobs.jobs_for_thread(conversation_id="report-chat")
+        restored = BackgroundJob.from_checkpoint(job.checkpoint())
+        brief = restored.snapshot.task_record["research_brief"]
+        assert restored.view()["title"] == title
+        assert restored.snapshot.task == brief["objective"] == objective
+        assert brief["request"] == report_request
+        assert {"role": "user", "content": preference} in brief["conversation"]
+        assert {"role": "user", "content": question} in brief["conversation"]
+        assert "Unrelated in-memory chat" not in str(brief)
+        call = turn.host._generate_with_context_recovery.call_args.kwargs
+        assert any(msg["content"] == preference for msg in call["history"])
+        assert "Resolve the topic" in call["system_prompt"]
+        assistant.thinking_jobs.cancel(job.id)
+    finally:
+        current_conversation_id.reset(token)
+
+
+def test_unresolved_research_reference_does_not_start_a_job(turn, monkeypatch):
+    assistant = research_tool(monkeypatch)
+    _emissions(turn, {"actions": [{"intent": "deep_think", "args": ["Investigate the above topic", "The above topic"]}]})
+    assert turn.loop.run("Yes, investigate the above topic.") == response("thinking_topic_required")
+    assistant.run_thinking_task.assert_not_called()
+
+
+@pytest.mark.parametrize("prompt", [
+    "Research warehouse temperatures above 30 degrees.",
+    "Investigate price increases above 5 percent.",
+])
+def test_named_report_topics_with_thresholds_do_not_require_conversation(prompt):
+    assert requests_research(prompt)
+    assert not research_uses_conversation(prompt)
+
+
+def test_contextual_report_recovers_from_an_acknowledgement_without_a_dispatch(turn, monkeypatch):
+    assistant = research_tool(monkeypatch)
+    turn.history.append({"role": "user", "content": "How do heat pumps compare with gas heating?"})
+    _emissions(
+        turn,
+        {"reply": "I'll put the report together."},
+        {"actions": [{"intent": "deep_think", "args": ["Compare heat pumps and gas heating.", "Heating options"]}]},
+    )
+    assert "I'll look into that" in turn.loop.run("Create a detailed report on what we've discussed.")
+    assistant.run_thinking_task.assert_called_once()
+    assert assistant.run_thinking_task.call_args.args == ("Compare heat pumps and gas heating.",)

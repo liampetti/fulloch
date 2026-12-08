@@ -13,9 +13,6 @@ estimated playback-end monotonic timestamp) and uses whichever is later.
 
 import sys
 import types
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
 def _import_assistant_module():

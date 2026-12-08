@@ -6,14 +6,11 @@ is absent, error behaviour, and the regex-only
 bypass `AgentLoop` takes when `llm.backend: none`.
 """
 
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core import backends as b  # noqa: E402
 
@@ -27,9 +24,8 @@ def test_defaults_use_the_pytorch_gpu_stack():
     assert r["asr"]["model"] == "Qwen/Qwen3-ASR-1.7B"
     assert r["llm"]["model"].endswith("Qwen3.5-9B-UD-Q4_K_XL.gguf")
     assert r["llm"]["spec"].hf_repo == "unsloth/Qwen3.5-9B-MTP-GGUF"
-    assert r["llm"]["opts"]["mtp"] is False
-    assert r["llm"]["opts"]["flash_attn"] is False
-    assert r["llm"]["n_context"] == 12288
+    assert r["llm"]["opts"]["mtp"] is True
+    assert r["llm"]["n_context"] == 16384
 
 
 def test_empty_block_falls_back_per_domain():
@@ -234,12 +230,11 @@ def test_ornith_backend_metadata_and_public_resolution():
     assert ornith.loader == "core.slm:load_slm"
     assert ornith.hf_repo == "ornith-ai/Ornith-1.5-9B-GGUF"
     assert ornith.hf_file == "Ornith-1.5-9B-Q4_K_M.gguf"
-    assert ornith.extra == {"mtp": False}
-
     resolved = b.resolve_models({"llm": {"backend": "local", "local_model": "ornith"}})["llm"]
     assert resolved["backend"] == "ornith"
     assert resolved["model"].endswith(ornith.hf_file)
-    assert resolved["opts"]["mtp"] is False
+    assert resolved["opts"]["mtp"] is True
+    assert resolved["n_context"] == 16384
 
 
 def test_qwen27b_backend_metadata_and_public_resolution():
@@ -247,13 +242,13 @@ def test_qwen27b_backend_metadata_and_public_resolution():
     assert qwen27b.loader == "core.slm:load_slm"
     assert qwen27b.hf_repo == "unsloth/Qwen3.8-27B-GGUF"
     assert qwen27b.hf_file == "Qwen3.8-27B-UD-IQ4_XS.gguf"
-    assert qwen27b.experimental is True
-    assert qwen27b.extra == {"mtp": False}
+    assert qwen27b.experimental is False
+    assert qwen27b.extra == {"mtp": True}
 
     resolved = b.resolve_models({"llm": {"backend": "local", "local_model": "qwen27b"}})["llm"]
     assert resolved["backend"] == "qwen27b"
     assert resolved["model"].endswith(qwen27b.hf_file)
-    assert resolved["opts"]["mtp"] is False
+    assert resolved["opts"]["mtp"] is True
 
 
 def test_public_local_llm_modes_resolve_to_their_internal_servers():
@@ -261,18 +256,33 @@ def test_public_local_llm_modes_resolve_to_their_internal_servers():
     gemma = b.resolve_models({"llm": {"backend": "local", "local_model": "gemma"}})["llm"]
     ornith = b.resolve_models({"llm": {"backend": "local", "local_model": "ornith"}})["llm"]
     qwen27b = b.resolve_models({"llm": {"backend": "local", "local_model": "qwen27b"}})["llm"]
+    qwen4 = b.resolve_models({"llm": {"backend": "local", "local_model": "qwen4"}})["llm"]
+    custom = b.resolve_models(
+        {"llm": {"backend": "local", "local_model": "custom", "model": "custom.gguf"}}
+    )["llm"]
     external = b.resolve_models({"llm": {"backend": "external", "base_url": "http://llm/v1"}})[
         "llm"
     ]
 
     assert qwen["backend"] == "llama"
-    assert qwen["opts"]["mtp"] is False
-    assert qwen["opts"]["flash_attn"] is False
+    assert qwen["opts"]["mtp"] is True
     assert gemma["backend"] == "gemma"
+    assert gemma["opts"]["mtp"] is False  # no MTP draft head in the checkpoint
     assert ornith["backend"] == "ornith"
+    assert ornith["opts"]["mtp"] is True
     assert qwen27b["backend"] == "qwen27b"
+    assert qwen27b["opts"]["mtp"] is True
+    assert qwen4["backend"] == "qwen4"
+    assert qwen4["opts"]["mtp"] is True
+    assert custom["backend"] == "llama"
+    assert custom["opts"]["mtp"] is False  # a custom GGUF may lack the draft head
+    for llm in (qwen, gemma, ornith, qwen27b, qwen4, custom):
+        assert llm["n_context"] == 16384
+        assert "vision_projector" not in llm["opts"]
+        assert "projector_download" not in llm
     assert external["backend"] == "openai"
     assert external["opts"]["base_url"] == "http://llm/v1"
+    assert external["opts"]["vision"] is True
 
 
 def test_model_docs_and_settings_cover_the_registry():
@@ -291,22 +301,23 @@ def test_model_docs_and_settings_cover_the_registry():
 
     # Local LLMs have public config aliases rather than their internal server
     # backend names; keep the explicit selector and config docs in sync.
-    for local_model in ("qwen", "gemma", "ornith", "qwen27b", "custom"):
+    for local_model in ("qwen", "gemma", "ornith", "qwen27b", "qwen4", "custom"):
         assert f"local_model: {local_model}" in example
     # Model choices are now registry-driven, including image-variant filtering.
-    assert "optsFor('llm')" in settings
+    assert "llmOptions(state.schema)" in settings
     assert "state.schema.variant === 'cpu' && b.gpu_only" in settings
     assert "backend: local             # local | external | laya | none" in example
     assert "previous.backend || 'external'" in settings
 
 
-def test_local_llm_experimental_options_are_explicit_overrides():
+def test_local_llm_options_are_explicit_overrides():
     llm = b.resolve_models(
-        {"llm": {"backend": "local", "local_model": "qwen", "mtp": True, "flash_attn": True}}
+        {"llm": {"backend": "local", "local_model": "qwen", "mtp": True, "flash_attn": False, "n_context": 8192}}
     )["llm"]
 
     assert llm["opts"]["mtp"] is True
-    assert llm["opts"]["flash_attn"] is True
+    assert llm["opts"]["flash_attn"] is False
+    assert llm["n_context"] == 8192
 
 
 @pytest.mark.parametrize("size", [0, 512, 1024, 2048])

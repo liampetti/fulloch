@@ -8,14 +8,10 @@
 
 _The **Ful**ly **Loc**al **H**ome Voice Assistant, a private voice layer for your notes, your home, and the web._
 
-Fulloch is your privacy-focused local voice assistant running on your own computer. Control your home via **[Home Assistant](https://github.com/home-assistant)**. Ask questions, capture thoughts, and search your **[Obsidian](https://github.com/obsidianmd/obsidian-releases)** vault by voice. Pull live answers from the web with **[SearXNG](https://github.com/searxng/searxng)**. The local stack keeps speech, language processing, notes, facts, and conversation history on your machine; configured web search, academic research, travel, finance, Spotify, and remote language models send requests to their respective services when enabled. Everything is offline by default.
-
-[Click here to see the satellite companion project](https://github.com/liampetti/fulloch-satellite) for running multiple ESP32-S3 satellites around your home.
-
-For Waveshare ESP32-S3 Touch LCD 1.85C Box Rev 2 USB setup, certificate trust,
-token migration, revocation and recovery, see the [satellite USB setup and CLI
-guide](server/static/satellite-usb-cli.txt). The dashboard also offers a USB
-wizard on the Satellites tab.
+Fulloch runs on your computer and works offline by default. Use it from a
+browser or add [voice satellites](https://github.com/liampetti/fulloch-satellite)
+around your home. See [satellite setup](TECHNICAL_DETAILS.md#voice-satellites)
+for supported devices.
 
 ## Development Disclosure
 
@@ -23,23 +19,21 @@ This project was developed with assistance from AI coding tools. If you don't wa
 
 ## Features
 
-- **Local processing** - speech, language processing, notes, facts, and conversation history stay on your machine unless sent to an external integration; the example configuration includes a local SearXNG endpoint
+- **Local processing** - speech, notes, facts, and conversation history stay on your machine unless you enable an integration or remote language model that sends requests off-device.
 - **Natural voice conversations** - use the browser dashboard or connected satellites; Fulloch keeps conversational context, supports follow-up turns, and lets you barge in with the wakeword
-- **Smart-home control** - control Home Assistant lights, locks, covers, climate, media, calendars, todos, weather, and more in natural language
+- **Smart-home control** - control [Home Assistant](https://github.com/home-assistant) lights, locks, covers, climate, media, calendars, todos, weather, and more in natural language
 - **Fast, responsive multilingual commands** - **[HassIL-powered](https://github.com/OHF-Voice/hassil)** language matching and local fast paths handle common commands without waiting for a language model, bringing near-instant home control to multiple languages
-- **Obsidian notes and memory** - read, write, append, and semantically search your vault by voice; remembered facts persist across restarts
-- **Live answers** - get concise, source-aware summaries from self-hosted SearXNG web search, with the option to save results to your vault
-- **Smart spotify search** - link in your spotify account to get smarter music search from your connected Home Assistant speakers
-- **Deliberate research and planning** - queue deeper background investigations for comparisons, academic literature, travel, and finance. This is **Work In Progress** and requires configuration file setup.
-- **Home Assistant automation** - use the HACS integration for status, mic control, proactive speech, chat, calender event announcements and scheduled deliberate-thinking tasks
+- **Obsidian notes and memory** - read, write, append, and semantically search your [Obsidian](https://github.com/obsidianmd/obsidian-releases) vault by voice; remembered facts persist across restarts
+- **Live answers** - get source-aware summaries through self-hosted [SearXNG](https://github.com/searxng/searxng) and save results to your vault
+- **Spotify search** - link your Spotify account to enable semantic smart searching and play music on Home Assistant speakers
+- **Deliberate research and planning** - queue deeper background investigations for comparisons, academic literature, travel, and finance.
+- **Home Assistant automation** - use the HACS integration for status, mic control, proactive speech, chat, calendar announcements, and scheduled research
 
 ## Quick installation
 
-The default stack runs on **CPU (mac/linux/windows)**. Audio runs through the browser dashboard. Choose regex-only commands, Laya semantic commands, or an off-box OpenAI-compatible language model in the wizard (e.g. Ollama / LM Studio / another machine on your LAN). The dashboard avatar swaps to Parloch, the **Par**tially-**loc**al **h**ome voice assistant, when the LLM is running off-device.
-
 Install Docker Desktop (or Docker Engine) first. The first run downloads the selected speech models, so it needs an internet connection, several GB of free disk, and enough Docker memory for the wizard's displayed estimate. For the GPU image, install a current NVIDIA driver and NVIDIA Container Toolkit, then confirm `docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu22.04 nvidia-smi` works before launching Fulloch.
 
-### CPU (mac/linux/windows)
+### CPU (macOS, Linux, Windows)
 
 The published CPU image targets **linux/amd64**. The command below selects that
 platform explicitly, so Apple Silicon Macs use Docker Desktop's x86-64
@@ -60,13 +54,7 @@ docker run -d \
   ghcr.io/liampetti/fulloch:cpu
 ```
 
-The named volume is repaired automatically on first boot and receives the bundled starter voice references. If you prefer a bind mount, use an existing writable directory such as `-v "$PWD/data:/app/data:rw"`; see [data-directory permissions](TECHNICAL_DETAILS.md#docker-data-directory-permissions) if startup reports a permission error. Open the HTTPS URL shown in `docker logs fulloch-ai` in a browser to continue the setup wizard. A self-signed certificate warning is expected on first visit; accept it to enable browser microphone access. Complete setup on a trusted network, then set a password in **Settings → Dashboard** before exposing the dashboard beyond it.
-
-Add `-v /path/to/your/ObsidianVault:/vault:rw` before the image name to expose an Obsidian vault.
-
 ### GPU (Linux/Windows + NVIDIA)
-
-Swap `:cpu` for `:latest` (the CUDA image with Qwen3-TTS voice cloning and the on-GPU 9B SLM) and add `--gpus all`:
 
 ```bash
 docker run -d \
@@ -84,40 +72,44 @@ docker run -d \
   ghcr.io/liampetti/fulloch:latest
 ```
 
-The example limits container **system RAM** to 16 GiB and disables container
-swap (`--memory-swap` equals `--memory`); `--gpus all` does not cap GPU VRAM.
-Choose a limit appropriate to your models and leave sufficient RAM for the host
-and other services. Too low a limit can kill model processes. Fulloch detects
-Linux cgroup memory limits and monitors system memory headroom; on sustained
-pressure it stops local inference and research, waits 300 seconds, and attempts
-to restore the backend without replaying research. Without a container limit,
-checks remain best effort and cannot isolate the VM from an OOM. A hard limit
-and the monitor cannot guarantee recovery from all allocation spikes or driver
-and hardware hangs. If the entire container is killed, Docker's restart policy
-can restart it immediately; the in-process cooldown cannot survive that event.
-If pressure persists after the cooldown, or a second emergency occurs, Fulloch
-leaves the backend stopped rather than repeatedly reloading it.
-Configure Docker itself, not `config.yml`, to change the limit.
+The GPU example caps container **system RAM** at 16 GiB and disables swap.
+`--gpus all` does not cap VRAM. See [Docker memory limits and recovery](TECHNICAL_DETAILS.md#docker-memory-limits-and-recovery)
+before choosing a limit for your models.
+
+### Finish setup
+
+Open the HTTPS URL shown by `docker logs fulloch-ai` and follow the wizard:
+choose a preset and wakeword, then optionally connect Home Assistant and web
+search. A self-signed certificate warning is expected on first visit; accept
+it to use the browser microphone, or [install a trusted local certificate](TECHNICAL_DETAILS.md#trusted-lan-https).
+Set a password in **Settings → Dashboard** before exposing the dashboard beyond
+your trusted network.
+
+The `fulloch-data` volume keeps your settings, downloads, and starter voice
+references. See [first-run details](TECHNICAL_DETAILS.md#first-2-minutes),
+[bind-mount permissions](TECHNICAL_DETAILS.md#docker-data-directory-permissions),
+and [mobile app setup](TECHNICAL_DETAILS.md#paired-mobile-app-http-listener).
 
 ### OpenAI Endpoint
 
 <img src="parloch.png" alt="Fulloch being Parloch" width="180" align="right">
 
-The moment you point the language model at an OpenAI-compatible endpoint, the avatar and favicon swap to a travelling version of the character (Let's call him *Parloch*: The **Par**tially **loc**al **h**ome voice assistant), and the tagline reads *"language model is off-device."* Pick a local model again (**None** or the GPU 9B) and Fulloch comes home. It triggers as soon as a remote endpoint is *configured*, even if it is on your home network.
+Both images can use an OpenAI-compatible endpoint, such as Ollama or LM Studio
+on your LAN. Configure it in **Settings → Models**. The dashboard shows
+**Parloch** and labels the language model as off-device while an external
+endpoint is configured.
 
 ### Recovering Or Reconfiguring
 
-Use **Settings** for presets, voices, models, wakewords, notes, Home Assistant, web search, and dashboard access. Model changes need a restart; missing weights are downloaded for an already-completed installation, or setup reopens if needed. Hidden config-file options are preserved when unrelated controls are saved. Custom AI accepts a GGUF path on the GPU image or an OpenAI-compatible API address on either image.
-
-Advanced options not shown in Settings are documented in `data/config.example.yml`: Spotify OAuth, native satellite tokens, and external-LLM timeouts. Keep those files under the persistent `data` volume.
+Use **Settings** to change presets, voices, and integrations. Model changes
+need a restart and may download weights or reopen setup. See [configuration and recovery](TECHNICAL_DETAILS.md#configuration)
+for custom models, config-file options, and credentials.
 
 ## Model options
 
-The wizard has three steps: **Preset and wakeword → Home Assistant → Web Search**. Press **Continue** through all three for system-appropriate defaults; integrations are optional. **Go back** preserves your choices. Individual model selection is in **Settings**; GPU-only models are not offered on the CPU image. Download sources and licence details are in [MODELS.md](MODELS.md).
-
 | Preset | GPU capacity class | AI | Speech-to-text | Text-to-speech |
 | -- | -- | -- | -- | -- |
-| Max (experimental) | 32 GB | Qwen 27B | Qwen 1.7B GPU | Qwen 1.7B GPU |
+| Max | 32 GB | Qwen4 35B-A3B | Qwen 1.7B GPU | Qwen 1.7B GPU |
 | Pro | 16 GB | Ornith 9B | Qwen 1.7B GPU | Qwen 1.7B GPU |
 | Premium | 12 GB | Ornith 9B | Orukeet GPU | Pocket PyTorch GPU |
 | Economy | 8 GB | Ornith 9B | Moonshine Base CPU | Kokoro CPU |
@@ -125,71 +117,46 @@ The wizard has three steps: **Preset and wakeword → Home Assistant → Web Sea
 
 These are hardware classes, not precise model-memory estimates. The wizard
 recommends the highest available tier that fits; it falls back to Lite when
-no GPU tier fits or GPU information is unavailable. A 24 GB card can use Pro,
-or a custom 27B + Orukeet + Pocket stack through Settings; the full Max stack
-targets 32 GB.
+no GPU tier fits or GPU information is unavailable. Local LLM presets default
+to 16,384 context tokens per slot with image attachments off. You can enable
+image attachments or change individual models in **Settings → Models**, and
+change voices in **Settings → Voice**. See [MODELS.md](MODELS.md) for other
+backends, supported languages, and licenses.
+See [Pocket TTS configuration](TECHNICAL_DETAILS.md#pocket-tts-configuration)
+for language selection and switching.
 
-| Component | CPU options | GPU options |
-| -- | -- | -- |
-| Speech recognition (ASR) | Qwen3-ASR ONNX 1.7B or 0.6B; Parakeet TDT v3 ONNX 0.6B; Moonshine Base or Tiny | Qwen3-ASR PyTorch 1.7B or 0.6B; Qwen3-ASR GGUF 1.7B or 0.6B; NVIDIA Parakeet TDT 0.6B; Orukeet 0.6B |
-| Text to speech (TTS) | Kokoro 82M; Pocket TTS ONNX or PyTorch voice cloning | Qwen3-TTS PyTorch 1.7B or 0.6B; Qwen3-TTS GGUF 1.7B or 0.6B; Pocket TTS PyTorch or GGUF; Audio8; Higgs TTS 3; Breeze TTS 2 |
-| Language and command routing | Regex-only commands; Laya semantic commands; an external OpenAI-compatible endpoint | Local Qwen3.5 9B MTP, Gemma 4 12B, Ornith 1.5 9B, Qwen3.8 27B IQ4_XS (32 GB full stack), or a custom GGUF; an external OpenAI-compatible endpoint |
+Choose **Hey Atticus**, **Alexa**, or **Hey Jarvis** in the wizard or Settings.
+All three run locally. See [wakeword sources and licenses](MODELS.md#wakeword)
+and [verification behavior](TECHNICAL_DETAILS.md#wakeword-verification).
 
-Choose **Hey Atticus**, **Alexa**, or **Hey Jarvis** in the wizard's preset step
-or Settings. All use local acoustic openWakeWord classifiers. Alexa/Jarvis
-weights have a **CC BY-NC-SA 4.0 non-commercial** license; they do not connect
-to Amazon or another voice service. Moonshine Base/Tiny and Parakeet ONNX
-trust the acoustic detector without ASR verification by default, avoiding
-rejection of names such as Atticus; the UI warns about possible false
-activations. Other ASR backends verify candidates by default. Custom wakeword
-models, names, regex and verification overrides are **config-file only**.
+## Obsidian Integration
 
-### Obsidian Integration
-Connect your Obsidian vault so Fulloch reads, writes, appends, and searches your notes by voice.
-
-Just add your vault's directory as a volume when launching Docker container `-v /Users/you/Documents/MyVault:/vault:rw`
-
-Set **Settings → General → Notes directory** to `/vault` (or your mount path).
-
-The plugin is optional: the folder link alone supports reading, writing, appending, and searching notes. Advanced plugin setup is outside the web UI; see [scripts/OBSIDIAN.md](scripts/OBSIDIAN.md) and `scripts/setup_obsidian.py`. Existing bridge configuration remains supported.
+In Docker, add `-v /path/to/your/ObsidianVault:/vault:rw` before the image name,
+then set **Settings → General → Notes directory** to `/vault`. The folder link
+supports ordinary notes without a plugin. See [Obsidian setup](TECHNICAL_DETAILS.md#obsidian-integration)
+for live editor context and path translation.
 
 ## Home Assistant Integration
 
-When Fulloch runs in Docker, enter Home Assistant's LAN address, for example `http://192.168.1.50:8123`. `localhost` refers to the Fulloch container, not Home Assistant.
-
-For the HACS integration, create a **Fulloch integration token** in the wizard's Home Assistant step or **Settings → Home Assistant → Connect from Home Assistant**, then copy it into Home Assistant. This token lets Home Assistant connect to Fulloch; it is separate from the Home Assistant long-lived access token Fulloch uses to control devices. Use Fulloch's LAN address and integration API port (normally `8766`). The integration API uses plain HTTP, so use it only on a trusted network. If Fulloch listens only on localhost, set its Dashboard Host to `0.0.0.0`, set a dashboard password, and restart; ensure the integration port is exposed when using Docker. Token creation does not revoke existing integrations.
-
-A HACS-installable integration for status sensors, mic control, proactive speech, and automation triggers.
+To let Fulloch control devices, enter Home Assistant's LAN address and a
+Home Assistant long-lived access token in the wizard or **Settings → Home
+Assistant**. For HACS automations that call Fulloch, create a separate
+**Fulloch integration token** under **Connect from Home Assistant** and enter
+Fulloch's LAN address, port `8766`, and that token in Home Assistant. The
+integration API uses plain HTTP; keep it on a trusted network.
 
 [![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=liampetti&repository=fulloch&category=Integration)
 
-| Entity | Description |
-| -- | -- |
-| `sensor.fulloch_status` | `idle` / `thinking` / `speaking` |
-| `sensor.fulloch_last_utterance` | Last thing the user said |
-| `sensor.fulloch_last_response` | Last thing Fulloch said (`full_text` attribute has the full string) |
-| `sensor.fulloch_thinking_task` | Active deliberate-thinking task and status |
-| `switch.fulloch_mic` | Mute / unmute the microphone |
-| `text.fulloch_speak` | Submit text → Fulloch speaks it |
-| `text.fulloch_chat` | Submit a query → full agent loop |
-
-| Action | Field | Description |
-| -- | -- | -- |
-| `fulloch.speak` | `text` | Speak a message |
-| `fulloch.chat` | `text` | Run a full agent query and speak the result |
-| `fulloch.mic` | `enabled` | Turn the mic on or off |
-| `fulloch.run_thinking_task` | `task` | Queue a deeper background investigation |
-| `fulloch.cancel_thinking_task` | `job_id` | Cancel a queued or active investigation |
-| `fulloch.get_thinking_task_status` | `job_id` | Retrieve an investigation's current status |
-
-| Event | When |
-| -- | -- |
-| `fulloch_wakeword_detected` | Voice turn starts |
-| `fulloch_turn_ended` | Fulloch finishes speaking |
+See [Home Assistant connection and sensors](TECHNICAL_DETAILS.md#home-assistant-connection-and-sensors)
+for private HTTPS certificates and sensor preferences, and the
+[HACS reference](TECHNICAL_DETAILS.md#hacs-integration) for entities, actions,
+events, and satellite targeting.
 
 ## Instant Commands
 
-Common commands take a regex fast-path that skips the language model entirely, for an instant response. Compound requests (*"… and …"*), vague references (*"turn it off"*), or conversation, falls through to the full agent.
+Common commands can skip the language model. Compound requests, vague
+references such as *"turn it off"*, and conversation go to the full agent
+when a language model is configured.
 
 | Say | Does |
 | -- | -- |
@@ -209,9 +176,8 @@ Common commands take a regex fast-path that skips the language model entirely, f
 
 ### Laya semantic commands
 
-Laya is a local CPU-only option between the regex fast-path and a full language model. Regex commands still run first; after a miss, Laya can recognise common command phrasing and select only from Fulloch's supported action schemas, using locally validated values and Home Assistant aliases.
-
-It does not provide free-form conversation or generate arbitrary tool arguments. Choose **Lite** in the setup wizard when you want more flexible command phrasing without running a full LLM.
+The **Lite** preset uses [Laya](MODELS.md#semantic-command-routing) for more
+flexible command phrasing without running a full language model.
 
 ## Reporting a Problem
 
@@ -223,24 +189,13 @@ See [CONTRIBUTING.md](CONTRIBUTING.md) for how to add tools and submit changes.
 
 ## Credits
 
-Model download sources and licensing notes are listed in [MODELS.md](MODELS.md).
+See [MODELS.md](MODELS.md) for model download sources, licensing, and supported
+[speech input](MODELS.md#asr-languages) and [speech output](MODELS.md#tts-languages) languages.
 
 Voices in `data/voices/`:
 - **`atticus` / `tulloch`** - generated with [Qwen3-TTS-12Hz-1.7B-VoiceDesign](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign) (Apache-2.0) from text descriptions; synthetic, not clones of real people
 - **`cori`** - sample from [Piper](https://github.com/rhasspy/piper) `en_GB/cori/high` by Bryce Beattie, trained on LibriVox recordings (MIT / public domain)
-- **`All Kokoro voices`** - generated with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0)
-
-Pocket TTS uses a selected `data/voices/<name>.wav` reference for one-shot cloning; use only voices you have permission to reproduce. The experimental official PyTorch backend streams PCM as it generates; the GGUF and ONNX options use independent conversions.
-
-Pocket TTS ONNX supports English, French, German, Italian, Portuguese and Spanish. Pocket PyTorch also supports Dutch, Chinese, Hindi, Egyptian Arabic and Wolof, using models from a pinned public collection. Choose the default TTS model language in Settings → Voice or set `general.tts_language` in `data/config.yml`; changing it requires a restart and may download new weights. The setting is independent of recognition and intent languages and is ignored by other TTS backends; selecting a TTS language does not translate responses. Advanced users can override individual PyTorch languages with local compatible config, weights and SentencePiece tokenizer files under `models.tts.language_models`; see `data/config.example.yml`.
-
-The PyTorch backend can also switch automatically for a supported response language. Missing language weights and tokenizers are downloaded in the background from the pinned Pocket mirror; while downloading or offline, speech uses the configured default model. Once cached, the alternate is loaded on CPU for the next matching utterance, which can add a noticeable first-use delay. At most one alternate is kept in system RAM; it is not loaded onto the GPU, so it does not add another Pocket model to Premium's VRAM usage. Switching depends on language detection/turn metadata and can be imperfect, especially for short or mixed-language responses. The ONNX and GGUF backends do not use this automatic switching.
-
-> **Higgs TTS 3:** The optional Higgs GPU backend is available only under Boson AI's Research and Non-Commercial License, not Fulloch's MIT license. It requires explicit consent for every voice reference. See [Model Sources and Licenses](MODELS.md#higgs-tts-3-license).
-
-> **Pocket TTS PyTorch:** Premium uses Kyutai's streaming runtime with a pinned, ungated third-party mirror of its multilingual voice-cloning weights. It also runs on CPU. No Hugging Face account or token is required. Only clone voices with explicit, lawful consent. See [Model Sources and Licenses](MODELS.md#pocket-tts-pytorch-provenance-and-consent).
-
-> **openWakeWord feature extractors:** The optional wakeword gate includes unmodified pre-trained feature extractor models from openWakeWord v0.5.1 under [CC BY-NC-SA 4.0](https://creativecommons.org/licenses/by-nc-sa/4.0/), not Fulloch's MIT license. See [Model Sources and Licenses](MODELS.md#wakeword).
+- **Kokoro voices** - generated with [Kokoro-82M](https://huggingface.co/hexgrad/Kokoro-82M) (Apache-2.0)
 
 ## License
 

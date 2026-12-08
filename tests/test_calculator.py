@@ -178,6 +178,12 @@ class TestDateOf:
     def test_unknown_weekday_asks(self):
         assert date_of("blursday").startswith("Reactive question:")
 
+    def test_resolves_relative_and_iso_dates(self, monkeypatch):
+        monkeypatch.setattr("tools.calculator._local_time.today", lambda: date(2026, 12, 31))
+        assert date_of("tomorrow") == "That falls on Friday 1 January 2027."
+        assert date_of("2026-12-05") == "That falls on Saturday 5 December 2026."
+        assert date_of("2026-02-30").startswith("Reactive question:")
+
 
 class TestConvertUnits:
     def test_length(self):

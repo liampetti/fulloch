@@ -3,12 +3,8 @@ JSON→HTML fallback, boilerplate-resistant extraction, snippet fallback, and
 the explicit no-results signal that keeps the agent from saving non-findings.
 """
 
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tools import search_web  # noqa: E402
 from tools.thinking_playbooks import matching_playbooks  # noqa: E402
@@ -460,7 +456,8 @@ def test_external_information_includes_snippets(monkeypatch):
     }
 
 
-def test_research_profile_preserves_metadata_and_uses_wider_result_limit(monkeypatch):
+@pytest.mark.parametrize("time_range", ["", "month"])
+def test_research_profile_preserves_metadata_and_uses_wider_result_limit(monkeypatch, time_range):
     calls = []
 
     def fake_search(query, **kwargs):
@@ -478,9 +475,12 @@ def test_research_profile_preserves_metadata_and_uses_wider_result_limit(monkeyp
         },
     )
 
-    out = search_web.external_information("specific topic", "research")
+    out = search_web.external_information("specific topic", "research", time_range=time_range)
 
-    assert calls == [{"num_results": search_web.RESEARCH_RESULTS}]
+    expected = {"num_results": search_web.RESEARCH_RESULTS}
+    if time_range:
+        expected["time_range"] = time_range
+    assert calls == [expected]
     assert out.artifact["profile"] == "research"
     assert out.artifact["sources"][0]["title"] == "Dated source"
     assert out.artifact["sources"][0]["published_at"] == "2026-09-20"

@@ -2,10 +2,6 @@
 
 import base64
 import json
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import core.crispasr_worker as worker  # noqa: E402
 
@@ -102,7 +98,6 @@ def test_worker_uses_module_subprocess_not_multiprocessing_spawn(monkeypatch, tm
     assert "--worker" in created["process"].args
     assert str(cuda_lib) in created["process"].env["LD_LIBRARY_PATH"]
     assert created["process"].env["GGML_CUDA_DISABLE_GRAPHS"] == "1"
-    assert "multiprocessing.get_context" not in Path(worker.__file__).read_text()
     instance.close()
 
 

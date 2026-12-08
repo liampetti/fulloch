@@ -1,9 +1,12 @@
 """Focused tests for the restricted Home Assistant integration API."""
 
+from threading import Event
 from unittest.mock import MagicMock
 
+import pytest
 from fastapi.testclient import TestClient
 
+from core.satellite import SatelliteSession
 from server.integration_api import create_integration_app
 from server.lifecycle import READY, AppContext, Lifecycle
 
@@ -12,6 +15,8 @@ def _context() -> AppContext:
     assistant = MagicMock()
     assistant.get_state.return_value = "idle"
     assistant.active_thinking_task.return_value = None
+    assistant.conversation_owner_id = None
+    assistant.satellites = {}
     assistant.audio_capture.mic_globally_enabled = True
     return AppContext(lifecycle=Lifecycle(phase=READY), assistant=assistant)
 
@@ -29,6 +34,7 @@ def test_integration_api_exposes_only_hacs_routes(monkeypatch):
         "/speak",
         "/chat",
         "/mic",
+        "/satellite/{action}",
         "/thinking/run",
         "/thinking/{job_id}",
         "/thinking/{job_id}/cancel",
@@ -56,3 +62,74 @@ def test_integration_api_controls_mic_and_rejects_empty_speech(monkeypatch):
         "mic_enabled": False,
     }
     assert client.post("/speak", headers=headers, json={"text": "  "}).status_code == 400
+
+
+@pytest.fixture
+def satellite_client(monkeypatch):
+    monkeypatch.setattr("server.integration_api.get_credential", lambda key: ["integration-token"])
+    context = _context()
+    context.assistant.satellites = {
+        "session-a": SatelliteSession(id="session-a", device_id="kitchen"),
+        "session-b": SatelliteSession(id="session-b", device_id="office"),
+    }
+    context.assistant.activate_satellite_listening.return_value = (True, "")
+    context.assistant.set_satellite_conversation_mode.return_value = (True, "")
+    context.assistant.set_satellite_user_muted.return_value = (True, "")
+    return TestClient(create_integration_app(context)), context.assistant
+
+
+def test_satellite_actions_resolve_stable_ids_and_all(satellite_client):
+    client, assistant = satellite_client
+    headers = {"Authorization": "Bearer integration-token"}
+    assert client.post("/satellite/activate_wakeword", headers=headers, json={"satellite_id": "kitchen"}).status_code == 200
+    assistant.activate_satellite_listening.assert_called_once_with("session-a")
+    assert client.post("/satellite/interrupt", headers=headers, json={}).status_code == 200
+    assert {call.args[0] for call in assistant.interrupt_satellite.call_args_list} == {"session-a", "session-b"}
+    assert client.post("/satellite/mute", headers=headers, json={"satellite_id": "office"}).status_code == 200
+    assistant.set_satellite_user_muted.assert_called_once_with("session-b", True)
+
+
+def test_conversation_requires_one_connected_satellite(satellite_client):
+    client, assistant = satellite_client
+    headers = {"Authorization": "Bearer integration-token"}
+    assert client.post("/satellite/activate_conversation", headers=headers, json={}).status_code == 400
+    assert client.post("/satellite/activate_conversation", headers=headers, json={"satellite_id": "missing"}).status_code == 404
+    assert client.post("/satellite/activate_conversation", headers=headers, json={"satellite_id": "kitchen"}).status_code == 200
+    assistant.set_satellite_conversation_mode.assert_called_once_with("session-a", True)
+    assistant.send_satellite_control.assert_called_once()
+
+
+def test_manual_listen_all_rejects_muted_satellite_before_acting(satellite_client):
+    client, assistant = satellite_client
+    assistant.satellites["session-b"].user_muted = True
+    headers = {"Authorization": "Bearer integration-token"}
+    assert client.post("/satellite/activate_wakeword", headers=headers, json={}).status_code == 409
+    assistant.activate_satellite_listening.assert_not_called()
+
+
+def test_replay_requires_previous_response(satellite_client):
+    client, _ = satellite_client
+    headers = {"Authorization": "Bearer integration-token"}
+    assert client.post("/satellite/replay", headers=headers, json={}).status_code == 409
+
+
+def test_targeted_speech_and_replay_use_stable_target(satellite_client):
+    client, assistant = satellite_client
+    headers = {"Authorization": "Bearer integration-token"}
+    completed = Event()
+    assistant.speak_proactive.side_effect = lambda *args, **kwargs: completed.set()
+    assert client.post("/speak", headers=headers, json={"text": "Hello", "satellite_id": "kitchen"}).status_code == 200
+    assert completed.wait(2)
+    assistant.speak_proactive.assert_called_with("Hello", satellite_id="session-a", emit_event=True)
+    completed.clear()
+    on_turn = assistant.register_turn_listener.call_args.args[0]
+    on_turn({"role": "assistant", "content": "Last reply"})
+    assert client.post("/satellite/replay", headers=headers, json={"satellite_id": "office"}).status_code == 200
+    assert completed.wait(2)
+    assistant.speak_proactive.assert_called_with("Last reply", satellite_id="session-b", emit_event=False)
+
+
+def test_status_lists_satellites_for_action_targeting(satellite_client):
+    client, _ = satellite_client
+    result = client.get("/status", headers={"Authorization": "Bearer integration-token"}).json()
+    assert {sat["device_id"] for sat in result["satellites"]} == {"kitchen", "office"}

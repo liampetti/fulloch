@@ -9,13 +9,9 @@ per-satellite state (`SatelliteSession.last_spoken_text`/`turn_active`) plus
 `barge_in`. Every fixture here uses a single satellite keyed `"sat-a"`.
 """
 
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.satellite import SatelliteSession  # noqa: E402
 

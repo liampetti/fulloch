@@ -2,7 +2,7 @@
 
 Native tools remain registered and dispatched through ``tool_registry``. This
 module only adds the policy metadata needed to expose a deliberately restricted
-subset to a worker or future MCP integration.
+subset to a research worker.
 """
 
 from dataclasses import dataclass
@@ -35,9 +35,12 @@ class ToolCapability:
 _NATIVE_ACCESS: dict[str, AccessClass] = {
     "calculate": "read",
     "convert_units": "read",
+    "date_of": "read",
     "days_between": "read",
+    "get_current_time": "read",
     "external_information": "read",
     "find_calendar_event": "read",
+    "get_area_measurement_history": "read",
     "get_conversation_history": "read",
     "get_entity_history": "read",
     "get_entity_state": "read",

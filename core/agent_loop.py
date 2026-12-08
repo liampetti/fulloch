@@ -11,10 +11,12 @@ import threading
 import time
 import uuid
 from dataclasses import replace
+from itertools import islice
 from typing import Optional
 
 from tools import notes
 from tools.capabilities import native_access_class, native_requires_deep_think
+from tools.thinking_context import reset_handoff, set_handoff
 from tools.tool_registry import OperationOutcome, tool_registry
 from utils import intents
 from utils.intent_catch import (
@@ -26,10 +28,13 @@ from utils.intent_catch import (
     requests_translation,
 )
 from utils.intents import MAX_AGENT_CALLS_PER_TURN, NOTE_WRITE_TOOLS, StepKind
-from utils.phrases import ACK_PHRASES
 from utils.prompts import (
+    DATE_TIME_REPLY_REPAIR,
+    EMPTY_EMISSION_REPAIR,
+    FOREGROUND_HISTORY_MESSAGES,
     assemble_foreground_history,
     get_agent_system_prompt,
+    watchlist_status_arguments,
 )
 from utils.response_language import response
 
@@ -42,6 +47,7 @@ from .action_evidence import (
 )
 from .agent_emission import normalize_emission, parse_model_emission, should_style_satellite_message
 from .agent_follow_up import (
+    ReportRoute,
     disputed_answer_note,
     route_report_follow_up,
     startup_greeting_follow_up,
@@ -49,9 +55,24 @@ from .agent_follow_up import (
 from .agent_plan import TurnPlan
 from .agent_search import PROMPT_STRIP_CHARS as _PROMPT_STRIP_CHARS  # noqa: F401 — Assistant export
 from .agent_search import TurnSearch, last_user_question, normalise_search_query
-from .foreground_context import is_standalone_research_request, select_prompt_profile
-from .live_fact_guard import live_fact_requirement
+from .foreground_context import (
+    contextual_research_task,
+    is_research_approval,
+    is_research_follow_up,
+    is_standalone_research_request,
+    requests_a_song_from_assistant,
+    requests_research,
+    research_uses_conversation,
+    select_prompt_profile,
+)
+from .live_fact_guard import date_time_conflict, live_fact_requirement
+from .research_task import (
+    RESEARCH_HISTORY_MESSAGES,
+    is_unresolved_task_reference,
+    prepare_research_brief,
+)
 from .satellite_context import (
+    current_conversation_id,
     current_response_intents_dir,
     current_response_language,
     current_timer_response_intents_dir,
@@ -65,14 +86,80 @@ from .satellite_context import (
 )
 from .slm import ContextExhaustedError, RemoteUnreachable
 from .telemetry import event as telemetry_event
-from .thinking_context import reset_handoff, set_handoff
-from .thinking_watchdog import ThinkingWatchdog
+from .turn_history import visible_chat_messages
+from .voice_wait import ThinkingWatchdog
 
 logger = logging.getLogger(__name__)
 
 # Tool intents that count as "context retrieval" for the stats panel. The
 # chunk count is surfaced by the semantic paths via notes.last_retrieval.
 NOTE_SEARCH_INTENTS = frozenset({"search_notes", "search_notes_semantic", "read_note"})
+
+
+def _prior_chat_messages(events, user_event_ts, *, limit=FOREGROUND_HISTORY_MESSAGES):
+    for index in reversed(range(len(events))):
+        event = events[index]
+        if event.get("role") == "user" and event.get("ts") == user_event_ts:
+            prior_events = (events[i] for i in range(index - 1, -1, -1))
+            recent = list(islice(visible_chat_messages(prior_events), limit))
+            prior_results = (
+                result for i in range(index - 1, -1, -1)
+                if (result := _read_chat_observation(events[i])) is not None
+            )
+            # Retain actual read results alongside the visible turns, including
+            # follow-ups from a different satellite or the browser.
+            oldest = recent[-1]["ts"] if recent else None
+            recent.reverse()
+            recent.extend(result for result in reversed(list(islice(prior_results, 3)))
+                          if not isinstance(oldest, (int, float)) or result["ts"] >= oldest)
+            recent.sort(key=lambda message: message["ts"] if isinstance(message["ts"], (int, float)) else 0)
+            return [{key: value for key, value in message.items() if key != "ts"} for message in recent]
+    return None
+
+
+def _read_chat_observation(event):
+    if event.get("role") != "agent" or event.get("kind") != "observation":
+        return None
+    payload = event.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    name = payload.get("intent")
+    if not isinstance(name, str) or native_access_class(name) != "read":
+        return None
+    result = payload.get("raw_result") or payload.get("result")
+    if not isinstance(result, str) or not result.strip() or not isinstance(event.get("ts"), (int, float)):
+        return None
+    artifact = payload.get("artifact")
+    if isinstance(artifact, dict) and artifact.get("type") == "weather":
+        forecast = artifact.get("forecast")
+        if isinstance(forecast, list) and forecast:
+            result += "\nDated forecast: " + json.dumps(forecast, ensure_ascii=False, separators=(",", ":"))
+    return {"role": "tool", "name": name, "content": result, "ts": event["ts"]}
+
+
+def _model_history(
+    history, visible_history, user_prompt, profile, disputed, *, limit=FOREGROUND_HISTORY_MESSAGES,
+    contextual_research=False,
+):
+    if profile == "conversation":
+        messages = [entry for entry in visible_history or [] if entry.get("role") != "tool"]
+        return assemble_foreground_history([*messages, {"role": "user", "content": user_prompt}])
+    if visible_history is None:
+        return assemble_foreground_history(history, limit=limit)
+    current_turn = next((i for i in reversed(range(len(history))) if history[i].get("role") == "user"), len(history))
+    # Keep internal tool evidence and the current turn's protocol, but use
+    # the published messages for the conversation before this turn.
+    published_tools = {entry["name"] for entry in visible_history if entry.get("role") == "tool"}
+    previous_outcomes = [] if contextual_research else [
+        entry for entry in history[:current_turn]
+        if entry.get("role") in {"tool", "system"} and entry is not disputed
+        and entry.get("name") not in published_tools
+    ]
+    messages = [*previous_outcomes, *visible_history]
+    if disputed:
+        messages.append(disputed)
+    messages.extend(history[current_turn:])
+    return assemble_foreground_history(messages, limit=limit)
 
 
 def _live_fact_step(plan, requirement):
@@ -496,6 +583,7 @@ class AgentLoop:
         satellite_id: Optional[str] = None,
         satellite=None,
         ha_area: Optional[str] = None,
+        user_event_ts: Optional[float] = None,
     ):
         self.host = host
         self.session = session
@@ -507,6 +595,7 @@ class AgentLoop:
         self.satellite_id = satellite_id
         self.satellite = satellite
         self.ha_area = ha_area if ha_area is not None else getattr(satellite, "ha_area", None)
+        self.user_event_ts = user_event_ts
         self.turn_id = getattr(stats, "turn_id", None) or uuid.uuid4().hex
         self._light_trace = []
         self._light_clarification = False
@@ -566,15 +655,13 @@ class AgentLoop:
         self, host, session, source, stats, on_slm_start, cancel_check, user_prompt: str
     ) -> str:
         logger.info(f"Handling turn: {user_prompt}")
+        explicit_research = requests_research(user_prompt)
         greeting_response = getattr(host, "_startup_greeting_response", None)
         if greeting_response:
             host._startup_greeting_response = None
         startup_greeting = startup_greeting_follow_up(greeting_response, user_prompt)
-        resume_pending = getattr(host, "resume_pending_thinking_task", None)
-        if resume_pending is not None and resume_pending(self.satellite_id, user_prompt):
-            return response("agent_research_correction")
         task_follow_up = getattr(host, "research_task_follow_up", None)
-        if task_follow_up is not None:
+        if task_follow_up is not None and not explicit_research:
             task_reply = task_follow_up(self.satellite_id, user_prompt)
             if task_reply:
                 return task_reply
@@ -596,11 +683,36 @@ class AgentLoop:
         catch_intent = (lambda text: catch_with_hassil(
             text, matcher, voice=source == "voice", context=context, ha_area=getattr(self, "ha_area", None),
         )) if matcher else catchAll
-        report_route = route_report_follow_up(
+        active_task = getattr(host, "active_thinking_task", None)
+        chat_id = current_conversation_id.get()
+        contextual_request = is_research_follow_up(user_prompt) or (
+            explicit_research and research_uses_conversation(user_prompt)
+        )
+        history_limit = (
+            RESEARCH_HISTORY_MESSAGES
+            if contextual_request or is_research_approval(user_prompt)
+            else FOREGROUND_HISTORY_MESSAGES
+        )
+        visible_history = None
+        transcript = getattr(host, "_chat_events_provider", None)
+        user_event_ts = getattr(self, "user_event_ts", None)
+        if chat_id and user_event_ts is not None and callable(transcript):
+            visible_history = _prior_chat_messages(transcript(chat_id), user_event_ts, limit=history_limit)
+        # An explicitly pinned chat with a transcript must not borrow another chat's in-memory history.
+        if chat_id and callable(transcript) and visible_history is None:
+            visible_history = []
+        approved_research = None
+        if is_research_approval(user_prompt):
+            approval_history = visible_history if visible_history is not None else host._history_for(satellite)
+            approved_research = contextual_research_task(
+                user_prompt, approval_history, response("research_request_clarification"),
+            )
+        report_route = ReportRoute() if approved_research else route_report_follow_up(
             user_prompt, satellite_id=self.satellite_id, cancel_check=cancel_check, stats=stats,
             consume_report=getattr(host, "consume_completed_thinking_report", None),
             answer_report=getattr(host, "answer_completed_thinking_report", None),
-            active_task=getattr(host, "active_thinking_task", None), catch_intent=catch_intent,
+            active_task=(lambda: active_task(chat_id)) if active_task is not None and chat_id else active_task,
+            catch_intent=catch_intent,
         )
         if report_route.reply:
             return report_route.reply
@@ -609,10 +721,17 @@ class AgentLoop:
         host._compact_completed_turns()
 
         history = host._history_for(self.satellite)
-        prior_question = last_user_question(history)
+        prior_history = visible_history if visible_history is not None else list(history)
+        contextual_research = approved_research or contextual_research_task(
+            user_prompt, prior_history, response("research_request_clarification"),
+        )
+        if contextual_research and not is_standalone_research_request(contextual_research):
+            contextual_request = True
+            contextual_research = None
+        prior_question = last_user_question(prior_history)
         if startup_greeting:
             history.append({"role": "assistant", "content": startup_greeting})
-        if disputed := disputed_answer_note(history, user_prompt):
+        if disputed := disputed_answer_note(prior_history, user_prompt):
             history.append(disputed)
         history.append({"role": "user", "content": user_prompt})
         host._trim_history()
@@ -625,6 +744,21 @@ class AgentLoop:
 
         # Regex fast-path: if it matches, use it as the first agent emission.
         regex_emission = caught if isinstance(caught, dict) else None
+        if contextual_research is not None and regex_emission is None:
+            regex_emission = (
+                {"actions": [{"intent": "deep_think", "args": [contextual_research]}]}
+                if tool_registry.is_available("deep_think")
+                else {"reply": response("agent_research_unavailable")}
+            )
+        if requests_a_song_from_assistant(user_prompt):
+            regex_emission = {"reply": response("sing_song_as_lyrics")}
+        if regex_emission is None and watchlist_status_arguments(user_prompt) is not None:
+            if not tool_registry.is_available("get_watchlist_brief"):
+                regex_emission = {"reply": response("finance_not_configured")}
+            elif tool_registry.is_available("deep_think"):
+                regex_emission = {"actions": [{"intent": "deep_think", "args": [user_prompt]}]}
+            else:
+                regex_emission = {"reply": response("agent_research_unavailable")}
         if regex_emission is None and contextual_action is not None:
             regex_emission = contextual_action
             logger.debug("Resolved contextual device follow-up: %s", contextual_action)
@@ -637,6 +771,10 @@ class AgentLoop:
 
             regex_emission = contextual_followup(user_prompt, getattr(host, "_laya_context", None))
         first_emission = regex_emission
+        research_authorized = explicit_research or contextual_request or any(
+            (tool_registry.canonical_name(action.get("intent", "")) or action.get("intent")) == "deep_think"
+            for action in (regex_emission or {}).get("actions", [])
+        )
         if should_style_satellite_message(
             regex_emission, llm_enabled=getattr(host, "llm_enabled", False),
             personality=_personality(host),
@@ -702,7 +840,7 @@ class AgentLoop:
         replan_ack_thread: Optional[threading.Thread] = None
         # Fresh even when callers reuse this AgentLoop instance for another run.
         search = TurnSearch()
-        plan = TurnPlan(user_prompt, tool_registry, native_access_class)
+        plan = TurnPlan(tool_registry, native_access_class)
         # Set true once a note-write tool actually dispatches this turn, so a
         # confabulated "I saved this to your notes" can be scrubbed from the
         # spoken reply when no write happened (see strip_unfounded_save_claim).
@@ -718,6 +856,9 @@ class AgentLoop:
         if required_live_fact and required_live_fact.clock_intent and not requests_translation(user_prompt):
             required_live_fact = None
         live_fact_repair_attempted = False
+        empty_emission_repair_attempted = False
+        date_time_repair_attempted = False
+        checked_time = None
 
         def request_live_fact_repair(iteration):
             nonlocal live_fact_repair_attempted
@@ -811,16 +952,21 @@ class AgentLoop:
                         prompt_profile = select_prompt_profile(
                             user_prompt, turn_history, plan_active=bool(plan.steps) or iteration > 0,
                         )
-                        model_history = (
-                            [{"role": "user", "content": user_prompt}]
-                            if prompt_profile == "conversation"
-                            else assemble_foreground_history(turn_history)
+                        model_history = _model_history(
+                            turn_history, visible_history, user_prompt, prompt_profile, disputed, limit=history_limit,
+                            contextual_research=contextual_request,
                         )
                         if stats is not None:
                             stats.prompt_profile = prompt_profile
                         if plan.steps:
                             model_history.append({"role": "tool", "name": "plan_progress",
                                                   "content": json.dumps(plan.progress())})
+                        if checked_time is None:
+                            # Every model reply starts with an actual local clock
+                            # reading, even if the user didn't ask about time.
+                            from tools.time_tools import get_current_time
+
+                            checked_time = get_current_time().operation_outcome.values["datetime"]
                         emission_text = host._generate_with_context_recovery(
                             user_prompt=None,
                             grammar=host.grammar,
@@ -843,7 +989,9 @@ class AgentLoop:
                                 obsidian_edit_enabled=notes._obsidian_edit_allowed(),
                                 context_tokens=getattr(getattr(host, "slm_model", None), "context_tokens", None),
                                 profile=prompt_profile,
+                                contextual_research=contextual_request,
                                 user_prompt=user_prompt,
+                                checked_time=checked_time,
                             ),
                             cancel_check=cancel_check,
                             history=model_history,
@@ -936,6 +1084,71 @@ class AgentLoop:
             delivery = normalized.delivery
             bundled_reply = normalized.bundled_reply
 
+            reply_text = emission.get("reply")
+            if not emission.get("actions") and (
+                "actions" in emission or not isinstance(reply_text, str) or not reply_text.strip()
+            ):
+                logger.warning("Agent emitted an empty reply or action plan")
+                if (translation_pending and not evidence.records
+                        and "reply" in emission and "actions" not in emission):
+                    return response("agent_translation_unavailable")
+                if not empty_emission_repair_attempted and iteration < MAX_AGENT_CALLS_PER_TURN - 1:
+                    empty_emission_repair_attempted = True
+                    history.append({
+                        "role": "tool", "name": "plan_guard",
+                        "content": EMPTY_EMISSION_REPAIR,
+                    })
+                    continue
+                if translation_pending and not evidence.records:
+                    return response("agent_translation_unavailable")
+                return plan.finish(response("agent_plan_failed"), include_results=True)
+
+            if research_handoff_required and not regex_emission and not plan.steps:
+                # A standalone research request belongs to the worker; avoid
+                # executing model-invented foreground lookups before handoff.
+                logger.info("Routing standalone research directly to the background worker")
+                proposed = next((
+                    action for action in emission.get("actions", [])
+                    if tool_registry.canonical_name(action["intent"]) == "deep_think"
+                ), None)
+                args, kwargs = intents.coerce_args(proposed.get("args") if proposed else None)
+                title = kwargs.get("title", args[1] if len(args) > 1 else None)
+                handoff_args = [user_prompt, title] if isinstance(title, str) else [user_prompt]
+                emission = (
+                    {"actions": [{"intent": "deep_think", "args": handoff_args}]}
+                    if tool_registry.is_available("deep_think")
+                    else {"reply": response("agent_research_unavailable")}
+                )
+                emission_text = json.dumps(emission)
+                delivery = bundled_reply = None
+
+            if not research_authorized and any(
+                (tool_registry.canonical_name(action["intent"]) or action["intent"]) == "deep_think"
+                for action in emission.get("actions", [])
+            ):
+                clarification = response("research_request_clarification")
+                logger.info("Withheld research handoff without a request in the current turn")
+                host._emit_agent_event(
+                    "observation", {"intent": "deep_think", "result": clarification}, source=source,
+                )
+                spoken = plan.finish(clarification, include_results=False)
+                host._record_spoken(spoken)
+                return spoken
+
+            if contextual_request and not plan.steps and not emission.get("actions") and (
+                "?" not in reply_text or reply_text == response("research_request_clarification")
+            ):
+                if not tool_registry.is_available("deep_think"):
+                    return plan.finish(response("agent_research_unavailable"), include_results=False)
+                if iteration == 0:
+                    history.append({
+                        "role": "tool", "name": "plan_guard",
+                        "content": "No report has been queued. Resolve the topic from the conversation and emit "
+                                   "deep_think with its question and title, or ask one focused question.",
+                    })
+                    continue
+                return plan.finish(response("thinking_topic_required"), include_results=False)
+
             if "reply" in emission and not emission.get("actions") and required_live_fact:
                 verified_step = _live_fact_step(plan, required_live_fact)
                 if verified_step is None:
@@ -948,20 +1161,6 @@ class AgentLoop:
                         emission = {"reply": verified_clock}
                         emission_text = json.dumps(emission)
                         delivery = bundled_reply = None
-
-            if (iteration == 0 and research_handoff_required
-                    and "reply" in emission and not emission.get("actions")):
-                # Acknowledgement prose cannot queue a job. Enforce the narrow
-                # standalone research contract before history/UI sees the plan,
-                # then use normal dispatch so only the tool's outcome is spoken.
-                logger.warning("Replacing reply-only research emission with an actual handoff")
-                emission = (
-                    {"actions": [{"intent": "deep_think", "args": [user_prompt]}]}
-                    if tool_registry.is_available("deep_think")
-                    else {"reply": response("agent_research_unavailable")}
-                )
-                emission_text = json.dumps(emission)
-                delivery = bundled_reply = None
 
             if emission.get("actions") and plan.repeated_without_progress(emission["actions"]):
                 if translation_pending and not evidence.records:
@@ -981,11 +1180,21 @@ class AgentLoop:
                 host._emit_agent_event(
                     "observation", {"intent": "plan_guard", "result": blocker}, source=source,
                 )
-                host._history_for(self.satellite).append(
-                    {"role": "assistant", "content": json.dumps({"reply": spoken})},
-                )
                 host._record_spoken(spoken)
                 return spoken
+
+            if checked_time is not None and not emission.get("actions") and (
+                conflict := date_time_conflict(str(emission.get("reply") or ""), user_prompt, checked_time)
+            ):
+                logger.warning("Withheld an inconsistent date or time in the agent reply: %s", conflict)
+                if not date_time_repair_attempted and iteration < MAX_AGENT_CALLS_PER_TURN - 1:
+                    date_time_repair_attempted = True
+                    history.append({
+                        "role": "tool", "name": "date_time_guard",
+                        "content": DATE_TIME_REPLY_REPAIR.format(conflict=conflict),
+                    })
+                    continue
+                return plan.finish(response("agent_live_lookup_unavailable"), include_results=True)
 
             if "reply" in emission and not emission.get("actions") and plan.pending():
                 # A model-authored final reply must not erase an unexecuted
@@ -1068,12 +1277,6 @@ class AgentLoop:
                     reply = plan.finish(reply, include_results=bool(search.latest))
                     turn_history.append({"role": "assistant", "content": json.dumps({"reply": reply})})
                     return reply
-                if not reply:
-                    if translation_pending and not evidence.records:
-                        return response("agent_translation_unavailable")
-                    if plan.steps:
-                        return plan.finish(response("agent_compose_failed"), include_results=True)
-                    return random.choice(ACK_PHRASES)
                 reply = plan.finish(intents.strip_unfounded_save_claim(reply, note_written))
                 if source == "voice" and (target_language := requested_output_language(user_prompt)):
                     if getattr(host, "_turn_local", None) is not None:
@@ -1083,14 +1286,7 @@ class AgentLoop:
                     turn_history[-1] = {"role": "assistant", "content": json.dumps({"reply": reply})}
                 return reply
 
-            actions = emission.get("actions") or []
-            if not actions:
-                logger.warning("Agent emitted empty actions; stalling")
-                if plan.pending():
-                    continue
-                if plan.steps:
-                    return plan.finish(response("agent_plan_failed"), include_results=True)
-                return random.choice(ACK_PHRASES)
+            actions = emission["actions"]
             batch = plan.stage(actions[:3])
 
             # Hallucinated-tool guard (direct registry match, not a heuristic
@@ -1189,17 +1385,33 @@ class AgentLoop:
                     elif intent_name == "play_song":
                         _play_music_search_ack(host, session)
                     if intent_name == "deep_think":
-                        # The foreground agent often compresses the topic. The
-                        # original turn carries the complete constraints needed
-                        # by the deliberate worker and its matching playbooks.
                         args, kwargs = intents.coerce_args(action.get("args"))
-                        research_task = kwargs.get("query") or (args[0] if args else user_prompt)
-                        action = {**action, "args": [user_prompt]}
+                        proposed_task = kwargs.get("query", args[0] if args else "")
+                        title = kwargs.get("title", args[1] if len(args) > 1 else "")
+                        objective = contextual_research or user_prompt
+                        if contextual_request and not contextual_research:
+                            has_prior_user = any(item.get("role") == "user" for item in prior_history)
+                            if (not isinstance(proposed_task, str) or is_unresolved_task_reference(proposed_task)
+                                    or not has_prior_user
+                                    or (research_uses_conversation(proposed_task)
+                                        and proposed_task.strip() == user_prompt.strip())):
+                                spoken = response("thinking_topic_required")
+                                host._record_spoken(spoken)
+                                return spoken
+                            objective = proposed_task.strip()
+                        brief = prepare_research_brief(
+                            user_prompt, objective, title if isinstance(title, str) else "",
+                            prior_history if contextual_request or contextual_research else [],
+                        )
+                        action = {**action, "args": [objective]}
                     _t_dispatch = time.monotonic()
                     # Single typed boundary: handle_action runs the tool,
                     # classify_step maps any leading sentinel to a StepKind so
                     # the rest of the loop routes on the kind, not the raw text.
-                    handoff_token = set_handoff(plan.handoff(research_task)) if intent_name == "deep_think" else None
+                    handoff_token = (
+                        set_handoff({"research_brief": brief})
+                        if intent_name == "deep_think" else None
+                    )
                     try:
                         step = intents.classify_step(_dispatch_with_timer_language(
                             host, source, user_prompt, first_emission if iteration == 0 else None, action
@@ -1272,6 +1484,10 @@ class AgentLoop:
                 step = _localized_timer_step(host, user_prompt, first_emission if iteration == 0 else None, action, step)
                 if step.raw_text is None:
                     step = _localized_time_step(action, step)
+                if intent_name == "get_current_time" and isinstance(step.operation_outcome, OperationOutcome):
+                    outcome = step.operation_outcome
+                    if outcome.success is True and outcome.code == "current_time":
+                        checked_time = outcome.values["datetime"]
                 plan.record(planned_step, step, reused=reused)
                 if not reused:
                     self._trace_light_action(action, step)
@@ -1399,6 +1615,11 @@ class AgentLoop:
             if claims_execution(bundled_reply or "") or claims_execution(delivery or ""):
                 bundled_reply = None
                 delivery = None
+            if checked_time is not None:
+                if bundled_reply and date_time_conflict(bundled_reply, user_prompt, checked_time):
+                    bundled_reply = None
+                if delivery and date_time_conflict(delivery, user_prompt, checked_time):
+                    delivery = None
             if bundled_reply and not search.latest and required_live_fact is None:
                 spoken = intents.strip_unfounded_save_claim(bundled_reply, note_written)
                 host._record_spoken(spoken)
@@ -1469,7 +1690,7 @@ class AgentLoop:
         if not actions:
             return fallback()
 
-        plan = TurnPlan(user_prompt, tool_registry, native_access_class)
+        plan = TurnPlan(tool_registry, native_access_class)
         batch = plan.stage(actions[:3])
         needs_model = False
         reactive_parts = []

@@ -46,7 +46,8 @@ def register_browser_satellite_route(
             return
 
         await ws.accept()
-        satellite_id = uuid.uuid4().hex
+        learning = ws.query_params.get("learning")
+        satellite_id = ("learn:" if learning else "") + uuid.uuid4().hex
         tts_q: queue.Queue = queue.Queue(maxsize=BROWSER_TTS_QUEUE_MAX_ITEMS)
         requested_mode = ws.query_params.get("conversation")
         conversation_mode = None if requested_mode is None else requested_mode == "1"
@@ -60,6 +61,8 @@ def register_browser_satellite_route(
                 conversation_mode=conversation_mode,
                 ha_area=ha_area,
                 ha_area_name=ha_area_name,
+                **({"browser_tab": tab} if (tab := ws.query_params.get("tab", "")) and len(tab) <= 64 else {}),
+                **({"learning_session": learning} if learning else {}),
             )
         except ConversationModeUnavailable as error:
             await ws.send_json({"type": "error", "code": "conversation_mode_active", "message": str(error)})
@@ -107,7 +110,12 @@ def register_browser_satellite_route(
                             data = json.loads(msg["text"])
                             if data.get("type") == "satellite.heartbeat":
                                 continue
-                            if data.get("type") == "conversation_mode.set":
+                            if data.get("type") == "learn.mic" and learning:
+                                muted = bool(data.get("muted"))
+                                context.assistant.set_satellite_user_muted(satellite_id, muted)
+                                if muted:
+                                    context.assistant.audio_capture.flush(satellite_id)
+                            if data.get("type") == "conversation_mode.set" and not learning:
                                 enabled, reason = context.assistant.set_satellite_conversation_mode(
                                     satellite_id, bool(data.get("enabled", False))
                                 )
@@ -131,7 +139,15 @@ def register_browser_satellite_route(
             sample_rate = 0
             sent_audio_seconds = 0.0
             pace_origin = None
+            last_half_duplex = context.assistant.barge_in != "wakeword" and not in_conversation_mode
             while True:
+                current = context.assistant.satellites.get(satellite_id)
+                half_duplex = context.assistant.barge_in != "wakeword" and not bool(
+                    getattr(current, "conversation_mode", False)
+                )
+                if half_duplex != last_half_duplex:
+                    await ws.send_json({"type": "audio_policy", "half_duplex": half_duplex})
+                    last_half_duplex = half_duplex
                 try:
                     item = await asyncio.to_thread(lambda: tts_q.get(timeout=0.5))
                 except Exception:

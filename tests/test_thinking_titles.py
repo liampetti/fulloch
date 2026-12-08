@@ -29,7 +29,7 @@ def test_title_survives_checkpoint_and_matches_status_and_report(tmp_path, monke
     restored = BackgroundJob.from_checkpoint(job.checkpoint())
     assert restored.view()["title"] == title
     restored.status = JobStatus.READY
-    restored.summary = "## Summary\n\nA finding."
+    restored.summary = f"# {title}\n\n## Executive Summary\n\nA finding.\n"
     note_id = thinking_reports.save_report(restored)
     assert (tmp_path / (note_id + ".md")).read_text().startswith("# " + title + "\n")
     assert thinking_reports.read_report({"note_id": note_id}).startswith("# " + title + "\n")

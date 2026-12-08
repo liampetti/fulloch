@@ -9,6 +9,27 @@ speak:
       example: "Dinner is ready."
       selector:
         text:
+    satellite_id:
+      name: Satellite
+      description: Stable device ID or connection ID. Leave empty or use "all" for all satellites.
+      selector:
+        text:
+
+speak_satellite:
+  name: Speak on satellite
+  description: Speak text on a selected satellite or all satellites.
+  fields:
+    text:
+      name: Text
+      required: true
+      selector:
+        text:
+    satellite_id:
+      name: Satellite
+      description: Stable device ID, connection ID, or "all".
+      required: true
+      selector:
+        text:
 
 chat:
   name: Chat
@@ -32,3 +53,55 @@ mic:
       required: true
       selector:
         boolean:
+
+activate_wakeword:
+  name: Activate listening
+  description: Interrupt and listen without a wakeword for up to 10 seconds.
+  fields:
+    satellite_id: &satellite_field
+      name: Satellite
+      description: Stable device ID or connection ID. Leave empty or use "all" for all satellites.
+      example: kitchen
+      selector:
+        text:
+
+interrupt:
+  name: Interrupt
+  description: Stop speech and the current turn on the selected satellites.
+  fields:
+    satellite_id: *satellite_field
+
+activate_conversation:
+  name: Activate conversation
+  description: Start exclusive conversation mode on one satellite; other satellites disconnect.
+  fields:
+    satellite_id:
+      name: Satellite
+      description: Stable device ID or connection ID of the satellite.
+      required: true
+      selector:
+        text:
+
+stop_conversation:
+  name: Stop conversation
+  description: Stop conversation mode on the selected satellite or all satellites.
+  fields:
+    satellite_id: *satellite_field
+
+mute_satellite:
+  name: Mute satellite
+  description: Pause listening on selected satellites without changing the global microphone switch.
+  fields:
+    satellite_id: *satellite_field
+
+unmute_satellite:
+  name: Unmute satellite
+  description: Resume listening on selected satellites, subject to the global microphone switch.
+  fields:
+    satellite_id: *satellite_field
+
+replay:
+  name: Replay last response
+  description: Speak the last assistant response again on the selected satellite or all satellites.
+  fields:
+    satellite_id: *satellite_field

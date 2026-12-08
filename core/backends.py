@@ -24,19 +24,24 @@ The `models:` config block selects backends:
       llm:
         backend: llama                  # llama | none | laya | openai
         model: "./data/models/qwen3.5-9b-mtp/Qwen3.5-9B-UD-Q4_K_XL.gguf"  # or any absolute path
-        n_context: 12288
+        n_context: 16384
 
 When the block (or a domain within it) is absent, `resolve_models()` falls
-back to the current Qwen stack so existing installs are unchanged.
+back to the default Qwen stack.
 """
 
 import importlib
 import logging
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Callable, Optional
 
-from .llm_cache_config import validate_prompt_cache_mib
+from .llm_cache_config import (
+    DEFAULT_LOCAL_CONTEXT,
+    validate_kv_cache_type,
+    validate_prompt_cache_mib,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -81,6 +86,7 @@ class BackendSpec:
     experimental: bool = False
     extra: dict = field(default_factory=dict)
     gated_repo: Optional[str] = None  # HF terms + approved account/token required
+    projector_file: Optional[str] = None  # matching vision weights in hf_repo
 
     @property
     def voice_cloning(self) -> bool:
@@ -629,13 +635,14 @@ _register(
         # A dedicated directory prevents cache collisions with the non-MTP model.
         default_model="./data/models/qwen3.5-9b-mtp/Qwen3.5-9B-UD-Q4_K_XL.gguf",
         hf_repo="unsloth/Qwen3.5-9B-MTP-GGUF",
+        projector_file="mmproj-BF16.gguf",
         hf_file="Qwen3.5-9B-UD-Q4_K_XL.gguf",  # Unsloth Dynamic 2.0 — ~Q5 quality, smaller
         download_size_gb=6.0,
         vram_gb=7.5,
-        n_context=12288,
+        n_context=DEFAULT_LOCAL_CONTEXT,
         deps=(),
-        notes="Grammar-constrained agent loop. MTP speculative decoding is opt-in.",
-        extra={"mtp": False, "flash_attn": False},
+        notes="Grammar-constrained agent loop. MTP speculative decoding is on by default.",
+        extra={"mtp": True},
     )
 )
 # Alternative local SLM: Gemma 4 12B (QAT Q4). It uses the same bundled
@@ -650,17 +657,19 @@ _register(
         loader="core.slm:load_slm",
         default_model="./data/models/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
         hf_repo="unsloth/gemma-4-12B-it-qat-GGUF",
+        projector_file="mmproj-BF16.gguf",
         hf_file="gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",  # QAT Q4 — ~Q5 quality at Q4 size
         download_size_gb=6.72,
         vram_gb=8.0,
-        n_context=10240,  # 0.7GB heavier than Qwen9B; trim ctx for KV headroom (tune per card)
+        n_context=DEFAULT_LOCAL_CONTEXT,
         deps=(),
         extra={"mtp": False},
         notes="Grammar-constrained agent loop. Alternative full-tier SLM (Gemma 4).",
     )
 )
 # Ornith uses the Qwen3.5 architecture and bundled chat template, so it shares
-# the local llama-server path without Qwen's MTP-specific defaults.
+# the local llama-server path. Its GGUF ships an MTP draft head, so speculation
+# is on by default like the Qwen3.5-9B MTP model.
 _register(
     BackendSpec(
         domain=LLM,
@@ -670,36 +679,58 @@ _register(
         loader="core.slm:load_slm",
         default_model="./data/models/Ornith-1.5-9B-Q4_K_M.gguf",
         hf_repo="ornith-ai/Ornith-1.5-9B-GGUF",
+        projector_file="mmproj-Ornith-1.5-9B-BF16.gguf",
         hf_file="Ornith-1.5-9B-Q4_K_M.gguf",
         download_size_gb=5.8,
         vram_gb=7.5,
-        n_context=12288,
+        n_context=DEFAULT_LOCAL_CONTEXT,
         deps=(),
-        extra={"mtp": False},
+        extra={"mtp": True},
         notes="Grammar-constrained agent loop. Alternative full-tier local SLM (MIT).",
     )
 )
-# The 27B is the "Max" tier's local agent model. It shares the bundled
-# llama-server path but is too large for the 9B context default, so it ships a
-# shorter context to leave headroom for the KV cache on a 24GB card.
 _register(
     BackendSpec(
         domain=LLM,
         backend="qwen27b",
         gpu_only=True,
-        experimental=True,
         display_name="Qwen3.8 27B IQ4_XS (local)",
         loader="core.slm:load_slm",
         default_model="./data/models/Qwen3.8-27B-UD-IQ4_XS.gguf",
         hf_repo="unsloth/Qwen3.8-27B-GGUF",
+        projector_file="mmproj-BF16.gguf",
         hf_file="Qwen3.8-27B-UD-IQ4_XS.gguf",
         download_size_gb=14.3,
         vram_gb=22.0,
-        n_context=8192,
+        n_context=DEFAULT_LOCAL_CONTEXT,
         deps=(),
-        extra={"mtp": False},
-        notes="Experimental Max-tier agent model (Qwen3.8 27B). The full Qwen speech stack needs a 32GB GPU; a 16GB card "
-        "cannot hold the 14.3GB IQ4_XS weights plus the KV cache. No MTP draft head.",
+        extra={"mtp": True},
+        notes="Qwen3.8 27B can pair with Orukeet and Pocket TTS on a 24 GB GPU. The full Qwen speech stack "
+        "targets 32 GB. The GGUF ships an MTP draft head (qwen35.nextn_predict_layers = 1).",
+    )
+)
+_QWEN4_FIRST_SHARD = "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+_register(
+    BackendSpec(
+        domain=LLM,
+        backend="qwen4",
+        gpu_only=True,
+        display_name="Qwen4 35B-A3B Q4 (local)",
+        loader="core.slm:load_slm",
+        default_model="./data/models/Qwen4-35B-A3B-GGUF",
+        hf_repo="unsloth/Qwen4-35B-A3B-GGUF",
+        projector_file="mmproj-BF16.gguf",
+        hf_files=(
+            ("unsloth/Qwen4-35B-A3B-GGUF", _QWEN4_FIRST_SHARD),
+            ("unsloth/Qwen4-35B-A3B-GGUF", "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf"),
+        ),
+        download_size_gb=36.2,
+        # llama.cpp fits layers and experts into the VRAM left by ASR/TTS.
+        # Do not use the full-offload footprint as a preflight minimum.
+        n_context=DEFAULT_LOCAL_CONTEXT,
+        extra={"model_file": _QWEN4_FIRST_SHARD, "mtp": True},
+        notes="36.2 GB across two GGUF shards. llama.cpp fits the model to available VRAM and "
+        "can offload weights to system RAM. Expect slower inference with CPU offload.",
     )
 )
 _register(
@@ -896,6 +927,7 @@ def resolve_models(config_models: Optional[dict], tts_language: Optional[str] = 
     for domain in DOMAINS:
         block = dict(config_models.get(domain) or {})
         backend = block.pop("backend", None) or _DEFAULT_BACKENDS[domain]
+        projector_download = None
         if domain == LLM:
             # Public config deliberately exposes only local/external. Keep the
             # old implementation names readable so existing installs continue
@@ -904,30 +936,52 @@ def resolve_models(config_models: Optional[dict], tts_language: Optional[str] = 
                 local_model = block.pop("local_model", "qwen")
                 if local_model in {"qwen", "qwen-mtp"}:
                     backend = "llama"
-                elif local_model == "gemma":
-                    backend = "gemma"
-                elif local_model == "ornith":
-                    backend = "ornith"
-                elif local_model == "qwen27b":
-                    backend = "qwen27b"
+                elif local_model in {"gemma", "ornith", "qwen27b", "qwen4"}:
+                    backend = local_model
                 elif local_model == "custom":
                     backend = "llama"
                 else:
                     raise ValueError(
-                        f"Unknown local LLM model {local_model!r}; choose qwen, gemma, ornith, qwen27b, or custom"
+                        f"Unknown local LLM model {local_model!r}; choose qwen, gemma, ornith, qwen27b, qwen4, or custom"
                     )
             elif backend == "external":
                 backend = "openai"
-            for option in ("mtp", "flash_attn"):
+            for option in ("mtp", "flash_attn", "vision", "vision_on_cpu"):
                 if option in block and not isinstance(block[option], bool):
                     raise ValueError(f"models.llm.{option} must be true or false")
+            if "vision_projector" in block and (
+                not isinstance(block["vision_projector"], str) or not block["vision_projector"].strip()
+            ):
+                raise ValueError("models.llm.vision_projector must be a nonempty local path")
             if "prompt_cache_mib" in block:
                 validate_prompt_cache_mib(block["prompt_cache_mib"])
+            if "kv_cache_type" in block:
+                validate_kv_cache_type(block["kv_cache_type"])
         spec = get_spec(domain, backend)
         model = block.pop("model", None) or spec.default_model
-        n_context = block.pop("n_context", None) or spec.n_context
         opts = dict(spec.extra)
+        n_context = block.pop("n_context", None) or spec.n_context
         opts.update(block)  # Explicit config overrides registry loader defaults.
+        if domain == LLM:
+            if backend == "llama" and model != spec.default_model and "mtp" not in block:
+                # A custom GGUF may lack the MTP draft head; keep it opt-in there.
+                opts["mtp"] = False
+            vision = opts.pop("vision", backend == "openai")
+            projector = opts.pop("vision_projector", None)
+            vision_on_cpu = opts.pop("vision_on_cpu", False)
+            if backend == "openai":
+                opts["vision"] = vision
+            elif vision and spec.loader == "core.slm:load_slm":
+                # Only download a matching projector for a known checkpoint.
+                # Split bundles already enforce the preset's exact shard names.
+                if not projector and spec.projector_file and (
+                    spec.hf_files or os.path.abspath(model) == os.path.abspath(spec.default_model)
+                ):
+                    path = Path("data/models/vision") / backend / spec.projector_file
+                    projector = str(path)
+                    projector_download = (spec.hf_repo, path)
+                if projector:
+                    opts.update(vision_projector=str(Path(projector).expanduser()), vision_on_cpu=vision_on_cpu)
         if domain == TTS and backend in TTS_MODEL_LANGUAGES:
             language = tts_language or "english"
             if language not in TTS_MODEL_LANGUAGES[backend]:
@@ -950,4 +1004,6 @@ def resolve_models(config_models: Optional[dict], tts_language: Optional[str] = 
             "spec": spec,
             "opts": opts,  # registry defaults + leftover config keys forwarded to the loader
         }
+        if projector_download:
+            resolved[domain]["projector_download"] = projector_download
     return resolved

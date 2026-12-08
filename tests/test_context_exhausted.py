@@ -13,7 +13,6 @@ tests pin the recovery behaviour:
 
 import sys
 import types
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -21,7 +20,6 @@ import pytest
 
 from core.slm import ContextExhaustedError
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 def _import_assistant_module():
     """Import core.assistant with audio/asr/tts stubbed (core.slm stays real)."""
@@ -132,6 +130,16 @@ def test_shed_oldest_history_at_floor_returns_false():
     fake = SimpleNamespace(_history=[{"role": "user", "content": "x"}] * 3)
     assert a.Assistant._shed_oldest_history(fake) is False
     assert len(fake._history) == 3  # untouched
+
+
+def test_shed_oldest_history_preserves_current_request_with_many_tool_results():
+    a = _import_assistant_module()
+    request = {"role": "user", "content": "Compare the results"}
+    tools = [{"role": "tool", "content": f"Result {i}"} for i in range(8)]
+    fake = SimpleNamespace(_history=[request, *tools])
+
+    assert a.Assistant._shed_oldest_history(fake) is True
+    assert fake._history == [request, *tools[-4:]]
 
 
 def test_recovery_sheds_then_retries_instead_of_clearing(monkeypatch):

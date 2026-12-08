@@ -41,7 +41,10 @@ The defaults are SSH host `raspberry-pi`, ALSA card `A300`, and remote directory
 `~/fulloch-client`. Set `SATELLITE_DIR` to change the directory relative to the
 remote user's home. If USB audio needs further adjustment, set `audio.mic_device`
 and `audio.speaker_device` in `config.yml`. Leave `audio.full_duplex` disabled
-unless the device provides echo cancellation.
+unless the device provides echo cancellation. With it disabled the Pi mutes its
+uplink during playback, so spoken barge-in cannot work even in Conversation
+mode. With it enabled, the server's barge-in and conversation settings determine
+whether playback is full-duplex.
 
 ## Manage the satellite
 

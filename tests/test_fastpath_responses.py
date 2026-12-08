@@ -19,7 +19,7 @@ from utils.hassil_fastpath import MatchMetadata
 ROOT = Path(__file__).resolve().parents[1] / "data" / "intents"
 
 
-@pytest.mark.parametrize("language", ["en", "fr", "de"])
+@pytest.mark.parametrize("language", ["en", "fr", "de", "es"])
 def test_tracked_resources_load_and_keep_outcomes_separate(language):
     responses = load_responses(ROOT, language)
     assert render_response(responses, "time", "success", {"time": "10:00"})
@@ -62,12 +62,15 @@ def test_missing_malformed_and_wrong_language_are_safe(tmp_path):
 
 
 @pytest.mark.parametrize("dockerfile", ["Dockerfile", "Dockerfile.cpu"])
-def test_images_explicitly_package_only_response_files(dockerfile):
+def test_images_package_filtered_intent_directory(dockerfile):
     root = ROOT.parent.parent
     contents = (root / dockerfile).read_text()
-    for language in ("en", "fr", "de"):
-        assert f"data/intents/{language}/fulloch-responses.yaml /app/seed/intents/{language}/fulloch-responses.yaml" in contents
-    assert "data/intents/*/*" in (root / ".dockerignore").read_text()
+    assert "data/intents/ /app/seed/intents/" in contents
+    assert "third_party/home-assistant-intents/en/ /app/seed/intents/en/" in contents
+    ignore = (root / ".dockerignore").read_text()
+    assert "data/intents/*/*" in ignore
+    assert "!data/intents/*/fulloch-responses.yaml" in ignore
+    assert "!data/intents/*/fulloch-fastpath.yaml" in ignore
 
 
 @pytest.mark.parametrize("language, expected", [
@@ -111,6 +114,9 @@ def test_select_response_uses_verified_timer_values():
     outcome = OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 62})
     result = select_fastpath_response(_match("fr", "HassStartTimer"), outcome, "original", ROOT, language_confirmed=True)
     assert "1 minute et 2\u00a0secondes" in result
+    assert "1 minuto" in select_fastpath_response(
+        _match("es", "HassStartTimer"), outcome, "original", ROOT, language_confirmed=True,
+    )
     cancelled = OperationOutcome(True, "timer_cancelled", {"timer_id": "timer_1"})
     assert select_fastpath_response(_match("de", "HassCancelTimer"), cancelled, "original", ROOT, language_confirmed=True) == "Timer abgebrochen."
 
@@ -121,7 +127,7 @@ def test_select_response_uses_verified_timer_values():
     (_match("de", "HassStartTimer"), OperationOutcome(True, "timer_started", {"duration_seconds": 60}), True),
     (_match("de", "HassStartTimer"), OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 0}), True),
     (_match("de", "HassStartTimer"), OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 60}), False),
-    (_match("es", "HassStartTimer"), OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 60}), True),
+    (_match("it", "HassStartTimer"), OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 60}), True),
     (_match("de", "HassStartTimer"), None, True),
     (None, OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 60}), True),
 ])

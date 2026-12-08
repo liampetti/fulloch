@@ -15,8 +15,6 @@ from .asr import (
 )
 from .inference_safety import InferenceWatchdog
 
-# Keep `from .asr import stream_generator` source-visible for the CPU import guard.
-
 logger = logging.getLogger(__name__)
 
 

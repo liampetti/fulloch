@@ -1,5 +1,5 @@
 # Fulloch agent grammar — every SLM emission is exactly one of:
-#   {"actions": [<up to 3 actions>], "delivery": "..."}
+#   {"actions": [<1 to 3 actions>], "delivery": "..."}
 #                                         -- optional post-success confirmation
 #   {"reply": "<spoken response>"}      -- final answer / chat / proposal
 # Mutually exclusive — never both fields in a single emission.
@@ -16,9 +16,8 @@ actions-obj ::= "{" ws "\"actions\"" ws ":" ws actions-array ("," ws "\"plan\"" 
 
 reply-obj ::= "{" ws "\"reply\"" ws ":" ws string "}" ws
 
-# 0–3 actions per emission. Cap of 3 enforced at the grammar level so the
-# SLM cannot emit a four-step plan even if its prompt drifts.
-actions-array ::= "[" ws (action ("," ws action){0,2})? "]" ws
+# 1–3 actions per emission. Zero-argument tool calls still use args: [].
+actions-array ::= "[" ws action ("," ws action){0,2} "]" ws
 
 action ::= "{" ws "\"intent\"" ws ":" ws string "," ws "\"args\"" ws ":" ws args ("," ws "\"step_id\"" ws ":" ws step-id)? ("," ws "\"depends_on\"" ws ":" ws dependencies)? "}" ws
 

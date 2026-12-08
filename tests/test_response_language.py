@@ -23,7 +23,8 @@ def test_local_language_detection(query, expected):
     ("en", "That comes to 4."),
     ("fr", "Cela fait 4."),
     ("de", "Das ergibt 4."),
-    ("es", "That comes to 4."),
+    ("es", "El resultado es 4."),
+    ("it", "That comes to 4."),
 ])
 def test_calculator_uses_turn_language_with_english_fallback(language, expected):
     language_token = current_response_language.set(language)
@@ -351,15 +352,15 @@ def test_web_search_localizes_wrapper_without_translating_source(monkeypatch):
         current_response_language.reset(language_token)
 
 
-def test_saved_report_localizes_headings_without_changing_code(tmp_path, monkeypatch):
+def test_saved_report_preserves_the_reporters_localized_markdown(tmp_path, monkeypatch):
     from core import thinking_reports
     from core.background_jobs import BackgroundJob, JobSnapshot
 
     monkeypatch.setattr(thinking_reports.notes_root, "get_notes_root", lambda: tmp_path)
     monkeypatch.setattr(thinking_reports.notes, "_after_write", lambda _path: None)
     job = BackgroundJob(
-        "test-report", JobSnapshot("Exemple", response_language="fr", response_intents_dir=str(ROOT)),
-        summary="## Summary\n\nRésultat vérifié.\n\n```text\n## Summary\n```\n",
+        "12345678", JobSnapshot("Exemple", response_language="fr", response_intents_dir=str(ROOT)),
+        summary="## Résumé\n\nRésultat vérifié.\n\n```text\n## Summary\n```\n",
     )
     note_id = thinking_reports.save_report(job)
     report = (tmp_path / f"{note_id}.md").read_text(encoding="utf-8")

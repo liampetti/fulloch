@@ -8,7 +8,6 @@ them after seeing the prerequisite observation.
 import json
 from copy import deepcopy
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 
 from utils.intents import LOOKUP_TOOLS, StepKind, coerce_args, reactive_to_speech
 
@@ -42,8 +41,7 @@ class PlannedStep:
 
 
 class TurnPlan:
-    def __init__(self, task, registry, access_class):
-        self.task = task
+    def __init__(self, registry, access_class):
         self.registry = registry
         self.access_class = access_class
         self.steps: list[PlannedStep] = []
@@ -149,19 +147,13 @@ class TurnPlan:
             self._result_origins[step.key] = step
         if reused:
             return
-        outcome = deepcopy(result.outcome)
-        observed_text = result.raw_text if result.raw_text is not None else str(result.text)
-        if outcome is None:
-            outcome = {
-                "status": "failed" if failed else "needs_input" if result.kind is StepKind.REACTIVE else "evidence",
-                "scope": f"One foreground {self.name(step.action)} tool observation.",
-                "evidence": {"text": observed_text} if not failed and result.kind is not StepKind.REACTIVE and observed_text else {},
-                "next_actions": [], "artifact": deepcopy(result.artifact), "recovery": {},
-            }
+        name = self.name(step.action)
+        outcome = result.outcome or {
+            "status": "failed" if failed else "needs_input" if result.kind is StepKind.REACTIVE else "evidence",
+            "scope": f"One foreground {name} tool observation.",
+        }
         self.observations.append({
-            "tool": self.name(step.action), "args": deepcopy(step.action.get("args", [])),
-            "text": observed_text, "retrieved_at": datetime.now(timezone.utc).isoformat(),
-            "access_class": self.access_class(self.name(step.action)), **outcome,
+            "tool": name, "status": outcome["status"], "scope": outcome["scope"],
         })
         step.observation_ref = len(self.observations)
 
@@ -171,7 +163,7 @@ class TurnPlan:
             if step.status != "pending":
                 continue
             if self.name(step.action) == "deep_think":
-                # Research consumes observations, including failures, itself.
+                # The reporter runs its own retrieval for the original request.
                 continue
             if step.dependencies or "depends_on" not in step.action:
                 step.needs_revision = True
@@ -200,7 +192,6 @@ class TurnPlan:
 
     def progress(self):
         return {
-            "task": self.task,
             "steps": [{
             "id": step.id, "action": step.action, "status": step.status,
             "depends_on": step.dependencies, "needs_revision": step.needs_revision,
@@ -211,14 +202,6 @@ class TurnPlan:
                 "status": observation.get("status"), "scope": observation.get("scope"),
             } for index, observation in enumerate(self.observations, 1)],
         }
-
-    def handoff(self, research_task=None):
-        return deepcopy({
-            "original_request": self.task,
-            "research_task": research_task or self.task,
-            "plan": self.progress(),
-            "observations": self.observations,
-        })
 
     def output(self, *, include_lookups=False):
         parts = []

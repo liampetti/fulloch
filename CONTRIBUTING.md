@@ -15,11 +15,15 @@ Thank you for your interest in contributing to Fulloch! This document provides g
    pip install torch torchaudio --index-url https://download.pytorch.org/whl/cpu
    pip install -r requirements-cpu.txt
    pip install pytest pytest-asyncio pytest-cov ruff mypy
-   pip install --no-deps -e .
    ```
    For GPU development, use `requirements.txt` and the special package
-   installation instructions in that file instead. The test suite stubs the
-   heavy GPU stack. For isolated local runs that mirror
+   installation instructions in that file instead. For local GGUF models, build
+   the same llama-server revision as the GPU image with
+   `bash scripts/build_llama_server.sh` (requires CUDA and CMake). Fulloch finds
+   the resulting `build/llama-cpp/llama-server` when run from the repo root.
+   Start a source checkout with `.venv/bin/python app.py`. Published installs
+   use the Docker images; Python wheels are not supported.
+   The test suite stubs the heavy GPU stack. For isolated local runs that mirror
    the CI dependency set and Python versions, see **Local CI checks** below.
 4. Copy configuration files:
    ```bash
@@ -30,7 +34,7 @@ Thank you for your interest in contributing to Fulloch! This document provides g
 ## Local CI checks
 
 The checked-in CI workflow (`.github/workflows/ci.yml`) runs Ruff and pytest on
-Python 3.11 and 3.12 using `requirements-ci.txt`. Run the same checks locally
+Python 3.11 and 3.12 using `requirements-ci.txt`. Run the same Python checks locally
 without touching the application's `.venv`:
 
 ```bash
@@ -47,6 +51,15 @@ environments are not locked snapshots: unpinned requirements may resolve to
 newer versions on a later install, removed requirements are not automatically
 uninstalled, and the host OS can differ from CI. For a clean dependency
 resolution, recreate the corresponding local CI environment.
+
+CI also runs the dashboard tests with Playwright Chromium and checks the CPU
+image with real dependencies and no network. To run the CPU smoke check locally:
+
+```bash
+docker build -f Dockerfile.cpu -t fulloch:ci-cpu .
+docker run --rm -i --network none -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+  --entrypoint python fulloch:ci-cpu - < tests/cpu_import_smoke.py
+```
 
 ## Building the Docker image locally
 

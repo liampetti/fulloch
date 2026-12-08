@@ -1,15 +1,11 @@
 """Tests for the ThinkingWatchdog periodic-stall context manager."""
 
-import sys
 import time
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from core.thinking_watchdog import ThinkingWatchdog  # noqa: E402
+from core.voice_wait import ThinkingWatchdog  # noqa: E402
 
 
 class _FakeSession:

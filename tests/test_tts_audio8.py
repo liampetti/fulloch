@@ -1,13 +1,15 @@
 """Contract tests for the experimental Audio8 TTS adapter."""
 
+import importlib
+import queue
 import sys
+import threading
 from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
+import pytest
 
 import core.tts_audio8 as tts  # noqa: E402
 
@@ -138,3 +140,48 @@ def test_audio8_cancellation_stops_generation_and_skips_decode(monkeypatch):
     monkeypatch.setattr(tts, "_model", Model())
     monkeypatch.setattr(tts, "_torch", SimpleNamespace(inference_mode=nullcontext))
     assert list(tts._stream("Hello", (Path("voice.wav"), "Reference"), session)) == []
+
+
+@pytest.mark.parametrize("backend", ["tts_audio8", "tts_pocket_onnx", "tts_pocket"])
+def test_worker_survives_abandoned_playback_with_full_output_queue(backend, monkeypatch):
+    module = importlib.import_module(f"core.{backend}")
+    chunk = np.zeros(1, dtype=np.float32)
+    queue_filled = threading.Event()
+
+    def stream(text, *_args):
+        if text == "First":
+            for index in range(12):
+                if index == 9:
+                    queue_filled.set()
+                yield chunk
+        else:
+            yield chunk
+
+    monkeypatch.setattr(module, "_stream", stream)
+    voice = Path("voice.wav")
+    if backend == "tts_pocket":
+        monkeypatch.setattr(module, "_select_job_model", lambda job: (None, job.voice_state))
+
+    def fail_playback():
+        assert queue_filled.wait(5.0)
+        raise RuntimeError("playback failed")
+
+    class BrokenSink:
+        def put(self, _item):
+            fail_playback()
+
+    session = module.TtsSession()
+    with pytest.raises(RuntimeError, match="playback failed"):
+        if backend == "tts_pocket":
+            module.speak_stream("First", voice, session=session, sink=BrokenSink())
+        else:
+            module.speak_stream("First", voice, session=session, on_first_audio=fail_playback)
+    assert not session.active
+
+    result = queue.Queue()
+    threading.Thread(
+        target=lambda: result.put(module.synthesize("Second", voice)), daemon=True,
+    ).start()
+    chunks, rate = result.get(timeout=5.0)
+    assert len(chunks) == 1 and chunks[0] is chunk
+    assert rate == module.SAMPLE_RATE

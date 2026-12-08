@@ -6,15 +6,12 @@ resolved a turn. Host stubs mirror the pattern in test_llm_openai.py's
 touches before returning, not a full Assistant.
 """
 
-import sys
 import time
 import types
 from pathlib import Path
 from unittest.mock import Mock
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.agent_follow_up import startup_greeting_follow_up  # noqa: E402
 from core.agent_loop import _llm_unavailable_label  # noqa: E402
@@ -35,6 +32,87 @@ def _host(**overrides):
     }
     base.update(overrides)
     return types.SimpleNamespace(**base)
+
+
+def test_weather_followup_repairs_empty_plan_and_wrong_weekday_using_prior_tool_result(monkeypatch):
+    from datetime import datetime, timezone
+
+    import core.agent_loop as al
+    from tools import time_tools
+
+    clock = Mock(wraps=time_tools.get_current_time)
+    monkeypatch.setattr(time_tools, "get_current_time", clock)
+    monkeypatch.setattr(
+        time_tools._local_time, "now", lambda: datetime(2026, 12, 4, 9, 54, tzinfo=timezone.utc),
+    )
+    question = "Yeah, so the temperature's dropping tomorrow, yeah?"
+    history = []
+    events = [
+        {"role": "user", "content": "What's the weather forecast?", "ts": 1},
+        {"role": "agent", "kind": "observation", "ts": 2, "payload": {
+            "intent": "get_weather_forecast", "result": "Today's high is 34°C. Tomorrow's high is 24°C.",
+            "artifact": {"type": "weather", "forecast": [
+                {"date": "2026-12-05", "label": "Tomorrow", "high": 24},
+            ]},
+        }},
+        {"role": "assistant", "content": "It's sunny at home.", "ts": 3},
+        {"role": "user", "content": question, "ts": 4},
+    ]
+    generate = Mock(side_effect=[
+        '{"actions":[],"delivery":"Thursday will be cooler."}',
+        '{"reply":"Yep, Thursday will be cooler."}',
+        '{"reply":"Yes, tomorrow’s high drops from 34°C to 24°C."}',
+    ])
+    dispatch = Mock(side_effect=AssertionError("Do not fetch the forecast again"))
+    monkeypatch.setattr(al.intents, "handle_action", dispatch)
+    trace = []
+    host = _host(
+        grammar=object(), wakeword_name="Fulloch", tts_session=None, replan_stall_cache=[],
+        play_chunks=lambda *a, **k: None, _note_llm_remote_status=lambda *a: None,
+        _play_random_ack=lambda *a, **k: None, _generate_with_context_recovery=generate,
+        _history_for=lambda _: history, _chat_events_provider=lambda _: events,
+        _emit_agent_event=lambda kind, payload, **_: trace.append((kind, payload)),
+    )
+    token = al.current_conversation_id.set("weather-chat")
+    try:
+        reply = al.AgentLoop(host, source="text", user_event_ts=4).run(question)
+    finally:
+        al.current_conversation_id.reset(token)
+
+    assert reply == "Yes, tomorrow’s high drops from 34°C to 24°C."
+    clock.assert_called_once()
+    dispatch.assert_not_called()
+    first, second, third = [call.kwargs for call in generate.call_args_list]
+    assert "tomorrow is Saturday (2026-12-05)" in first["system_prompt"]
+    assert "Clock reading from get_current_time: 2026-12-04T09:54+00:00" in first["system_prompt"]
+    for call in (first, second, third):
+        forecast = next(item for item in call["history"] if item.get("name") == "get_weather_forecast")
+        assert "34°C" in forecast["content"] and "2026-12-05" in forecast["content"]
+    assert any("empty actions list is invalid" in item["content"] for item in second["history"])
+    assert any("tomorrow is Saturday" in item["content"] for item in third["history"])
+    assert trace == [("plan", {"reply": reply})]
+    assert all("Thursday will be cooler" not in item["content"] for item in history)
+
+
+def test_repeated_empty_plan_fails_after_one_retry_without_dispatch(monkeypatch):
+    import core.agent_loop as al
+    from utils.response_language import response
+
+    history = []
+    generate = Mock(return_value='{"actions":[],"delivery":"Done."}')
+    dispatch = Mock(side_effect=AssertionError("An empty plan must never dispatch"))
+    monkeypatch.setattr(al.intents, "handle_action", dispatch)
+    host = _host(
+        grammar=object(), wakeword_name="Fulloch", tts_session=None, replan_stall_cache=[],
+        play_chunks=lambda *a, **k: None, _note_llm_remote_status=lambda *a: None,
+        _play_random_ack=lambda *a, **k: None, _generate_with_context_recovery=generate,
+        _history_for=lambda _: history,
+    )
+
+    assert al.AgentLoop(host, source="text").run("Can you elaborate?") == response("agent_plan_failed")
+    assert generate.call_count == 2
+    assert sum(entry.get("name") == "plan_guard" for entry in history) == 1
+    dispatch.assert_not_called()
 
 
 def test_nested_days_between_is_repaired_before_plan_and_dispatch():

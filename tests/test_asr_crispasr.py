@@ -1,11 +1,7 @@
 """CrispASR GGUF ASR adapter contract tests (no native runtime/model required)."""
 
-import sys
-from pathlib import Path
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import core.asr_crispasr as asr  # noqa: E402
 from core.asr_crispasr import CrispASRPipelineWrapper  # noqa: E402

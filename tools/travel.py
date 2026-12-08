@@ -252,7 +252,7 @@ def _representative_departure_date(request: str) -> str:
     return (today + timedelta(days=14)).isoformat()
 
 
-def _request_trip_dates(request: str) -> tuple[str, str | None] | None:
+def _request_trip_dates(request: str, *, today: date | None = None) -> tuple[str, str | None] | None:
     """Resolve a bounded natural-language flight-date range without an LLM guess.
 
     A trailing relative qualifier applies to an entire date range: "17 January
@@ -267,7 +267,7 @@ def _request_trip_dates(request: str) -> tuple[str, str | None] | None:
         except ValueError:
             return None
     elif matches:
-        today = local_today()
+        today = today or local_today()
         if re.search(r"\bnext year\b", request, re.IGNORECASE):
             default_year = today.year + 1
         elif re.search(r"\bthis year\b", request, re.IGNORECASE):
@@ -299,6 +299,17 @@ def _request_trip_dates(request: str) -> tuple[str, str | None] | None:
         while returning <= departure:
             returning = _next_year_same_day(returning, 1)
     return departure.isoformat(), returning.isoformat() if returning else None
+
+
+def resolve_flight_request(
+    request: str, *, today: date | None = None,
+) -> tuple[str, str, str, str | None] | None:
+    """Resolve the route and dates for a simple fixed-date flight request."""
+    locations = _locations_in_request(request)
+    dates = _request_trip_dates(request, today=today)
+    if len(locations) < 2 or dates is None:
+        return None
+    return locations[0][0], locations[1][0], *dates
 
 
 def _is_travel_request(request: str) -> bool:
@@ -393,13 +404,16 @@ def _search(params: dict[str, Any]) -> dict:
             return {"error": localized_response("travel_provider_rejected", detail=detail)}
         response.raise_for_status()
         payload = response.json()
-    except (requests.RequestException, ValueError):
+    except (requests.RequestException, ValueError) as exc:
+        logger.warning("Travel search request failed error_type=%s", type(exc).__name__)
         return {"error": localized_response("travel_unavailable")}
     if not isinstance(payload, dict):
         return {"error": localized_response("travel_invalid_response")}
     if payload.get("error"):
         if "api key" in str(payload["error"]).lower():
+            logger.warning("Travel search provider returned an authentication error payload")
             return {"error": localized_response("travel_auth_failed")}
+        logger.warning("Travel search provider returned an error payload; provider detail withheld")
         return {"error": localized_response("travel_failed")}
     return payload
 
@@ -622,6 +636,7 @@ def _round_trip_offer(outbound: dict, inbound: dict, params: dict) -> dict:
         # Google Flights supplies the fare after an outbound selection. Preserve
         # it as provider-quoted rather than deriving a sum of independent legs.
         "price": inbound.get("price") if isinstance(inbound.get("price"), (int, float, str)) else None,
+        "currency": params["currency"],
         "outbound": outbound_offer,
         "inbound": inbound_offer,
     }
@@ -643,7 +658,7 @@ def _round_trip_summary(offer: dict) -> str:
         "travel_round_trip_summary", carrier=", ".join(carriers) or localized_response("travel_carrier_unavailable"),
         out_departure=_schedule_text(outbound_departure), out_arrival=_schedule_text(outbound_arrival),
         back_departure=_schedule_text(inbound_departure), back_arrival=_schedule_text(inbound_arrival),
-        price=offer.get('price', 'unavailable'),
+        price=f"{offer.get('price', 'unavailable')} {offer.get('currency', '')}".strip(),
     )
 
 

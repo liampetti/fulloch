@@ -74,6 +74,20 @@ class TestRequestStop:
         assert sess_b.cancelled is True
         assert a._turn_arbiter.owner is None
 
+    def test_targeted_idle_stop_does_not_cancel_shared_playback(self):
+        a = _make_assistant()
+        a.request_stop("sat-a")
+        assert not a.tts_session.cancelled
+
+    def test_interrupt_keeps_conversation_listening(self):
+        a = _make_assistant()
+        sat = a.satellites["sat-a"]
+        sat.conversation_mode = True
+        a.interrupt_satellite("sat-a")
+        assert sat.conversation_mode
+        assert sat.protocol_turn_id
+        a.audio_capture.arm_follow_up.assert_called_once_with(sat, 3600)
+
 
 class TestGetStateBusy:
     def test_active_session_reads_as_thinking(self):

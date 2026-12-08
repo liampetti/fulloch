@@ -1,14 +1,10 @@
 """Dependency-light scheduling tests for bounded ASR work."""
 
 import queue
-import sys
 import threading
 import time
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.asr_work_queue import AsrWorkItem, AsrWorkQueue
 

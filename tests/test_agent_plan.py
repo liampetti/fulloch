@@ -1,4 +1,4 @@
-"""Plan continuation and tool-owned evidence handoff regression tests."""
+"""Plan continuation and research routing regression tests."""
 
 import json
 from copy import deepcopy
@@ -27,6 +27,65 @@ def research_tool(monkeypatch):
     monkeypatch.setattr(thinking, "get_current_assistant", lambda: assistant)
     al.tool_registry.register_tool(thinking.deep_think, name="deep_think", aliases=["investigate"])
     return assistant
+
+
+def test_unrelated_voice_replan_cannot_search_or_queue_from_prior_chat(turn, monkeypatch):
+    assistant = research_tool(monkeypatch)
+    note = Mock(return_value="An unrelated saved note.")
+    al.tool_registry.register_tool(note, name="read_note")
+    turn.history.append({"role": "user", "content": "Do a deep analysis of Qwen4."})
+    turn.catch.return_value = None
+    turn.loop.source = "voice"
+    _emissions(turn, {"actions": [{"intent": "read_note", "args": ["tree"]}]}, {
+        "actions": [_search("Qwen4 release"), {"intent": "investigate", "args": ["Qwen4 release"]}],
+    })
+
+    answer = turn.loop.run("tree, read what's up the tree. i feel down. oh")
+
+    note.assert_called_once_with("tree")
+    turn.search.assert_not_called()
+    assistant.run_thinking_task.assert_not_called()
+    assert "Did you want a background research report?" in answer
+
+
+def test_explicit_research_in_second_clause_keeps_current_request(turn, monkeypatch):
+    assistant = research_tool(monkeypatch)
+    turn.catch.return_value = None
+    prompt = "So a new Qwen4 model just dropped, do a deep analysis on it."
+    _emissions(turn, {"actions": [{"intent": "deep_think", "args": ["Qwen4 release"]}]})
+
+    assert "I'll look into that" in turn.loop.run(prompt)
+    assert assistant.run_thinking_task.call_args.args == (prompt,)
+
+
+def test_action_free_reply_recovers_text_from_delivery(turn):
+    turn.catch.return_value = None
+    _emissions(turn, {"actions": [{"intent": "reply", "args": []}], "delivery": "No colour chosen."})
+
+    assert turn.loop.run("What's your favourite colour?") == "No colour chosen."
+
+
+def test_empty_pseudo_reply_retries_the_original_question(turn):
+    question = "How can I use my gas BBQ to smoke brisket?"
+    answer = "Use indirect heat with one burner on low and the brisket on the unlit side."
+    _emissions(turn, {"actions": [{"intent": "reply", "args": []}], "delivery": ""}, {"reply": answer})
+
+    assert turn.loop.run(question) == answer
+    first, second = turn.host._generate_with_context_recovery.call_args_list
+    assert "one or two short sentences" in first.kwargs["system_prompt"]
+    assert {"role": "user", "content": question} in second.kwargs["history"]
+    assert turn.stats.tool_dispatches == 0
+
+
+def test_sing_me_a_song_does_not_start_spotify(turn):
+    playback = Mock(return_value="Playing music on Spotify.")
+    al.tool_registry.register_tool(playback, name="play_song")
+    turn.catch.return_value = None
+    _emissions(turn, {"actions": [{"intent": "play_song", "args": []}]})
+
+    assert "a little song" in turn.loop.run("Sing me a song")
+    playback.assert_not_called()
+    turn.host._generate_with_context_recovery.assert_not_called()
 
 
 @pytest.mark.parametrize("name,result,args", [
@@ -60,17 +119,12 @@ def test_every_replan_kind_preserves_independent_work_and_research(turn, monkeyp
     pause.assert_called_once()
     turn.host._generate_with_context_recovery.assert_not_called()
     assert assistant.run_thinking_task.call_args.args == (prompt,)
-    handoff = assistant.run_thinking_task.call_args.kwargs["handoff"]
-    assert handoff["original_request"] == prompt
-    assert handoff["research_task"] == "seasonal weather trends"
-    assert handoff["observations"][0]["tool"] == name
-    if name == "external_information":
-        assert handoff["observations"][0]["evidence"]["text"] == result
+    assert assistant.run_thinking_task.call_args.kwargs["handoff"]["research_brief"]["objective"] == prompt
     assert get_handoff() is None
 
 
 @pytest.mark.parametrize("search_status", ["evidence", "rejected", "unavailable"])
-def test_quote_and_original_web_evidence_reach_worker_not_summary(turn, monkeypatch, search_status):
+def test_quote_and_web_lookup_keep_the_full_report_request(turn, monkeypatch, search_status):
     assistant = research_tool(monkeypatch)
     quote = {"symbol": "NVDA", "price": "USD229.28", "numeric_price": 229.28,
              "currency": "USD", "exchange": "NASDAQ", "quoted_at": "2026-10-09T20:30:00-04:00",
@@ -95,13 +149,8 @@ def test_quote_and_original_web_evidence_reach_worker_not_summary(turn, monkeypa
     prompt = "Give me a deep NVIDIA briefing: quote, results, recent news, and uncertainty."
     answer = turn.loop.run(prompt)
     assert "USD229.28" in answer and "I'll look into that" in answer
-    observations = assistant.run_thinking_task.call_args.kwargs["handoff"]["observations"]
-    assert assistant.run_thinking_task.call_args.kwargs["handoff"]["research_task"] == "risks"
-    assert observations[0]["evidence"]["quote"] == quote
-    assert observations[1]["evidence"]["sources"] == sources
-    assert observations[1]["status"] == search_status
-    assert observations[1]["artifact"]["sources"] == sources
-    assert observations[1]["retrieved_at"]
+    assert assistant.run_thinking_task.call_args.args == (prompt,)
+    assert assistant.run_thinking_task.call_args.kwargs["handoff"]["research_brief"]["objective"] == prompt
     turn.host._generate_with_context_recovery.assert_not_called()
 
 
@@ -119,15 +168,19 @@ def test_premature_reply_cannot_drop_a_dependent_save(turn):
     assert progress["steps"][1]["needs_revision"]
 
 
-def test_completed_mutation_is_not_repeated_on_replan(turn):
+@pytest.mark.parametrize("empty_plan_first", [False, True])
+def test_completed_mutation_is_not_repeated_on_replan(turn, empty_plan_first):
     light = Mock(return_value="Lamp on.")
     al.tool_registry.register_tool(lambda target: light(target), name="turn_on", aliases=["light_on"])
     turn.catch.return_value = {"actions": [{"intent": "turn_on", "args": ["lamp"]}, _search()]}
-    _emissions(turn, {"actions": [{"intent": "light_on", "args": {"target": "lamp"}}]})
+    repeated_action = {"actions": [{"intent": "light_on", "args": {"target": "lamp"}}]}
+    emissions = [{"actions": []}, repeated_action] if empty_plan_first else [repeated_action]
+    _emissions(turn, *emissions)
     answer = turn.loop.run("Turn on the lamp and find the news.")
     assert "Lamp on." in answer and "Grounded findings." in answer
     light.assert_called_once_with("lamp")
     assert turn.stats.tool_dispatches == 2
+    assert turn.host._generate_with_context_recovery.call_count == len(emissions)
 
 
 def test_exchange_conversion_is_spoken_without_card_metadata(turn):
@@ -146,6 +199,31 @@ def test_exchange_conversion_is_spoken_without_card_metadata(turn):
     observations = [event.args[1] for event in turn.host._emit_agent_event.call_args_list
                     if event.args[0] == "observation"]
     assert observations[-1]["artifact"] == artifact
+
+
+@pytest.mark.parametrize("prompt", [
+    "How are my shares doing?",
+    "How are my stocks going?",
+    "How are my shares going",
+    "What are my shares upto",
+    "What are my shares up to?",
+    "Can you check my share portfolio",
+    "How's my portfolio doing?",
+    "How’s my portfolio doing?",
+])
+def test_standalone_watchlist_update_queues_deep_think_without_asking_model(turn, monkeypatch, prompt):
+    assistant = research_tool(monkeypatch)
+    al.tool_registry.register_tool(lambda: "Watchlist", name="get_watchlist_brief", deep_think_only=True)
+    quote = Mock(return_value="No matching ticker.")
+    al.tool_registry.register_tool(quote, name="get_finance_quote")
+    _emissions(turn, {"actions": [{"intent": "get_finance_quote", "args": ["portfolio"]}]})
+
+    assert "I'll look into that" in turn.loop.run(prompt)
+
+    assistant.run_thinking_task.assert_called_once()
+    assert assistant.run_thinking_task.call_args.args == (prompt,)
+    quote.assert_not_called()
+    turn.host._generate_with_context_recovery.assert_not_called()
 
 
 def test_distinct_identical_actions_in_original_plan_are_not_suppressed(turn):
@@ -190,18 +268,22 @@ def test_explicit_independent_tasks_after_research_are_not_dropped(turn, monkeyp
     ("get_conversation_history", ["2026-10-12"]),
     ("read_note", ["race context"]),
 ])
-def test_research_acknowledgement_omits_unexecuted_context_lookups(turn, monkeypatch, last_lookup, args):
+@pytest.mark.parametrize("empty_plan_first", [False, True])
+def test_research_acknowledgement_omits_unexecuted_context_lookups(
+    turn, monkeypatch, last_lookup, args, empty_plan_first,
+):
     assistant = research_tool(monkeypatch)
     history = Mock(return_value="Earlier conversation.")
     note = Mock(return_value="Saved context.")
     al.tool_registry.register_tool(history, name="get_conversation_history")
     al.tool_registry.register_tool(note, name="read_note")
     turn.catch.return_value = None
-    _emissions(turn, {"actions": [
+    research = {"actions": [
         {"intent": "deep_think", "args": ["next Solar League race"]},
         {"intent": "get_conversation_history", "args": ["2026-10-11"]},
         {"intent": last_lookup, "args": args},
-    ]})
+    ]}
+    _emissions(turn, *([{"actions": []}] if empty_plan_first else []), research)
 
     prompt = "Give me a deep analysis on the next Solar League race coming up."
     answer = turn.loop.run(prompt)
@@ -210,10 +292,9 @@ def test_research_acknowledgement_omits_unexecuted_context_lookups(turn, monkeyp
     history.assert_not_called()
     note.assert_not_called()
     assistant.run_thinking_task.assert_called_once()
-    handoff = assistant.run_thinking_task.call_args.kwargs["handoff"]
-    assert handoff["original_request"] == prompt
-    assert len(handoff["plan"]["steps"]) == 3
-    assert all(step["status"] == "pending" for step in handoff["plan"]["steps"][1:])
+    assert turn.host._generate_with_context_recovery.call_count == (2 if empty_plan_first else 1)
+    assert assistant.run_thinking_task.call_args.args == (prompt,)
+    assert assistant.run_thinking_task.call_args.kwargs["handoff"]["research_brief"]["objective"] == prompt
 
 
 @pytest.mark.parametrize("queued", [False, True])
@@ -222,7 +303,7 @@ def test_suppressing_context_lookup_notice_does_not_change_plan_state(queued):
     registry.register_tool(lambda query: "", name="deep_think")
     registry.register_tool(lambda date: "", name="get_conversation_history")
     registry.register_tool(lambda content: "", name="append_to_today")
-    plan = TurnPlan("Research and save the report", registry, lambda name: "read")
+    plan = TurnPlan(registry, lambda name: "read")
     research, history, save = plan.stage([
         {"intent": "deep_think", "args": ["topic"]},
         {"intent": "get_conversation_history", "args": ["2026-10-12"]},
@@ -245,7 +326,7 @@ def test_executed_lookup_failure_is_not_hidden_by_research_acknowledgement():
     registry = ToolRegistry()
     registry.register_tool(lambda query: "", name="deep_think")
     registry.register_tool(lambda date: "", name="get_conversation_history")
-    plan = TurnPlan("Research and check past conversations", registry, lambda name: "read")
+    plan = TurnPlan(registry, lambda name: "read")
     research, history = plan.stage([
         {"intent": "deep_think", "args": ["topic"]},
         {"intent": "get_conversation_history", "args": ["2026-10-12"], "depends_on": []},
@@ -426,11 +507,11 @@ def test_no_model_reads_notes_but_never_saves_a_dependent_placeholder(turn):
     turn.host._generate_with_context_recovery.assert_not_called()
 
 
-def test_progress_handoff_and_cached_sources_are_deep_copied():
+def test_plan_progress_keeps_result_metadata_and_search_preserves_original_sources():
     registry = ToolRegistry()
     registry.register_tool(lambda query, fresh=False: "", name="lookup", aliases=["alias"])
     registry.register_tool(lambda query: "", name="deep_think")
-    plan = TurnPlan("Research", registry, lambda name: "read")
+    plan = TurnPlan(registry, lambda name: "read")
     step = plan.stage([{"intent": "lookup", "args": ["topic"]}])[0]
     assert action_key(step.action, registry) == action_key(
         {"intent": "alias", "args": {"query": "topic", "fresh": False}}, registry)
@@ -440,15 +521,12 @@ def test_progress_handoff_and_cached_sources_are_deep_copied():
     summarised = search.accept("topic", "Summary", original)
     plan.record(step, summarised)
     progress = plan.progress()
-    assert progress["task"] == "Research"
+    assert "task" not in progress
     assert progress["steps"][0]["status"] == "completed"
     assert progress["steps"][0]["outcome_ref"] == 1
     assert progress["outcome_refs"] == [{
         "id": 1, "tool": "lookup", "status": "evidence", "scope": "One source.",
     }]
-    handoff = plan.handoff()
-    handoff["observations"][0]["evidence"]["sources"][0]["evidence"] = "mutated"
-    assert plan.observations[0]["evidence"]["sources"][0]["evidence"] == "original"
     cached = search.cached("topic")
     assert cached.outcome == original.outcome and cached.artifact == original.artifact
     assert classify_step(ThinkingResult("No results.", status="rejected", scope="Empty search.")).should_replan
@@ -457,15 +535,15 @@ def test_progress_handoff_and_cached_sources_are_deep_copied():
 def test_explicit_step_ids_distinguish_two_pending_calls_to_same_tool():
     registry = ToolRegistry()
     registry.register_tool(lambda name: "", name="read_note")
-    plan = TurnPlan("Compare notes", registry, lambda name: "read")
+    plan = TurnPlan(registry, lambda name: "read")
     first, second = plan.stage([{"intent": "read_note", "args": ["one"]},
                                 {"intent": "read_note", "args": ["two"]}])
     revised = plan.stage([{"intent": "read_note", "args": ["corrected two"], "step_id": second.id}])[0]
     assert revised is second and first.action["args"] == ["one"]
-    saved = deepcopy(plan.handoff())
+    saved = deepcopy(plan.progress())
     plan.stage([{"intent": "read_note", "args": ["new"], "step_id": 99}])
     assert plan.steps[-1].needs_revision
-    assert len(saved["plan"]["steps"]) == 2
+    assert len(saved["steps"]) == 2
 
 
 def test_specialist_routing_keeps_prefixes_and_never_moves_a_save_before_research():

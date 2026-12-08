@@ -23,26 +23,82 @@
 <script type="module" src="/static/js/index.js"></script>
 </head>
 <body>
+<svg width="0" height="0" class="dashboard-icons" aria-hidden="true">
+  <symbol id="i-chat" viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></symbol>
+  <symbol id="i-learn" viewBox="0 0 24 24"><path d="m3 8 9-4 9 4-9 4-9-4zm4 2v6c3 3 7 3 10 0v-6m4-2v7"/></symbol>
+  <symbol id="i-facts" viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><path d="M5 20c0-4 3-6 7-6s7 2 7 6"/></symbol>
+  <symbol id="i-entities" viewBox="0 0 24 24"><rect x="4" y="4" width="6" height="6" rx="1"/><rect x="14" y="4" width="6" height="6" rx="1"/><rect x="4" y="14" width="6" height="6" rx="1"/><rect x="14" y="14" width="6" height="6" rx="1"/></symbol>
+  <symbol id="i-docs" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></symbol>
+  <symbol id="i-sat" viewBox="0 0 24 24"><path d="M12 20v-5M8 20h8M8.5 11.5a5 5 0 0 1 7 0M5.5 8.5a9 9 0 0 1 13 0"/><circle cx="12" cy="14" r="1"/></symbol>
+  <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M10 18h4"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/></symbol>
+  <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></symbol>
+</svg>
 <div class="app">
+  <div id="sidebar-scrim" class="sidebar-scrim" aria-hidden="true"></div>
+  <aside id="sidebar" class="sidebar" aria-label="Main navigation">
+    <div class="side-tools">
+      <button id="sidebar-collapse" class="side-icon" type="button" aria-label="Close sidebar" title="Close sidebar" aria-controls="sidebar"><svg aria-hidden="true"><use href="#i-sidebar"/></svg></button>
+      <button id="search-toggle" class="side-icon" type="button" aria-label="Search conversations" title="Search conversations" aria-expanded="false" aria-controls="history-search-panel"><svg aria-hidden="true"><use href="#i-search"/></svg></button>
+      <div id="history-search-panel" class="history-search-panel" hidden>
+        <form id="history-search-form" role="search" aria-label="Conversations">
+          <input id="history-search" type="search" maxlength="500" placeholder="Search by meaning…" aria-label="Search conversations" autocomplete="off">
+          <button class="side-icon" type="submit" aria-label="Search" title="Search"><svg aria-hidden="true"><use href="#i-search"/></svg></button>
+        </form>
+        <div id="history-search-results" class="history-search-results" hidden>
+          <div id="history-search-rows"></div>
+          <p id="history-search-status" class="history-status" role="status"></p>
+          <button type="button" class="history-more" hidden>Load more</button>
+        </div>
+      </div>
+    </div>
+    <button id="new-chat" class="new-chat" type="button">New chat <span aria-hidden="true">+</span></button>
+    <p id="sidebar-status" class="history-status" role="status"></p>
+    <nav class="dashboard-nav" aria-label="Dashboard">
+      <button class="nav-button active" type="button" data-view="chat" aria-controls="chat" aria-current="page"><svg aria-hidden="true"><use href="#i-chat"/></svg>Chat</button>
+      <button class="nav-button" id="learn-button" type="button" aria-haspopup="dialog" aria-controls="learn-setup" hidden><svg aria-hidden="true"><use href="#i-learn"/></svg>Learn</button>
+      <button class="nav-button" type="button" data-view="facts" aria-controls="facts"><svg aria-hidden="true"><use href="#i-facts"/></svg>Facts</button>
+      <button class="nav-button" type="button" data-view="entities" aria-controls="entities"><svg aria-hidden="true"><use href="#i-entities"/></svg>Entities</button>
+      <button class="nav-button" type="button" data-view="obsidian" aria-controls="obsidian"><svg aria-hidden="true"><use href="#i-docs"/></svg>Documents<span id="obs-edit-alert" hidden aria-label="Obsidian edit/delete mode active" title="Obsidian edit/delete mode active"></span></button>
+      <button class="nav-button" type="button" data-view="satellites" aria-controls="satellites"><svg aria-hidden="true"><use href="#i-sat"/></svg>Satellites</button>
+      <button class="nav-button" type="button" id="native-satellite-mode" hidden><svg aria-hidden="true"><use href="#i-phone"/></svg>Turn into satellite</button>
+    </nav>
+    <h2 class="history-heading" id="history-heading">Recent conversations</h2>
+    <div id="history-list" class="history-list" role="region" aria-labelledby="history-heading" tabindex="0">
+      <div id="history-rows"></div>
+      <p id="history-status" class="history-status" role="status"></p>
+      <button type="button" class="history-more" hidden>Load more</button>
+    </div>
+    <div class="sidebar-bottom">
+      <a id="settings-btn" class="nav-button" href="/setup">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" stroke="none" d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54A.484.484 0 0 0 14 2h-4c-.24 0-.44.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.25 8.47a.49.49 0 0 0 .12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.03.24.23.41.47.41h4c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>Settings
+      </a>
+      <button class="location-tag" id="sat-area-pill" type="button" aria-haspopup="dialog" aria-controls="location-picker" title="Change this device's room">Not set</button>
+    </div>
+  </aside>
+  <div class="workspace" id="workspace">
   <header>
+    <button id="menu-toggle" class="side-icon menu-toggle" type="button" aria-label="Open sidebar" title="Open sidebar" aria-expanded="false" aria-controls="sidebar"><svg aria-hidden="true"><use href="#i-sidebar"/></svg></button>
     <div class="logo"><canvas id="brand-logo" width="80" height="80" aria-hidden="true"></canvas></div>
     <div class="brand">
       <div class="name" id="brand-name">Fulloch</div>
       <div class="sub" id="brand-sub">fully-local home assistant</div>
     </div>
-    <button id="settings-btn" type="button" aria-label="Settings" title="Settings &amp; configuration" onclick="location.href='/setup'">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19.14 12.94c.04-.3.06-.61.06-.94 0-.32-.02-.64-.07-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96c-.5-.38-1.03-.7-1.62-.94l-.36-2.54A.484.484 0 0 0 14 2h-4c-.24 0-.44.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.25 8.47a.49.49 0 0 0 .12.61l2.03 1.58c-.05.3-.07.62-.07.94s.02.64.07.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.29.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.03.24.23.41.47.41h4c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32a.49.49 0 0 0-.12-.61l-2.01-1.58zM12 15.5A3.5 3.5 0 1 1 12 8.5a3.5 3.5 0 0 1 0 7z"/></svg>
+    <button id="llm-alert" type="button" hidden aria-label="Remote language model unreachable"
+            title="Remote language model unreachable — running in regex / fast-path mode only. Check the OpenAI endpoint and model in settings. Click to show details.">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
     </button>
-    <div id="status" aria-live="polite">
-      <span id="status-dot"></span>
-      <span id="status-text">connecting</span>
+    <div id="status" role="status" title="Connecting">
+      <span id="status-dot" aria-hidden="true"></span>
+      <span id="status-text" class="visually-hidden">Connecting</span>
     </div>
   </header>
 
   <div id="llm-banner" class="llm-banner" role="alert" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
     <span>Remote language model unreachable — running in regex / fast-path mode only. Check the OpenAI endpoint and model in settings.</span>
-    <button id="llm-banner-min" type="button" aria-label="Minimise warning" title="Minimise — keep a small indicator by the tabs">
+    <button id="llm-banner-min" type="button" aria-label="Minimise warning" title="Minimise warning">
       <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 13H5v-2h14v2z"/></svg>
     </button>
   </div>
@@ -52,6 +108,7 @@
     <span id="busy-banner-text">Busy — talking to another room</span>
   </div>
 
+  <div id="thinking-job-surface">
   <section id="thinking-job-card" class="thinking-job-card" aria-live="polite" hidden>
     <div class="thinking-orbit" aria-hidden="true"><i></i><i></i><i></i></div>
     <div class="thinking-job-copy">
@@ -67,46 +124,32 @@
     </div>
     <button id="thinking-job-cancel" type="button" title="Close Deep Think job" aria-label="Close Deep Think job">&times;</button>
   </section>
-
-  <nav class="tabs" role="tablist">
-    <button class="tab active" data-tab="chat" role="tab" aria-selected="true">Chat</button>
-    <button class="tab" data-tab="facts" role="tab" aria-selected="false">Facts</button>
-    <button class="tab" data-tab="entities" role="tab" aria-selected="false">Entities</button>
-    <button class="tab obsidian-tab" data-tab="obsidian" role="tab" aria-selected="false">Documents<span id="obs-edit-alert" hidden aria-label="Obsidian edit/delete mode active" title="Obsidian edit/delete mode active"></span></button>
-    <button class="tab" data-tab="satellites" role="tab" aria-selected="false">Satellites</button>
-    <button id="llm-alert" type="button" hidden aria-label="Remote language model unreachable"
-            title="Remote language model unreachable — running in regex / fast-path mode only. Check the OpenAI endpoint and model in settings. Click to show details.">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
-    </button>
-  </nav>
+  </div>
 
   <main>
-    <section id="chat" class="view">
-      <div id="conversation-controls" class="conversation-controls">
-        <button type="button" id="conversation-menu-button" class="conversation-menu-button" aria-label="Conversation options" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="6" r="1.7"/><circle cx="12" cy="12" r="1.7"/><circle cx="12" cy="18" r="1.7"/></svg></button>
-        <div id="conversation-menu" class="conversation-popover" hidden>
-          <button type="button" id="conversation-save">Save conversation</button>
-          <button type="button" id="conversation-clear">Clear conversation</button>
-          <button type="button" id="conversation-list-open">Saved conversations</button>
+    <section id="chat" class="view" aria-labelledby="chat-title">
+      <div class="chat-inner">
+        <h1 id="chat-title" tabindex="-1">New chat</h1>
+        <p id="exclusive-chat-notice" role="status" hidden></p>
+        <div id="learn-cards" hidden>
+          <section class="learn-card" aria-labelledby="learn-session-title">
+            <h2 id="learn-session-title">Language practice</h2>
+            <p id="learn-settings"></p>
+            <p id="learn-state"></p>
+            <div class="learn-actions">
+              <button id="learn-mic" class="satellite-action" type="button">Mute microphone</button>
+              <button id="learn-retry" class="satellite-action" type="button" hidden>Retry prompt</button>
+              <button id="learn-stop" class="satellite-action quiet" type="button">Stop session</button>
+            </div>
+            <p id="learn-status" role="status"></p>
+          </section>
+          <section class="learn-card" aria-labelledby="learn-progress-title">
+            <h2 id="learn-progress-title">Progress</h2>
+            <p id="learn-progress"></p>
+          </section>
         </div>
-        <div id="conversation-list" class="conversation-popover conversation-list" hidden>
-          <h2>Saved conversations</h2>
-          <form id="conversation-search-form" role="search">
-            <input id="conversation-search" type="search" maxlength="500" placeholder="Search by meaning…" aria-label="Search saved conversations">
-            <button type="submit">Search</button>
-            <button type="button" id="conversation-search-clear">Clear</button>
-          </form>
-          <div id="conversation-items" class="conversation-items"></div>
-          <button type="button" id="conversation-more" hidden>Load more</button>
-          <p id="conversation-list-status" role="status"></p>
-        </div>
-      </div>
-      <p id="conversation-context-hint" class="conversation-context-hint">The assistant uses a limited working context; older visible messages may not be remembered.</p>
-      <p id="conversation-status" class="conversation-status" role="status" aria-live="polite" hidden></p>
-      <div class="empty" id="empty">
-        <div class="logo-lg"><img src="/logo.png" alt=""></div>
-        <p class="wake-hint" id="wake-hint" hidden></p>
-        <p>Use <b>Conversation</b> for hands-free chat without a wakeword. If rooms are available, choose this device's room when prompted so home commands target the right place.</p>
+        <div id="messages"></div>
+        <p id="conversation-status" class="conversation-status" role="status" hidden></p>
       </div>
     </section>
 
@@ -186,16 +229,19 @@
   </main>
 
   <dialog id="sat-setup" class="sat-setup" aria-labelledby="sat-setup-title">
-    <h2 id="sat-setup-title">Set up Waveshare via USB</h2>
-    <p>For the <strong>ESP32-S3 Touch LCD 1.85C Box Rev 2</strong> only. Connect the board by USB. Setup requires a dashboard password and a signed-in session; enable one in Settings → Security if needed.</p>
+    <h2 id="sat-setup-title">Set up satellite via USB</h2>
+    <p>Select your hardware below. Setup requires a dashboard password and a signed-in session; enable one in Settings → Security if needed.</p>
     <p class="sat-setup-warning"><strong>Migration:</strong> all existing tokenless satellites must be reprovisioned when mandatory authentication is enabled. Registered token-bearing devices remain supported. Keep USB access for recovery.</p>
     <p id="sat-setup-support" role="status"></p>
     <p>For a private or self-signed certificate, install the server's public CA certificate in your browser or operating system trust store, then open the dashboard at the matching HTTPS hostname. Never paste a private key.</p>
     <p>WebSerial unavailable? <a href="/static/satellite-usb-cli.txt" target="_blank" rel="noopener">Use the interactive USB CLI fallback</a>.</p>
-    <p>The browser will ask you to choose a USB device. Look for <strong>Espressif USB JTAG/serial</strong> and disconnect other ESP32 boards if unsure. Only select the Waveshare Rev 2: the USB identifier alone cannot distinguish it from other ESP32 devices.</p>
+    <p>The browser will ask you to choose a USB device. Look for <strong>Espressif USB JTAG/serial</strong> and disconnect other ESP32 boards if unsure. The USB identifier cannot identify the board: verify that it matches your hardware selection.</p>
     <form id="sat-setup-form" autocomplete="off">
       <fieldset id="sat-setup-fields">
         <legend>Device and network</legend>
+        <label>Satellite hardware <select name="board"><option value="waveshare">Waveshare Touch LCD 1.85C Box Rev 2 (16 MB)</option><option value="respeaker-lite">ReSpeaker Lite with XIAO ESP32-S3 (8 MB)</option></select></label>
+        <p id="sat-setup-board-note">Only for boards marked Rev 2.0, not Rev 1.</p>
+        <label id="sat-setup-xmos" class="sat-setup-check" hidden><input name="xmos_factory" type="checkbox"> My ReSpeaker XMOS has factory 16 kHz I2S firmware. I connected the XIAO USB port, not the XMOS audio/DFU port. This step replaces XIAO firmware only.</label>
         <div class="sat-setup-grid">
           <label>Device location <input name="device_location" list="sat-setup-areas" required maxlength="64" placeholder="Choose an area or enter a location"><datalist id="sat-setup-areas"></datalist></label>
           <label>Wi-Fi network <input name="wifi_ssid" list="sat-setup-networks" required maxlength="32" placeholder="Choose or type a network"><datalist id="sat-setup-networks"></datalist></label>
@@ -233,8 +279,20 @@
 
 
   <footer id="chat-footer">
+    <div id="attachment-draft" class="attachment-draft" hidden>
+      <img id="attachment-preview" alt="">
+      <div>
+        <span id="attachment-name"></span>
+        <small id="attachment-destination" hidden>Sent to the external AI endpoint, which must support images.</small>
+      </div>
+      <button id="attachment-remove" type="button" aria-label="Remove attached image" title="Remove attached image">×</button>
+    </div>
     <form id="form">
-      <textarea id="input" rows="1" placeholder="Message Fulloch…" autocomplete="off"></textarea>
+      <input id="attachment-file" type="file" accept="image/png,image/jpeg,.png,.jpg,.jpeg" hidden>
+      <button class="attach" id="attachment-add" type="button" aria-label="Attach an image" title="Attach an image" disabled hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+      </button>
+      <textarea id="input" rows="1" aria-label="Message Fulloch" placeholder="Message Fulloch…" autocomplete="off"></textarea>
       <div class="chat-actions">
         <button class="send" id="send" type="submit" aria-label="Send">
           <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -242,28 +300,59 @@
           </svg>
         </button>
         <button class="satellite" id="satellite-btn" type="button"
-                aria-label="Voice mode — click to connect or disconnect the mic"
-                title="Voice mode — click to connect/disconnect the mic">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
+                aria-label="Voice conversation" aria-pressed="false" title="Start voice conversation">
+          <svg class="voice-waveform" viewBox="0 0 24 24" aria-hidden="true">
             <rect x="1"  y="9"  width="3" height="6"  rx="1.5"/>
             <rect x="6"  y="6"  width="3" height="12" rx="1.5"/>
             <rect x="11" y="3"  width="3" height="18" rx="1.5"/>
             <rect x="16" y="6"  width="3" height="12" rx="1.5"/>
             <rect x="21" y="9"  width="3" height="6"  rx="1.5"/>
           </svg>
-        </button>
-        <button class="sat-toggle" id="conversation-mode-toggle" type="button" aria-pressed="false"
-                aria-label="Conversation mode — full-duplex voice without a wakeword"
-                title="Conversation mode — full-duplex voice without a wakeword">
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="M18.6 6.62c-1.44 0-2.8.56-3.77 1.53L12 10.66 9.17 8.15c-.97-.97-2.33-1.53-3.77-1.53C2.55 6.62 0 9.17 0 12.31s2.55 5.69 5.4 5.69c1.44 0 2.8-.56 3.77-1.53L12 13.96l2.83 2.51c.97.97 2.33 1.53 3.77 1.53 2.85 0 5.4-2.55 5.4-5.69s-2.55-5.69-5.4-5.69zM5.4 15.5c-1.71 0-3.1-1.43-3.1-3.19 0-1.76 1.39-3.19 3.1-3.19.86 0 1.68.34 2.29.95l2.4 2.24-2.4 2.24c-.61.61-1.43.95-2.29.95zm13.2 0c-.86 0-1.68-.34-2.29-.95L13.91 12l2.4-2.24c.61-.61 1.43-.95 2.29-.95 1.71 0 3.1 1.43 3.1 3.19 0 1.76-1.39 3.19-3.1 3.19z"/>
+          <svg class="voice-stop" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="5" y="5" width="14" height="14" rx="2"/>
           </svg>
         </button>
-        <button class="sat-area-pill" id="sat-area-pill" type="button"
-                aria-label="Change this device's room" title="Change this device's room"></button>
       </div>
     </form>
   </footer>
+  </div>
 </div>
+<dialog id="learn-setup" class="location-picker learn-setup" aria-labelledby="learn-setup-title">
+  <h2 id="learn-setup-title">Practise a language</h2>
+  <form id="learn-form">
+    <label>Primary language
+      <select name="primary" required>
+        <option value="">Choose a language</option><option value="en">English</option>
+        <option value="de">German</option><option value="fr">French</option>
+      </select>
+    </label>
+    <label>Learning language
+      <select name="target" required>
+        <option value="">Choose a language</option><option value="en">English</option>
+        <option value="de">German</option><option value="fr">French</option>
+      </select>
+    </label>
+    <label>Level
+      <select name="level"><option value="beginner">Beginner</option>
+        <option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select>
+    </label>
+    <label>Correction style
+      <select name="correction"><option value="important">Important mistakes</option>
+        <option value="requested">Only when asked</option></select>
+    </label>
+    <p>Learning mode temporarily disables other voice satellites and chat in other browser sessions until the learning session ends.</p>
+    <p id="learn-setup-status" role="status"></p>
+    <div class="learn-actions">
+      <button id="learn-cancel" class="satellite-action quiet" type="button">Cancel</button>
+      <button id="learn-continue" class="satellite-action" type="submit">Continue</button>
+    </div>
+  </form>
+</dialog>
+<dialog id="location-picker" class="location-picker" aria-labelledby="location-heading" closedby="any">
+  <h2 id="location-heading">Device location</h2>
+  <p id="location-status" role="status"></p>
+  <div id="location-choices"></div>
+  <form method="dialog"><button type="submit">Close</button></form>
+</dialog>
 </body>
 </html>

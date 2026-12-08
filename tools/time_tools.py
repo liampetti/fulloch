@@ -8,6 +8,7 @@ from typing import Dict, Optional
 
 import utils.local_time as _local_time
 from core.satellite_context import (
+    current_conversation_id,
     current_timer_response_intents_dir,
     current_timer_response_language,
 )
@@ -53,7 +54,7 @@ def _timer_artifact() -> dict:
     """Return the bounded, UI-only timer state without changing spoken text."""
     now = time.time()
     with _timers_lock:
-        timers = list(active_timers.items())
+        timers = list(_chat_timers().items())
     entries = []
     for timer_id, timer in timers[:MAX_ACTIVE_TIMERS]:
         ends_at = timer.start_time + timer.interval
@@ -67,6 +68,13 @@ def _timer_artifact() -> dict:
             }
         )
     return {"type": "timers", "timers": entries}
+
+
+def _chat_timers() -> dict:
+    """Return a snapshot of the current chat's timers with the lock held."""
+    chat_id = current_conversation_id.get()
+    return {key: timer for key, timer in active_timers.items()
+            if getattr(timer, "conversation_id", None) == chat_id}
 
 
 def _year_words(y: int) -> str:
@@ -168,11 +176,14 @@ def start_countdown(duration: str, message: Optional[str] = None) -> str:
         message:  Optional reminder text spoken after the beeps fire.
     """
 
-    def on_timer_complete(timer_id: str, reminder: Optional[str], language: str, intents_dir: str):
+    def on_timer_complete(timer_id, reminder, language, intents_dir, chat_id, generation):
         from core.satellite_context import current_response_intents_dir, current_response_language
 
         with _timers_lock:
-            active_timers.pop(timer_id, None)
+            timer = active_timers.get(timer_id)
+            if timer is None or timer.args[-1] is not generation:
+                return
+            del active_timers[timer_id]
         text = reminder or "Your timer is up."
         if not reminder and language != "en":
             try:
@@ -184,6 +195,7 @@ def start_countdown(duration: str, message: Optional[str] = None) -> str:
         if _speak_proactive:
             language_token = current_response_language.set(language)
             directory_token = current_response_intents_dir.set(intents_dir)
+            chat_token = current_conversation_id.set(chat_id)
             try:
                 _speak_proactive(text, alarm=True)
             except Exception as e:
@@ -191,6 +203,7 @@ def start_countdown(duration: str, message: Optional[str] = None) -> str:
 
                 logging.getLogger(__name__).warning(f"Timer speak failed: {e}")
             finally:
+                current_conversation_id.reset(chat_token)
                 current_response_intents_dir.reset(directory_token)
                 current_response_language.reset(language_token)
 
@@ -205,12 +218,16 @@ def start_countdown(duration: str, message: Optional[str] = None) -> str:
             timer_id = f"timer_{time.monotonic_ns()}"
             language = current_timer_response_language.get()
             intents_dir = current_timer_response_intents_dir.get()
-            timer = threading.Timer(seconds, on_timer_complete, args=[timer_id, message, language, intents_dir])
+            chat_id = current_conversation_id.get()
+            timer = threading.Timer(
+                seconds, on_timer_complete, args=[timer_id, message, language, intents_dir, chat_id, object()],
+            )
             timer.daemon = True
             timer.start_time = time.time()
             timer.reminder = message
             # Persist on the timer itself: its thread has a different context.
             timer.response_language = language
+            timer.conversation_id = chat_id
             active_timers[timer_id] = timer
             timer.start()
 
@@ -238,14 +255,15 @@ def cancel_timer(timer_id: Optional[str] = None) -> str:
         Confirmation message
     """
     with _timers_lock:
+        timers = _chat_timers()
         if timer_id is None:
-            if not active_timers:
+            if not timers:
                 return OutcomeText("No active timers", success=False, code="no_active_timers")
-            if len(active_timers) > 1:
+            if len(timers) > 1:
                 return OutcomeText("Multiple timers are active. Say cancel timer followed by its ID.",
                                    success=False, code="ambiguous_timer")
-            timer_id = next(iter(active_timers))
-        timer = active_timers.pop(timer_id, None)
+            timer_id = next(iter(timers))
+        timer = active_timers.pop(timer_id) if timer_id in timers else None
     if timer is not None:
         timer.cancel()
         return OutcomeText(f"Timer {timer_id} cancelled", success=True, code="timer_cancelled",
@@ -266,17 +284,20 @@ def extend_timer(timer_id: str, duration: str) -> str:
     except ValueError as exc:
         return OutcomeText(f"Error: {exc}", success=False, code="invalid_duration")
     with _timers_lock:
-        timer = active_timers.get(timer_id)
+        timer = _chat_timers().get(timer_id)
         if timer is None:
             return OutcomeText(f"Timer {timer_id} not found", success=False, code="timer_not_found",
                                values={"timer_id": timer_id})
         remaining = max(0, timer.interval - (time.time() - timer.start_time))
         timer.cancel()
-        extended = threading.Timer(remaining + seconds, timer.function, args=timer.args)
+        args = [*timer.args[:-1], object()] if hasattr(timer, "conversation_id") else timer.args
+        extended = threading.Timer(remaining + seconds, timer.function, args=args)
         extended.daemon = True
         extended.start_time = time.time()
         extended.reminder = getattr(timer, "reminder", None)
         extended.response_language = getattr(timer, "response_language", "en")
+        if hasattr(timer, "conversation_id"):
+            extended.conversation_id = timer.conversation_id
         active_timers[timer_id] = extended
         extended.start()
     return OutcomeText(f"Timer {timer_id} extended by {duration}", success=True, code="timer_extended",
@@ -315,7 +336,7 @@ def get_timer_status(timer_id: Optional[str] = None) -> str:
             return f"{remaining} seconds"
 
     with _timers_lock:
-        timers = dict(active_timers)
+        timers = _chat_timers()
     if not timers:
         return OutcomeText("No active timers", success=True, code="no_active_timers", values={"timers": []})
 

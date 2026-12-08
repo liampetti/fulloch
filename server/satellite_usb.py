@@ -1,4 +1,4 @@
-"""Validated public flash artifacts for the Waveshare Rev 2 USB deployment."""
+"""Validated, board-specific public flash artifacts for USB deployment."""
 
 import hashlib
 import json
@@ -18,11 +18,19 @@ _IMAGES = (
     ("application.bin", 0x20000, 0x300000),
 )
 DEFAULT_RELEASE = Path(__file__).parent / "firmware" / "waveshare-rev2" / "2"
+RESPEAKER_RELEASE = Path(__file__).parent / "firmware" / "respeaker-lite" / "1"
+BOARD_PROFILES = {
+    "waveshare": ("waveshare_touch_lcd_185c_box_rev2", 0x1000000),
+    "respeaker-lite": ("respeaker_lite", 0x800000),
+}
 
 
-def load_release(directory: Path = DEFAULT_RELEASE) -> tuple[dict, dict[str, bytes]]:
+def load_release(directory: Path = DEFAULT_RELEASE, *, profile: str = "waveshare") -> tuple[dict, dict[str, bytes]]:
     """Load and validate a release once; returned bytes cannot change between checks and use."""
     directory = Path(directory)
+    if profile not in BOARD_PROFILES:
+        raise ArtifactError("unsupported board profile")
+    board, flash_size = BOARD_PROFILES[profile]
     try:
         with (directory / "manifest.json").open("rb") as source:
             raw = source.read(16385)
@@ -43,9 +51,9 @@ def load_release(directory: Path = DEFAULT_RELEASE) -> tuple[dict, dict[str, byt
         if (
             type(manifest["schema_version"]) is not int
             or manifest["schema_version"] != 1
-            or manifest["board"] != "waveshare_touch_lcd_185c_box_rev2"
+            or manifest["board"] != board
             or type(manifest["flash_size"]) is not int
-            or manifest["flash_size"] != 0x1000000
+            or manifest["flash_size"] != flash_size
             or not isinstance(version, str)
             or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,30}", version)
             or not isinstance(nvs, dict)
@@ -53,7 +61,7 @@ def load_release(directory: Path = DEFAULT_RELEASE) -> tuple[dict, dict[str, byt
             or any(type(value) is not int for value in nvs.values())
             or nvs != {"offset": 0x9000, "size": 0x10000, "bundle_schema_version": 1}
         ):
-            raise ArtifactError("firmware manifest is not a supported Rev 2 release")
+            raise ArtifactError("firmware manifest is not a supported board release")
         images = manifest["images"]
         if not isinstance(images, list) or len(images) != len(_IMAGES):
             raise ArtifactError("firmware manifest has an invalid image list")
@@ -85,17 +93,20 @@ def load_release(directory: Path = DEFAULT_RELEASE) -> tuple[dict, dict[str, byt
             if magic != 0x50AA:
                 break
             partitions[name.split(b"\0", 1)[0]] = (typ, subtype, offset, size)
+            if offset + size > flash_size:
+                raise ArtifactError("firmware partition exceeds board flash size")
         if (
             partitions.get(b"nvs") != (1, 2, 0x9000, 0x10000)
             or partitions.get(b"otadata") != (1, 0, 0x19000, 0x2000)
             or partitions.get(b"factory") != (0, 0, 0x20000, 0x300000)
         ):
-            raise ArtifactError("firmware partition table does not match the Rev 2 flash layout")
+            raise ArtifactError("firmware partition table does not match the board flash layout")
         app = contents["application.bin"]
         # Release 1 relabels the original 0.1.0 image without modifying its
         # integrity-protected binary. Later releases must match exactly.
         legacy_v1 = (
-            version == "1"
+            profile == "waveshare"
+            and version == "1"
             and hashlib.sha256(app).hexdigest()
             == "9ed6a9d985effa0fb9b83a19318a2a4e97215f0c3a258a0d31adf5ae65a89050"
             and app[48:80].split(b"\0", 1)[0] == b"0.1.0"
@@ -110,4 +121,12 @@ def load_release(directory: Path = DEFAULT_RELEASE) -> tuple[dict, dict[str, byt
     except ArtifactError:
         raise
     except (OSError, ValueError, TypeError, KeyError, struct.error) as error:
-        raise ArtifactError("cannot load the installed Rev 2 firmware release") from error
+        raise ArtifactError("cannot load the installed board firmware release") from error
+
+
+def load_profile_release(profile: str) -> tuple[dict, dict[str, bytes]]:
+    if profile == "waveshare":
+        return load_release()
+    if profile == "respeaker-lite":
+        return load_release(RESPEAKER_RELEASE, profile=profile)
+    raise ArtifactError("unsupported board profile")

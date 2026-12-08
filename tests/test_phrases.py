@@ -1,9 +1,5 @@
 """Hand-authored acknowledgements stay concise and unambiguous."""
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from utils.phrases import ACK_CACHE_ATTRS, ACK_PHRASES  # noqa: E402
 

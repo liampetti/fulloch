@@ -5,7 +5,10 @@ must never be visible to (or suppress/trigger) satellite B's own barge-in,
 follow-up, or self-echo checks.
 """
 
+import queue
 from unittest.mock import MagicMock, patch
+
+import pytest
 
 from core.satellite import SatelliteSession
 from utils.phrases import BUSY_PHRASES
@@ -199,3 +202,31 @@ class TestDisconnectMidTurnReleasesArbiter:
 
         assert a._turn_arbiter.owner is None
         assert a._turn_arbiter.try_acquire("sat-b") is True
+
+    def test_disconnect_between_lookup_and_claim_does_not_leave_a_stale_owner(self, monkeypatch):
+        a = _make_assistant()
+        sat = _connect(a, "sat-a", chunk_q=queue.Queue())
+        acquire = a._turn_arbiter.try_acquire
+
+        def disconnect_then_acquire(owner):
+            a.disconnect_satellite(owner)
+            return acquire(owner)
+
+        monkeypatch.setattr(a._turn_arbiter, "try_acquire", disconnect_then_acquire)
+        a._start_turn("Example request", satellite_id=sat.id)
+        if sat.turn_thread is not None:
+            sat.turn_thread.join(timeout=2.0)
+            assert not sat.turn_thread.is_alive()
+        assert acquire("sat-b")
+
+    def test_failed_worker_start_releases_turn(self):
+        a = _make_assistant()
+        sat = _connect(a, "sat-a")
+        with patch("core.assistant.threading.Thread.start", side_effect=RuntimeError("start failed")):
+            with pytest.raises(RuntimeError, match="start failed"):
+                a._start_turn("Example request", satellite_id=sat.id)
+
+        assert not sat.turn_active
+        assert sat.active_session is None
+        assert sat.turn_thread is None
+        assert a._turn_arbiter.try_acquire("sat-b")

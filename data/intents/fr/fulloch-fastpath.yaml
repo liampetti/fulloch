@@ -32,6 +32,10 @@ commands:
   - {operation: cover_close, pattern: '\s*ferme\s+(?:la\s+|le\s+|les\s+)?(?P<name>.+?)\s*[?.!]*\s*'}
   - {operation: toggle, pattern: '\s*bascule\s+(?:la\s+|le\s+)?(?P<name>.+?)\s*[?.!]*\s*'}
   - {operation: light_color, value: red, pattern: '\s*mets\s+(?:la\s+|le\s+)?(?P<name>.+?)\s+en\s+rouge\s*[?.!]*\s*'}
+  - {operation: light_color, value: blue, pattern: '\s*mets\s+(?:la\s+|le\s+)?(?P<name>.+?)\s+en\s+bleu\s*[?.!]*\s*'}
+  - {operation: light_color, value: green, pattern: '\s*mets\s+(?:la\s+|le\s+)?(?P<name>.+?)\s+en\s+vert\s*[?.!]*\s*'}
+  - {operation: light_color, value: yellow, pattern: '\s*mets\s+(?:la\s+|le\s+)?(?P<name>.+?)\s+en\s+jaune\s*[?.!]*\s*'}
+  - {operation: light_color, value: white, pattern: '\s*mets\s+(?:la\s+|le\s+)?(?P<name>.+?)\s+en\s+blanc\s*[?.!]*\s*'}
   - {operation: area_lights_on, pattern: '\s*quelles lumières sont allumées dans (?:la\s+|le\s+)?(?P<area>.+?)\s*[?.!]*\s*'}
   - {operation: area_lights_off, pattern: '\s*quelles lumières sont éteintes dans (?:la\s+|le\s+)?(?P<area>.+?)\s*[?.!]*\s*'}
   - {operation: deep_think, pattern: '\s*réfléchis\s+(?:bien\s+)?(?:à|sur)\s+(?P<topic>.+?)\s*[?.!]*\s*'}

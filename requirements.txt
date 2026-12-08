@@ -30,7 +30,10 @@ python-dateutil==2.9.0.post0
 Babel==2.17.0                # CLDR territory, currency, and timezone metadata for locale defaults
 
 # Dashboard (text chat UI) + setup wizard / settings console
+srptools==2.0.0               # mobile pairing SRP exchange
 fastapi==0.128.0
+python-multipart==0.0.33        # dashboard attachment uploads
+Pillow==12.3.0                 # validate and normalize image attachments
 uvicorn==0.38.0
 websockets==15.0.1
 beautifulsoup4==4.14.2

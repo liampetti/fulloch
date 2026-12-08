@@ -15,9 +15,10 @@ logger = logging.getLogger(__name__)
 class AsrInput:
     """A queued audio buffer with an optional per-call ASR context override."""
 
-    def __init__(self, pcm: np.ndarray, context: Optional[str] = None):
+    def __init__(self, pcm: np.ndarray, context: Optional[str] = None, *, auto_language=False):
         self.pcm = pcm
         self.context = context
+        self.auto_language = auto_language
 
 ASR_MODEL_NAME = "Qwen/Qwen3-ASR-1.7B"
 SAMPLE_RATE = 16000  # Qwen3-ASR standard sample rate
@@ -68,10 +69,11 @@ class QwenASRPipelineWrapper:
 
     def _stream(self, audio_input: Generator) -> Generator:
         """Yield transcriptions without making ``__call__`` a generator itself."""
-        lang_kwargs = {"language": self.language} if self.language else {}
         for chunk in audio_input:
             if chunk is None:
                 continue
+            language = None if isinstance(chunk, AsrInput) and chunk.auto_language else self.language
+            lang_kwargs = {"language": language} if language else {}
             context = self.context if not isinstance(chunk, AsrInput) or chunk.context is None else chunk.context
             if isinstance(chunk, AsrInput):
                 chunk = chunk.pcm
@@ -214,4 +216,7 @@ def stream_generator(
             candidate_expiration_sink["value"] = candidate_expires_at
         if guarded_pause_sink is not None:
             guarded_pause_sink["flag"] = guarded_pause
-        yield AsrInput(buf, verification_context) if kws_candidate else buf
+        if satellite_id and satellite_id.startswith("learn:"):
+            yield AsrInput(buf, "", auto_language=True)
+        else:
+            yield AsrInput(buf, verification_context) if kws_candidate else buf

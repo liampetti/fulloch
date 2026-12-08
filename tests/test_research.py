@@ -180,13 +180,14 @@ def test_arxiv_rate_limit_is_not_retried_and_falls_back_to_another_provider(monk
 ])
 def test_paper_capabilities_require_academic_intent_not_generic_research(task, allowed, monkeypatch):
     _module(monkeypatch)
-    from tools.thinking_playbooks import scoped_capabilities
+    from core.deep_think import Reporter
 
-    selected = scoped_capabilities(task, {"search_papers", "get_paper_detail", "external_information", "new_read_tool"})
+    reporter = Reporter(None)
+    reporter.capabilities = dict.fromkeys(("search_papers", "external_information"))
+    reporter.listing = None
+    selected = reporter.scope_tools(task)
 
-    assert ("search_papers" in selected) is allowed
-    assert ("get_paper_detail" in selected) is allowed
-    assert {"external_information", "new_read_tool"} <= selected
+    assert selected == ({"external_information", "search_papers"} if allowed else {"external_information"})
 
 
 def test_arxiv_atom_error_entry_is_not_promoted_to_a_paper(monkeypatch):

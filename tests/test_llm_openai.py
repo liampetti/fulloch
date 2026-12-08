@@ -1,13 +1,9 @@
 """OpenAI-compatible remote LLM backend and graceful degradation."""
 
 import json
-import sys
 import types
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 pytest.importorskip("openai")
 pytest.importorskip("httpx")
@@ -70,7 +66,44 @@ def test_json_mode_sends_gbnf_grammar():
     out = c.generate(user_prompt="hi", grammar=llm_openai.AGENT_JSON_SENTINEL)
     assert out == '{"reply":"hi"}'
     assert "response_format" not in comp.last_kwargs
-    assert "root ::=" in comp.last_kwargs["extra_body"]["grammar"]
+    grammar = comp.last_kwargs["extra_body"]["grammar"]
+    assert 'actions-array ::= "[" ws action ("," ws action){0,2} "]" ws' in grammar
+    assert 'args ::= "[" ws (arg-value ("," ws arg-value)*)? "]" ws' in grammar
+
+
+def test_legacy_seeded_grammar_rejects_empty_plans_without_rewriting_the_file(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FULLOCH_SEED_DIR", str(tmp_path / "missing-seed"))
+    path = tmp_path / "data" / "models" / "grammars" / "agent.gbnf"
+    path.parent.mkdir(parents=True)
+    old_rule = 'actions-array ::= "[" ws (action ("," ws action){0,2})? "]" ws'
+    original = f"root ::= actions-array\n{old_rule}\n"
+    path.write_text(original)
+    monkeypatch.setattr(llm_openai, "_gbnf_text", None)
+    monkeypatch.setattr(llm_openai, "_gbnf_load_failed", False)
+    grammar = llm_openai._load_gbnf()
+    assert 'actions-array ::= "[" ws action ("," ws action){0,2} "]" ws' in grammar
+    assert path.read_text() == original
+
+
+def test_json_mode_uses_image_grammar_instead_of_stale_volume_copy(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    seed = tmp_path / "seed"
+    monkeypatch.setenv("FULLOCH_SEED_DIR", str(seed))
+    monkeypatch.setattr(llm_openai, "_gbnf_text", None)
+    monkeypatch.setattr(llm_openai, "_gbnf_load_failed", False)
+    bundled = seed / "grammars" / "agent.gbnf"
+    bundled.parent.mkdir(parents=True)
+    bundled.write_text('root ::= "bundled"\n')
+    volume = tmp_path / "data" / "models" / "grammars" / "agent.gbnf"
+    volume.parent.mkdir(parents=True)
+    volume.write_text('root ::= "old"\n')
+
+    client, completions = _make_client(lambda k: iter([_chunk('{"reply":"hi"}')]))
+    client.generate(user_prompt="hi", grammar=llm_openai.AGENT_JSON_SENTINEL)
+
+    assert completions.last_kwargs["extra_body"]["grammar"] == bundled.read_text()
+    assert volume.read_text() == 'root ::= "old"\n'
 
 
 def test_response_schema_uses_schema_mode_without_changing_agent_grammar():
@@ -82,6 +115,18 @@ def test_response_schema_uses_schema_mode_without_changing_agent_grammar():
     assert comp.last_kwargs["response_format"]["type"] == "json_schema"
     assert comp.last_kwargs["response_format"]["json_schema"]["schema"] == schema
     assert "grammar" not in comp.last_kwargs["extra_body"]
+
+
+@pytest.mark.parametrize("context", [12_288, 32_768, 65_536])
+def test_research_output_uses_configured_context_instead_of_the_fixed_remote_ceiling(context):
+    client, completions = _make_client(lambda kwargs: iter([_chunk('{"learning":"Scoped observation."}')]))
+    client.context_tokens = context
+    requested = context - 2000
+    client.generate(user_prompt="Review retained evidence.", output_policy="research",
+                    response_schema={"type": "object"}, max_new_tokens=requested)
+    assert completions.last_kwargs["max_tokens"] == requested
+    client.generate(user_prompt="Say hello.", max_new_tokens=requested)
+    assert completions.last_kwargs["max_tokens"] == llm_openai.REMOTE_REPLY_MAX_TOKENS
 
 
 def test_response_schema_falls_back_once_to_json_object(monkeypatch):
@@ -102,6 +147,27 @@ def test_response_schema_falls_back_once_to_json_object(monkeypatch):
     assert response == '{"ok":true}'
     assert len(calls) == 2
     assert calls[1]["response_format"] == {"type": "json_object"}
+
+
+def test_schema_compatibility_retry_requires_worker_admission():
+    from openai import BadRequestError
+
+    calls, admissions = [], []
+
+    def behavior(kwargs):
+        calls.append(kwargs)
+        raise BadRequestError("unsupported schema",
+                              response=httpx.Response(400, request=httpx.Request("POST", "http://x")), body={})
+
+    def admit():
+        admissions.append(True)
+        raise RuntimeError("worker budget exhausted")
+
+    client, _ = _make_client(behavior)
+    with pytest.raises(RemoteUnreachable):
+        client.generate(user_prompt="verify", response_schema={"type": "object"}, output_policy="research",
+                        recover_on_failure=False, request_admission=admit)
+    assert len(calls) == len(admissions) == 1
 
 
 @pytest.mark.parametrize("emission,finish,expected", [

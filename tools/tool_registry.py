@@ -268,7 +268,39 @@ class ToolRegistry:
         compact signatures and handoff labels for worker-only capabilities;
         normal background callers retain full definitions.
         """
+        # Foreground-specific summaries retain routing and argument semantics;
+        # background callers still receive the tool authors' full descriptions.
+        compact_descriptions = {
+            "get_entity_history": (
+                'Past Home Assistant states, e.g. "when did I last have the heater on?" '
+                "Use recorded times; don't guess a device for personal activities. "
+                "start/end: ISO date or datetime; omit both for the last 7 days."
+            ),
+            "get_area_measurement_history": (
+                "Time-weighted temperature or humidity history for an area/floor. "
+                "period: last_week (previous 7 days) or last_night (yesterday 18:00 to today 06:00, local time). "
+                "Report source and estimated coverage; do not invent cross-room averages."
+            ),
+            "get_area_measurements": (
+                "Current temperature or humidity for an area, floor or outside. "
+                "Prefer the requested scope over a guessed device; reports closest or labelled sensors."
+            ),
+            "get_area_capability_states": (
+                "Live sensor states by HA device class in an area/floor or 'home': "
+                "motion, illuminance, battery, power, energy, door, connectivity. "
+                "Use get_area_measurements for temperature or humidity."
+            ),
+            "list_entities_in_area": (
+                "List existing entities in an area/floor, optionally filtered by domain; "
+                "for inventory, not live states."
+            ),
+            "external_information": (
+                "Web search for a quick current fact or an explicit search request. "
+                "Use the default conversation profile; do not search for stable general knowledge or maths."
+            ),
+        } if foreground else {}
         lines = []
+        background_names = []
         for schema in self._schemas.values():
             if names is not None and schema.name not in names:
                 continue
@@ -278,22 +310,26 @@ class ToolRegistry:
             if foreground and schema.deep_think_only:
                 # Foreground cannot execute these argument contracts: the
                 # controller hands them off to a separately scoped worker.
-                lines.append(f"- {schema.name}: background-only capability; request it through deep_think.")
+                background_names.append(schema.name)
                 continue
+            public_params = [p for p in schema.params if p.name != "report_details"]
             if foreground:
                 params = ", ".join(
-                    p.name if p.required else f"{p.name}={p.default!r}" for p in schema.params
+                    p.name if p.required else f"{p.name}={p.default!r}" for p in public_params
                 )
-                lines.append(f"- {schema.name}({params}): {' '.join(schema.description.split())}")
+                description = compact_descriptions.get(schema.name, schema.description)
+                lines.append(f"- {schema.name}({params}): {' '.join(description.split())}")
                 continue
             parts = []
-            for p in schema.params:
+            for p in public_params:
                 if p.required:
                     parts.append(p.name)
                 else:
                     parts.append(f"{p.name} (optional, default: {p.default})")
             args = f" Args: {', '.join(parts)}." if parts else ""
             lines.append(f"- {schema.name}: {schema.description}{args}")
+        if background_names:
+            lines.append("Background-only (request through deep_think): " + ", ".join(background_names) + ".")
         return "\n".join(lines)
 
 

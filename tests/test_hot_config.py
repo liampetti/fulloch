@@ -9,12 +9,9 @@ restart-only on Qwen).
 import queue
 import sys
 import types
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.audio import AudioCapture, dbfs_to_rms  # noqa: E402
 

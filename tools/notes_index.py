@@ -328,17 +328,18 @@ class NotesIndex:
     # Search
     # ------------------------------------------------------------------
 
-    def search(self, query: str, k: int = DEFAULT_TOP_K) -> List[Tuple[float, Chunk]]:
+    def search(self, query: str, k: int = DEFAULT_TOP_K, *, file_filter=None) -> List[Tuple[float, Chunk]]:
         """Return top-k (score, chunk) pairs for the query, scanning first."""
         self.scan()
         with self._lock:
-            if not self._chunks:
+            chunks = self._chunks if file_filter is None else [c for c in self._chunks if file_filter(c.file)]
+            if not chunks:
                 return []
             query_emb = self._embed([QUERY_INSTRUCTION + query])[0]
-            matrix = np.stack([c.embedding for c in self._chunks])
+            matrix = np.stack([c.embedding for c in chunks])
             scores = matrix @ query_emb
             top_idx = np.argsort(-scores)[:k]
-            return [(float(scores[i]), self._chunks[i]) for i in top_idx]
+            return [(float(scores[i]), chunks[i]) for i in top_idx]
 
     def search_documents(
         self, query: str, *, allowed_files: set[str], k: int = 50, min_score: float = 0.25,

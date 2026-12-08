@@ -1,13 +1,18 @@
 """Narrow live-fact guards guide the agent without dispatching a fast path."""
 
+from datetime import datetime, timezone
+
 import pytest
 
-from core.live_fact_guard import live_fact_requirement
+from core.live_fact_guard import date_time_conflict, live_fact_requirement
 
 
 @pytest.mark.parametrize("prompt,tools,clock_intent", [
     ("what time is it in french", ("get_current_time",), "HassGetCurrentTime"),
     ("what day is it? in german", ("get_current_time",), "HassGetCurrentDate"),
+    ("what day is tomorrow?", ("date_of",), None),
+    ("what day of the week is 2026-12-05?", ("date_of",), None),
+    ("how many days until Christmas?", ("days_between",), None),
     ("What was the news in Germany today? Tell me in German", ("external_information",), None),
     ("Was sind die neuesten Nachrichten heute? Auf Französisch", ("external_information",), None),
     ("Quelles sont les actualités aujourd'hui? En allemand", ("external_information",), None),
@@ -27,6 +32,7 @@ def test_clear_live_questions_require_relevant_tool(prompt, tools, clock_intent)
     "tell me a joke about the news", "what does the word news mean?",
     "what time is it in London", "what time is the game on today?",
     "translate the words two plus two into French", "play French music",
+    "how many days to finish the book?",
 ])
 def test_guard_does_not_expand_ambiguous_or_nonlive_requests(prompt):
     assert live_fact_requirement(prompt) is None
@@ -44,3 +50,21 @@ def test_multilingual_translated_clock_uses_existing_matcher(monkeypatch):
     requirement = live_fact_requirement("wie spät ist es auf französisch", matcher)
     assert requirement.tools == ("get_current_time",)
     assert requirement.clock_intent == "HassGetCurrentTime"
+
+
+@pytest.mark.parametrize("reply,problem", [
+    ("Tomorrow is Thursday.", "tomorrow is Saturday"),
+    ("Tomorrow is 2026-12-06.", "tomorrow is Saturday"),
+    ("The forecast is for Thursday, 5 December 2026.", "2026-12-05 is Saturday"),
+    ("Your local time is 8:25 a.m.", "09:54"),
+    ("Tomorrow, Saturday, will be cooler.", None),
+    ("As of today, the meeting is on Saturday.", None),
+    ("In London the time is 8:25 a.m.", None),
+])
+def test_calendar_guard_checks_explicit_links_without_changing_other_dates(reply, problem):
+    clock = datetime(2026, 12, 4, 9, 54, tzinfo=timezone.utc)
+    conflict = date_time_conflict(reply, "", clock)
+    if problem is None:
+        assert conflict is None
+    else:
+        assert problem in conflict

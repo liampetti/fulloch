@@ -47,6 +47,7 @@ data/research-tasks.json
 !/data/intents/*/fulloch-responses.yaml
 !/data/intents/*/fulloch-fastpath.yaml
 data/conversations.sqlite3
+data/mobile-pairing
 
 # =============================================================================
 # IDE and Editors

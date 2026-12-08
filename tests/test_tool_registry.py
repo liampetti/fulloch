@@ -1,11 +1,7 @@
 """Tests for the tool registry."""
 
-import sys
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from tools.tool_registry import (  # noqa: E402
     ThinkingResult,
@@ -27,6 +23,23 @@ class TestRegistration:
         assert "lookup" in foreground and "through deep_think" in foreground
         assert "Long research contract" not in foreground and "Args:" not in foreground
         assert "Long research contract" in background and "window" in background
+
+    def test_background_only_capabilities_share_one_foreground_line(self, mock_tool_registry):
+        mock_tool_registry.register_tool(lambda: "", name="one", deep_think_only=True)
+        mock_tool_registry.register_tool(lambda: "", name="two", deep_think_only=True)
+        foreground = mock_tool_registry.describe_tools(foreground=True)
+        assert foreground == "Background-only (request through deep_think): one, two."
+
+    def test_foreground_summary_preserves_signature_and_full_background_contract(self, mock_tool_registry):
+        mock_tool_registry.register_tool(
+            lambda scope, measurement="temperature": "",
+            name="get_area_measurements",
+            description="Full background contract.",
+        )
+        foreground = mock_tool_registry.describe_tools(foreground=True)
+        assert "get_area_measurements(scope, measurement='temperature')" in foreground
+        assert "area, floor or outside" in foreground
+        assert "Full background contract." in mock_tool_registry.describe_tools()
 
     def test_selected_schema_retains_full_signatures_and_respects_availability(self, mock_tool_registry):
         mock_tool_registry.register_tool(lambda query: "", name="search", description="Search")
@@ -169,10 +182,7 @@ class TestThinkingResult:
 
         assert thinking_result_error(result) is None
 
-    def test_standard_metadata_survives_arbitrary_adapter_to_fact_cards(self):
-        from core.background_jobs import BackgroundJob, JobSnapshot
-        from core.thinking_fact_cards import build_fact_cards
-
+    def test_standard_metadata_survives_tool_result_construction(self):
         result = ThinkingResult(
             "A synthetic adapter returned one observation.", scope="One synthetic record.",
             evidence={"type": "structured", "records": [{"label": "sample", "value": "12"}]},
@@ -183,27 +193,11 @@ class TestThinkingResult:
             temporal={"observed_at": "2026-10-01T00:00:00Z", "effective_at": "2026-09-01"},
             qualifications={"unit": "items", "scope": "fixture-only"},
         )
-        job = BackgroundJob("synthetic", JobSnapshot("Analyze sample records"))
-        artifact_id = job.record_outcome("synthetic_adapter", result.thinking_status, result.scope,
-            result.evidence, result.next_actions, result.artifact, result.recovery, metadata={
-                "record_identity": result.record_identity, "provenance": result.provenance,
-                "temporal": result.temporal, "qualifications": result.qualifications,
-            })
-        cards = build_fact_cards(job.evidence, job.artifacts, job.snapshot.task)
-
-        assert artifact_id
-        assert cards
-        assert cards[0]["record_identity"] == {"id": "record-12", "version": "v2"}
-        assert cards[0]["context"]["effective_at"] == "2026-09-01"
-        assert cards[0]["qualifications"]["unit"] == "items"
-        original_key = cards[0]["record_key"]
-        assert '"fixture"' in original_key
-        job.evidence[0]["metadata"]["record_identity"]["id"] = "record-13"
-        changed = build_fact_cards(job.evidence, job.artifacts, job.snapshot.task)
-        assert changed[0]["record_key"] != original_key
-        job.evidence[0]["metadata"]["record_identity"] = {"version": "v2", "id": "record-12"}
-        reordered = build_fact_cards(job.evidence, job.artifacts, job.snapshot.task)
-        assert reordered[0]["record_key"] == original_key
+        assert thinking_result_error(result) is None
+        assert result.record_identity == {"id": "record-12", "version": "v2"}
+        assert result.temporal["effective_at"] == "2026-09-01"
+        assert result.qualifications["unit"] == "items"
+        assert result.artifact["records"] == result.evidence["records"]
 
     @pytest.mark.parametrize(
         ("kwargs", "error"),

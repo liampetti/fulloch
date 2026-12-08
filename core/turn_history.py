@@ -8,7 +8,6 @@ non-reentrant turn lock themselves.
 
 import json
 import logging
-import time
 
 from .slm import ContextExhaustedError
 
@@ -23,21 +22,44 @@ COMPACTED_TOOL_TRACE_MAX_CHARS = 160
 CONTEXT_EXHAUSTED_REPLY = "I've lost some conversation context. Could you ask that again?"
 
 
+def visible_chat_messages(events):
+    """Project newest-first chat events, keeping a report link once."""
+    report_links = set()
+    for event in events:
+        role = event.get("role")
+        content = event.get("content")
+        status = event.get("status")
+        if role == "thinking" and status in ("FAILED", "CANCELLED"):
+            link = event.get("partial_artifact_link")
+            details = [event.get("stage"), event.get("error")]
+            if not isinstance(link, str) or link not in report_links:
+                details = [event.get("title") or event.get("task"), *details, link]
+            description = " — ".join(value for value in details if isinstance(value, str) and value)
+            content = f"Research job {status.lower()}: {description}"
+            role = "assistant"
+        if role not in {"user", "assistant"} or not isinstance(content, str):
+            continue
+        artifact = event.get("artifact")
+        if role == "assistant" and isinstance(artifact, dict) and artifact.get("type") == "generated_report":
+            label = "Saved partial research" if artifact.get("partial") else "Saved report"
+            summary = artifact.get("summary")
+            link = artifact.get("report_url")
+            if isinstance(link, str) and link:
+                report_links.add(link)
+            details = (artifact.get("title"), summary if summary != content else None, link)
+            content = "\n".join((content, label + ": " + " — ".join(
+                value for value in details if isinstance(value, str) and value
+            ))).strip()
+        if content.strip():
+            yield {"role": role, "content": content, "ts": event.get("ts")}
+
+
 def exhausted_reply(history: list) -> str:
     logger.warning(
         "SLM context exhausted; clearing %d history entries and apologising", len(history)
     )
     history.clear()
     return CONTEXT_EXHAUSTED_REPLY
-
-
-def reset_session(history, satellites, timeout: float) -> None:
-    most_recent = max((s.last_turn_end for s in satellites.values()), default=0.0)
-    if most_recent and history and time.monotonic() - most_recent > timeout:
-        logger.info("Session timeout (%.0fs) — clearing %d history entries", timeout, len(history))
-        history.clear()
-        for satellite in satellites.values():
-            satellite.skip_followup_self_echo = False
 
 
 def trim(history: list, maximum: int) -> None:
@@ -150,14 +172,17 @@ def fit_prompt_history(
 
 
 def shed_oldest(history: list, keep_minimum: int) -> bool:
-    """Halve over-floor history, advancing to a user boundary where possible."""
+    """Halve over-floor history while preserving the latest user request."""
     count = len(history)
     if count <= keep_minimum:
         return False
+    current_user = next((message for message in reversed(history) if message.get("role") == "user"), None)
     drop = max(2, (count - keep_minimum + 1) // 2)
     del history[:drop]
     while len(history) > keep_minimum and history[0].get("role") != "user":
         del history[0]
+    if current_user is not None and not any(message is current_user for message in history):
+        history.insert(0, current_user)
     logger.info(
         "Context overflow: shed %d oldest history entries, %d remain",
         count - len(history),

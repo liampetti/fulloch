@@ -1,11 +1,18 @@
 """Typed browser room context through HTTP, real dispatch, and HA boundaries."""
 
 import json
+from base64 import b64decode
+from io import BytesIO
+from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
+from openai import BadRequestError
+from PIL import Image, PngImagePlugin
 
+from core.llm_openai import load_openai
 from core.satellite import SatelliteSession
 from core.satellite_context import current_satellite_ha_area
 from server.dashboard import create_app
@@ -60,6 +67,73 @@ def room_chat(tmp_path, monkeypatch):
     context = AppContext(lifecycle=Lifecycle(phase=READY), assistant=assistant, config_path=str(config))
     with TestClient(create_app(context=context)) as http:
         yield http, assistant, post
+
+
+@pytest.fixture
+def screenshot():
+    buffer = BytesIO()
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text("Private", "Original metadata")
+    Image.new("RGB", (32, 32), "red").save(buffer, "PNG", pnginfo=metadata)
+    return buffer.getvalue()
+
+
+def test_image_chat_bypasses_ha_and_persists_only_metadata(room_chat, screenshot):
+    http, assistant, ha_post = room_chat
+    _, model = load_openai()
+    assistant.slm_model = model
+    assistant.llm_backend = "openai"
+    assistant.generate_conversation_title = Mock(return_value="Image question")
+    chunk = SimpleNamespace(usage=None, choices=[SimpleNamespace(
+        delta=SimpleNamespace(content="The screenshot shows a red square."), finish_reason="stop",
+    )])
+    provider_request = httpx.Request("POST", "http://model.test/v1/chat/completions")
+    provider_error = BadRequestError("Image rejected", response=httpx.Response(400, request=provider_request), body=None)
+    create = Mock(side_effect=[provider_error, iter([chunk])])
+    model._client = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=create)))
+
+    fields = {"text": "turn on lights", "ha_area": "kitchen", "conversation_revision": "0"}
+    files = {"image": ("screenshot.png", screenshot, "image/png")}
+    assert http.get("/status").json()["image_attachments"] is True
+    rejected = http.post("/chat", data=fields, files=files)
+    assert rejected.status_code == 422
+    assert http.get("/history?state=true").json()["events"] == []
+
+    result = http.post("/chat", data=fields, files=files)
+    assert result.json() == {"answer": "The screenshot shows a red square."}
+    sent = create.call_args.kwargs
+    assert "tools" not in sent and "grammar" not in sent["extra_body"]
+    question, image = sent["messages"][-1]["content"]
+    assert question == {"type": "text", "text": fields["text"]}
+    encoded = image["image_url"]["url"].removeprefix("data:image/png;base64,")
+    with Image.open(BytesIO(b64decode(encoded))) as normalized:
+        assert normalized.getpixel((0, 0)) == (255, 0, 0)
+        assert "Private" not in normalized.info
+    ha_post.assert_not_called()
+    events = http.get("/history?state=true").json()["events"]
+    assert [event["role"] for event in events] == ["user", "assistant"]
+    assert events[0]["attachment"] == {"filename": "screenshot.png", "media_type": "image/png"}
+    assert encoded not in json.dumps(events)
+
+
+def test_image_chat_rejects_unsupported_stale_or_invalid_uploads(room_chat, screenshot):
+    http, assistant, ha_post = room_chat
+    files = {"image": ("screenshot.png", screenshot, "image/png")}
+    fields = {"text": "What is this?", "conversation_revision": "0"}
+    assert http.post("/chat", data=fields, files=files).status_code == 422
+    assistant.slm_model = SimpleNamespace(image_input=True, generate=Mock())
+    assert http.post("/chat", data={**fields, "conversation_revision": "1"}, files=files).status_code == 409
+    assert http.post("/chat", data=fields, files={"image": ("fake.png", b"not a PNG", "image/png")}).status_code == 415
+    assert http.post("/chat", data=fields, files=list(files.items()) * 2).status_code == 400
+    assert http.post(
+        "/chat", data=fields, files={"image": ("too-big.png", b"x" * (9 * 1024 * 1024), "image/png")},
+    ).status_code == 413
+    tall = BytesIO()
+    Image.new("RGB", (10, 4097)).save(tall, "PNG")
+    assert http.post("/chat", data=fields, files={"image": ("tall.png", tall.getvalue(), "image/png")}).status_code == 413
+    assert http.get("/history?state=true").json()["events"] == []
+    assistant.slm_model.generate.assert_not_called()
+    ha_post.assert_not_called()
 
 
 @pytest.mark.parametrize("text,service,data", [

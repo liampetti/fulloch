@@ -17,7 +17,7 @@ import numpy as np
 
 from .inference_safety import TTS_JOB_QUEUE_MAXSIZE, InferenceWatchdog, submit_tts_job
 from .text_utils import split_sentences
-from .tts_session import TtsSession
+from .tts_session import TtsOutput, TtsSession
 from .turn_stats import TurnStats
 
 logger = logging.getLogger(__name__)
@@ -157,21 +157,11 @@ def _stream(text: str, voice: tuple[Path, str], session: Optional[TtsSession] = 
 class _Job:
     text: str
     voice: tuple[Path, str]
-    out: "queue.Queue"
+    out: TtsOutput
     session: TtsSession
 
 
 _jobs: "queue.Queue[_Job]" = queue.Queue(maxsize=TTS_JOB_QUEUE_MAXSIZE)
-
-
-def _put(out: "queue.Queue", item, session: TtsSession) -> bool:
-    while not session.cancelled:
-        try:
-            out.put(item, timeout=0.1)
-            return True
-        except queue.Full:
-            pass
-    return False
 
 
 def _worker_loop() -> None:
@@ -182,29 +172,25 @@ def _worker_loop() -> None:
                 if job.session.cancelled:
                     break
                 for chunk in _stream(fragment, job.voice, job.session):
-                    if job.session.cancelled or not _put(
-                        job.out, (chunk, SAMPLE_RATE), job.session
-                    ):
+                    if not job.out.send((chunk, SAMPLE_RATE), job.session):
                         break
+                else:
+                    continue
+                break
         except Exception as exc:  # noqa: BLE001 - preserve the shared worker after model errors
             logger.exception("Audio8 TTS synth error: %s", exc)
         finally:
-            while True:
-                try:
-                    job.out.put(None, timeout=0.1)
-                    break
-                except queue.Full:
-                    pass
+            job.out.send(None)
 
 
 threading.Thread(target=_worker_loop, daemon=True, name="audio8-tts-worker").start()
 
 
-def _submit(text: str, prompt, session: TtsSession, maxsize: int = 8) -> "queue.Queue":
+def _submit(text: str, prompt, session: TtsSession, maxsize: int = 8) -> TtsOutput:
     voice = prompt if prompt is not None else _voice
     if voice is None:
         raise RuntimeError("Audio8 TTS voice is not configured")
-    out: "queue.Queue" = queue.Queue(maxsize=maxsize)
+    out = TtsOutput(maxsize)
     submit_tts_job(_jobs, _Job(text=text, voice=voice, out=out, session=session))
     return out
 
@@ -285,8 +271,9 @@ def speak_stream(
     session.stop_event.clear()
     session.active = True
     submitted = time.monotonic()
-    out = _submit(text, prompt, session)
+    out = None
     try:
+        out = _submit(text, prompt, session)
         first = out.get()
         if stats is not None:
             stats.tts_seconds = time.monotonic() - submitted
@@ -319,6 +306,8 @@ def speak_stream(
             sink.put(("end",))
         return playback_start + total_samples / SAMPLE_RATE
     finally:
+        if out is not None:
+            out.close()
         if tts_active_event is not None:
             tts_active_event.clear()
         session.active = False

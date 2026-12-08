@@ -147,3 +147,21 @@ def test_translated_timer_duration_is_understood_by_the_local_timer_tool(matcher
 
     emission = matchers["de"].match("timer für 1 stunde und 5 minuten")
     assert _parse_duration(emission["actions"][0]["args"][0]) == 3900
+
+
+def test_bundled_spanish_commands_use_pinned_hassil(tmp_path, monkeypatch):
+    shutil.copytree(PACKS / "es", tmp_path / "es")
+    source = Path(__file__).resolve().parents[1] / "data/intents/es/fulloch-fastpath.yaml"
+    shutil.copy(source, tmp_path / "es/fulloch-fastpath.yaml")
+    monkeypatch.setattr(ha_client, "_loaded", False)
+    monkeypatch.setattr(ha_client, "HA_TOKEN", "")
+    matcher = HassilFastPath(["es"], str(tmp_path))
+    for text, intent, args in [
+        ("¿qué hora es?", "get_current_time", []),
+        ("cancela el temporizador", "cancel_timer", []),
+        ("sube el volumen", "ha_volume_up", []),
+        ("pon música", "play_song", ["music"]),
+    ]:
+        assert catch_with_hassil(text, matcher, voice=True) == {
+            "actions": [{"intent": intent, "args": args}],
+        }

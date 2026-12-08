@@ -1,9 +1,5 @@
 """Tests for `utils/completeness.py` — the early-endpoint / speculation gate."""
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from utils.completeness import (
     SPECULATION_UNSAFE_INTENTS,

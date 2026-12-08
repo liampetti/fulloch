@@ -234,8 +234,8 @@ def write_models(models: dict, path: str = DEFAULT_CONFIG_PATH) -> None:
     backend = llm.get("backend")
     if backend == "local":
         local_model = llm.get("local_model", "qwen")
-        if local_model not in {"qwen", "gemma", "ornith", "qwen27b", "custom"}:
-            raise ValueError("models.llm.local_model must be qwen, gemma, ornith, qwen27b, or custom")
+        if local_model not in {"qwen", "gemma", "ornith", "qwen27b", "qwen4", "custom"}:
+            raise ValueError("models.llm.local_model must be qwen, gemma, ornith, qwen27b, qwen4, or custom")
         if local_model == "custom":
             model = llm.get("model")
             if not isinstance(model, str) or not model.lower().endswith(".gguf"):
@@ -243,7 +243,7 @@ def write_models(models: dict, path: str = DEFAULT_CONFIG_PATH) -> None:
     elif backend == "external":
         if not isinstance(llm.get("base_url"), str) or not llm["base_url"].strip():
             raise ValueError("an external LLM needs a base_url")
-    elif backend not in {"llama", "gemma", "ornith", "qwen27b", "openai", "none", "laya"}:
+    elif backend not in {"llama", "gemma", "ornith", "qwen27b", "qwen4", "openai", "none", "laya"}:
         raise ValueError("models.llm.backend must be local, external, laya, or none")
     if "confidence_threshold" in llm and (
         not isinstance(llm["confidence_threshold"], (int, float))

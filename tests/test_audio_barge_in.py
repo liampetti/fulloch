@@ -8,10 +8,6 @@ playback makes interrupts arrive quiet, so the floor needs lowering.
 """
 
 import math
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.audio import (  # noqa: E402
     BARGE_IN_THRESHOLD_DBFS,

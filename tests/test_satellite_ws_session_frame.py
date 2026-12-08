@@ -65,6 +65,14 @@ def test_session_keeps_microphone_live_for_wakeword_barge_in():
     assert msg["half_duplex"] is False
 
 
+def test_audio_policy_updates_without_reconnecting():
+    a = _stub_assistant(barge_in="off")
+    with TestClient(create_app(a)).websocket_connect("/ws/satellite") as ws:
+        assert ws.receive_json()["half_duplex"] is True
+        a.barge_in = "wakeword"
+        assert ws.receive_json() == {"type": "audio_policy", "half_duplex": False}
+
+
 def test_disconnect_tears_down_the_same_satellite_id():
     a = _stub_assistant()
     client = TestClient(create_app(a))

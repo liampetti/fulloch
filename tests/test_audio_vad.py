@@ -8,13 +8,9 @@ runtime, the logic under test is the framing of arbitrary-length input into
 512-sample windows and the start/end transitions.
 """
 
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.vad import VAD_WINDOW_SAMPLES, VadEndpointer
 

@@ -7,13 +7,9 @@ window on one with a loudness check plus an unbiased re-transcribe. Both run
 against a bare instance — no models loaded — with the ASR pipe mocked.
 """
 
-import sys
-from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
 @pytest.fixture

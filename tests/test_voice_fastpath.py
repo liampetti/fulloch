@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1] / "data" / "intents"
 
 @pytest.fixture
 def rules():
-    return VoiceFastPath(["en", "de", "fr"], ROOT)
+    return VoiceFastPath(["en", "de", "fr", "es"], ROOT)
 
 
 @pytest.mark.parametrize("text,operation,value", [
@@ -28,6 +28,8 @@ def rules():
     ("100 prozent", "brightness", 100),
     ("hundred per cent", "brightness", 100),
     ("turn them off", "off", None),
+    ("apágalas", "off", None),
+    ("al 45 por ciento", "brightness", 45),
 ])
 def test_followups_match_pack_and_preserve_scope(rules, text, operation, value):
     context = {"scope": "area", "target": "office", "satellite_area": "kitchen", "time": time.monotonic()}

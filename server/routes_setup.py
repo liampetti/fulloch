@@ -551,9 +551,13 @@ def register_setup_routes(
 
     @app.post("/setup/test-ha")
     def setup_test_ha(req: HaTestRequest) -> JSONResponse:
+        import ssl
         import urllib.error
         import urllib.request
 
+        from core.ha_tls import ha_ca_cert
+
+        from .config_store import read_config
         from .credentials_store import get_credential
 
         url = req.url.rstrip("/") if req.url else ""
@@ -562,10 +566,12 @@ def register_setup_routes(
         # A blank field retains the saved token.
         token = req.token or get_credential("ha_token")
         try:
+            ca_cert = ha_ca_cert(read_config(context.config_path).get("home_assistant") or {})
             r = urllib.request.Request(
                 f"{url}/api/", headers={"Authorization": f"Bearer {token}"} if token else {},
             )
-            with urllib.request.urlopen(r, timeout=5) as resp:
+            options = {"context": ssl.create_default_context(cafile=ca_cert)} if ca_cert else {}
+            with urllib.request.urlopen(r, timeout=5, **options) as resp:
                 return JSONResponse({"ok": resp.status == 200, "status": resp.status})
         except urllib.error.HTTPError as e:
             return JSONResponse({"ok": False, "error": f"HTTP {e.code}"})

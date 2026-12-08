@@ -16,6 +16,7 @@ from typing import Optional
 import requests
 
 import utils.local_time as _local_tz
+from core.ha_tls import ha_ca_cert
 from core.url_utils import normalize_url
 
 from ._config import config
@@ -86,12 +87,18 @@ def _get(path: str, **kwargs) -> requests.Response:
     visible to every domain and to Spotify's HA hand-off.
     """
     kwargs.setdefault("timeout", TIMEOUT)
+    ca_cert = ha_ca_cert(HA_CONFIG)
+    if ca_cert is not None:
+        kwargs["verify"] = ca_cert
     return requests.get(f"{HA_URL}{path}", headers=_get_headers(), **kwargs)
 
 
 def _post(path: str, **kwargs) -> requests.Response:
     """POST a relative HA API path with the shared HTTP configuration."""
     kwargs.setdefault("timeout", TIMEOUT)
+    ca_cert = ha_ca_cert(HA_CONFIG)
+    if ca_cert is not None:
+        kwargs["verify"] = ca_cert
     return requests.post(f"{HA_URL}{path}", headers=_get_headers(), **kwargs)
 
 
@@ -147,12 +154,26 @@ def _fetch_entity_aliases(retries: int = _ALIAS_FETCH_RETRIES) -> Optional[tuple
     if states is None:
         return None
 
+    global _ENTITY_METADATA, _ENTITY_CAPABILITIES
     aliases: dict = {}
     aliases_multi: dict = {}
+    metadata = {}
+    capabilities = {}
     for state in states:
         entity_id = state.get("entity_id")
         if not entity_id:
             continue
+        attrs = state.get("attributes") or {}
+        metadata[entity_id] = {
+            "device_class": attrs.get("device_class"),
+            "unit_of_measurement": attrs.get("unit_of_measurement"),
+            "friendly_name": attrs.get("friendly_name") or entity_id,
+        }
+        domain = entity_id.split(".", 1)[0]
+        capabilities.setdefault(f"domain:{domain}", set()).add(entity_id)
+        device_class = attrs.get("device_class")
+        if device_class and domain in {"sensor", "binary_sensor"}:
+            capabilities.setdefault(f"{domain}:{device_class}", set()).add(entity_id)
         friendly = state.get("attributes", {}).get("friendly_name")
         # Entities without a friendly_name still need to appear in the map
         # so the role-entity autodetect (`_autodetect_weather_entity` etc.)
@@ -168,6 +189,8 @@ def _fetch_entity_aliases(retries: int = _ALIAS_FETCH_RETRIES) -> Optional[tuple
             continue
         aliases[key] = entity_id
 
+    _ENTITY_METADATA = metadata
+    _ENTITY_CAPABILITIES = capabilities
     logger.info(f"Fetched {len(aliases)} entity aliases from Home Assistant")
     return aliases, aliases_multi
 
@@ -177,6 +200,12 @@ def _fetch_entity_aliases(retries: int = _ALIAS_FETCH_RETRIES) -> Optional[tuple
 # I/O. They start empty/None and are populated once a tool actually runs.
 _ENTITY_ALIASES: dict = {}
 _ENTITY_ALIASES_MULTI: dict = {}
+# Classification metadata only; live readings are fetched on demand.
+_ENTITY_METADATA: dict = {}
+# Generic domain and sensor device-class groups, rebuilt with discovery.
+_ENTITY_CAPABILITIES: dict = {}
+# Entity-level HA label "Fulloch Preferred", not labels on a device or area.
+_PREFERRED_ENTITIES: frozenset = frozenset()
 # area_id -> display name, populated by `_fetch_area_map` in `_ensure_loaded`.
 # HA's REST API has no area/entity/device registry endpoints, so this goes
 # through `/api/template` (Jinja `areas()` / `area_name()` / `area_entities()`
@@ -256,6 +285,20 @@ def _fetch_floor_map() -> Optional[dict]:
         names = floor_ids
     logger.info(f"Fetched {len(floor_ids)} floors from Home Assistant")
     return {floor_id: (name or floor_id) for floor_id, name in zip(floor_ids, names, strict=True)}
+
+
+def _fetch_preferred_entities() -> Optional[frozenset]:
+    """Read the optional HA label; preserve the previous cache on failure."""
+    raw = _render_template('{{ label_entities("Fulloch Preferred") | list | tojson }}')
+    if raw is None:
+        return None
+    try:
+        ids = json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+    if not isinstance(ids, list) or not all(isinstance(eid, str) for eid in ids):
+        return None
+    return frozenset(ids)
 
 
 # ---------------------------------------------------------------------------
@@ -904,7 +947,7 @@ def _refresh_locked(initial: bool = False) -> bool:
     """Refresh under _load_lock, preserving each cache on fetch failure."""
     global _loaded, _ENTITY_ALIASES, _ENTITY_ALIASES_MULTI, _AREA_MAP, _FLOOR_MAP
     global _DEFAULT_WEATHER_ENTITY, SPOTIFY_ENTITY, TV_ENTITY, AVR_ENTITY
-    global CALENDAR_ENTITY, TODO_ENTITY
+    global CALENDAR_ENTITY, TODO_ENTITY, _PREFERRED_ENTITIES
     if not HA_TOKEN:
         return False
     aliases = _fetch_entity_aliases() if initial else _fetch_entity_aliases(retries=1)
@@ -912,11 +955,14 @@ def _refresh_locked(initial: bool = False) -> bool:
         return False
     areas = _fetch_area_map()
     floors = _fetch_floor_map()
+    preferred = _fetch_preferred_entities()
     _ENTITY_ALIASES, _ENTITY_ALIASES_MULTI = aliases
     if areas is not None:
         _AREA_MAP = areas
     if floors is not None:
         _FLOOR_MAP = floors
+    if preferred is not None:
+        _PREFERRED_ENTITIES = preferred
     _DEFAULT_WEATHER_ENTITY = _autodetect_weather_entity()
     SPOTIFY_ENTITY = _autodetect_spotify_entity()
     TV_ENTITY = _autodetect_tv_entity()

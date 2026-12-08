@@ -33,6 +33,7 @@ from .routes_chat import (
     ThinkingTaskRequest,
     register_chat_routes,
 )
+from .routes_mobile_management import register_mobile_management_routes
 from .routes_obsidian import register_obsidian_routes
 from .routes_satellite_provisioning import register_satellite_provisioning_routes
 from .routes_setup import (
@@ -151,7 +152,11 @@ def create_app(
     register_setup_routes(app, context, require_ready=_require_ready, static_dir=_STATIC_DIR)
     register_auth_routes(app, context)
     register_satellite_provisioning_routes(app, context)
+    register_mobile_management_routes(app, context)
     register_obsidian_routes(app, context)
+    from .mobile_https import HttpsPairing
+
+    app.mount("/mobile/pair", HttpsPairing(app, context))
     return app
 
 
@@ -198,6 +203,47 @@ def start_dashboard(
             ssl_kwargs = {"ssl_certfile": ssl_certfile, "ssl_keyfile": ssl_keyfile}
 
     app = create_app(assistant, lifecycle=lifecycle, context=context)
+    if context is not None:
+        from .config_store import read_config
+
+        try:
+            general = read_config(context.config_path).get("general") or {}
+        except Exception as error:  # noqa: BLE001 -- existing setup dashboard must still start
+            logger.warning("Mobile HTTP configuration unavailable: %s", error)
+            general = {}
+        if not isinstance(general, dict):
+            general = {}
+        if general.get("mobile_http_enabled") is True:
+            from .mobile_http_server import start_mobile_http
+
+            try:
+                mobile_port = int(general.get("mobile_http_port", 8770))
+                if not 1 <= mobile_port <= 65535:
+                    raise ValueError("invalid mobile HTTP port")
+                start_mobile_http(
+                    app, Path(context.config_path).parent / "mobile-pairing",
+                    host=general.get("mobile_http_host", "127.0.0.1"),
+                    port=mobile_port,
+                    allow_loopback=bool(ssl_kwargs),
+                )
+            except (OSError, TypeError, ValueError) as error:
+                logger.error("Mobile HTTP disabled: %s", error)
+        if ssl_kwargs and getattr(app.state, "mobile_management", None) is None:
+            from .mobile_http_server import build_mobile_http_app
+
+            try:
+                mobile_app, transactions, lock_fd = build_mobile_http_app(
+                    app, Path(context.config_path).parent / "mobile-pairing",
+                    port=8770, allow_loopback=True,
+                )
+                app.state.mobile_management = (transactions, mobile_app.credentials)
+
+                @app.on_event("shutdown")
+                def close_https_pairing():
+                    transactions.close()
+                    os.close(lock_fd)
+            except (OSError, TypeError, ValueError) as error:
+                logger.error("Mobile HTTPS pairing disabled: %s", error)
     if ssl_kwargs:
         app.state.satellite_dashboard_certificate = Path(ssl_certfile).read_text(encoding="utf-8")
         ca_path = Path(ssl_certfile).parent / "fulloch-home-ca.crt"

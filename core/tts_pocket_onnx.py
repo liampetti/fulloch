@@ -18,7 +18,7 @@ from typing import Callable, Optional
 import numpy as np
 
 from .inference_safety import TTS_JOB_QUEUE_MAXSIZE, submit_tts_job
-from .tts_session import TtsSession
+from .tts_session import TtsOutput, TtsSession
 from .turn_stats import TurnStats
 
 logger = logging.getLogger(__name__)
@@ -89,7 +89,7 @@ def _stream(text: str, voice: Path):
 class _Job:
     text: str
     voice: Path
-    out: "queue.Queue"
+    out: TtsOutput
     session: TtsSession
 
 
@@ -101,35 +101,22 @@ def _worker_loop() -> None:
         job = _jobs.get()
         try:
             for chunk in _stream(job.text, job.voice):
-                if job.session.cancelled:
+                if not job.out.send((chunk, SAMPLE_RATE), job.session):
                     break
-                # A cancelled consumer drains its queue.  Timeout rather than
-                # block forever while it is racing that drain.
-                while not job.session.cancelled:
-                    try:
-                        job.out.put((chunk, SAMPLE_RATE), timeout=0.1)
-                        break
-                    except queue.Full:
-                        pass
         except Exception as exc:  # noqa: BLE001 - must keep the shared worker alive
             logger.exception("Pocket TTS ONNX synth error: %s", exc)
         finally:
-            while True:
-                try:
-                    job.out.put(None, timeout=0.1)
-                    break
-                except queue.Full:
-                    pass
+            job.out.send(None)
 
 
 threading.Thread(target=_worker_loop, daemon=True, name="pocket-tts-onnx-worker").start()
 
 
-def _submit(text: str, prompt: Optional[Path], session: TtsSession, maxsize: int = 8) -> "queue.Queue":
+def _submit(text: str, prompt: Optional[Path], session: TtsSession, maxsize: int = 8) -> TtsOutput:
     voice = prompt or _voice
     if voice is None:
         raise RuntimeError("Pocket TTS voice is not configured")
-    out: "queue.Queue" = queue.Queue(maxsize=maxsize)
+    out = TtsOutput(maxsize)
     submit_tts_job(_jobs, _Job(text=text, voice=voice, out=out, session=session))
     return out
 
@@ -206,8 +193,9 @@ def speak_stream(text: str, prompt=None, session: Optional[TtsSession] = None,
     session.stop_event.clear()
     session.active = True
     submitted = time.monotonic()
-    out = _submit(text, prompt, session)
+    out = None
     try:
+        out = _submit(text, prompt, session)
         first = out.get()
         if stats is not None:
             stats.tts_seconds = time.monotonic() - submitted
@@ -246,4 +234,6 @@ def speak_stream(text: str, prompt=None, session: Optional[TtsSession] = None,
             if tts_active_event is not None:
                 tts_active_event.clear()
     finally:
+        if out is not None:
+            out.close()
         session.active = False

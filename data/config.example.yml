@@ -36,7 +36,7 @@ general:
   whisper_gain: 0.30             # Volume for explicit whisper/quiet requests (0.0-1.0; applies to every TTS backend).
   personality: "balanced"       # balanced | playful | calm | wry | custom; applies to every model.
   # personality_custom: "Warm and reassuring; use pauses sparingly."  # Used when personality: custom.
-  barge_in: "wakeword"           # off | wakeword — interrupt mid-response
+  barge_in: "wakeword"           # off | wakeword or 'stop' commands interrupt mid-response
   conversation_mode_default: false # exclusive full-duplex, no-wakeword session; disconnects other satellites until disabled.
   max_voice_satellites: 6         # Concurrent voice satellites; reduce on low-RAM hosts (minimum 1). Restart required.
   follow_up_time: "5s"           # wakeword-free reply window after TTS; "0s" disables.
@@ -50,27 +50,24 @@ general:
   vad_soft_endpoint_silence_ms: 100  # early-commit pause; 0 disables. Timers/area actions require an additional 150ms pause; locks and music wait for the hard endpoint.
 
   # === Dashboard ============================================================
-  dashboard_theme: "auto"       # auto | dark | light; auto follows the browser/OS preference.
+  dashboard_theme: "auto"         # auto | dark | light; auto follows the browser/OS preference.
   dashboard_show_turn_details: false # expand agent-loop and inference details for every dashboard turn.
   dashboard_port: 8765
-  dashboard_host: "127.0.0.1"    # 0.0.0.0 to expose to LAN (set a dashboard password first).
+  dashboard_host: "127.0.0.1"     # 0.0.0.0 to expose to LAN (set a dashboard password first).
   integration_api_enabled: true   # token-authenticated HTTP API for the Home Assistant integration.
   integration_api_port: 8766      # plain HTTP; uses dashboard_host as its bind address.
-  # HTTPS — both paths required, or TLS is skipped. Under Docker the files
-  # must live under ./data. A self-signed cert is generated on first install.
-  # When HTTPS is on, a tiny dispatcher fronts the same port: http://
-  # requests get a 308 redirect to https://, https:// requests are proxied
-  # through to the TLS listener — one port handles both schemes.
-  # dashboard_ssl_certfile: "./data/certs/dashboard.crt"
-  # dashboard_ssl_keyfile:  "./data/certs/dashboard.key"
-  # Obsidian desktop connects over WSS and requires an OS-trusted certificate;
-  # accepting a browser warning is not enough. On the Fulloch host, create a
-  # private CA-signed leaf with its LAN IP/name, then install ONLY the public
-  # data/certs/fulloch-home-ca.crt on every Obsidian computer:
-  #   python scripts/create_local_ca.py --force --ip 192.168.1.50
-  #   Linux: sudo cp data/certs/fulloch-home-ca.crt /usr/local/share/ca-certificates/ && sudo update-ca-certificates
-  # Restart Fulloch and Obsidian afterwards. Never copy or install
-  # data/certs/fulloch-home-ca.key.
+  mobile_http_enabled: false      # HTTP for mobile app connections, disabled by default.
+  mobile_http_host: "127.0.0.1"   # 0.0.0.0 to expose to LAN (set a dashboard password first).
+  mobile_http_port: 8770          # In the mobile app, enter the server's private IPv4 and this port. 
+  # dashboard_ssl_certfile: "./data/certs/dashboard.crt" # Optional; enable HTTPS for the dashboard and Obsidian plugin. 
+  # dashboard_ssl_keyfile:  "./data/certs/dashboard.key" # Use a valid OS-trusted certificate (not self-signed) or create a local CA.
+
+# === Experimental ===========================================================
+experimental:
+  # Set to true and restart Fulloch to show Learn in the dashboard sidebar.
+  # Practise English, German, or French by typing or with a supported voice setup.
+  # Saved practice conversations remain readable while Learn is off.
+  learn_enabled: false
 
 # === Models =================================================================
 # Omit the block to use the stack defaults. The wizard writes this block from
@@ -116,34 +113,35 @@ general:
 #     local_model: qwen          # Qwen3.5 9B MTP
 #     # local_model: gemma       # Gemma 4 12B QAT
 #     # local_model: ornith      # Ornith 1.5 9B Q4
-#     # local_model: qwen27b     # Qwen3.8 27B IQ4_XS (Max full Qwen speech stack: 32GB GPU)
+#     # local_model: qwen27b     # Qwen3.8 27B IQ4_XS
+#     # local_model: qwen4       # Qwen4 35B-A3B Q4 (Max; 36.2 GB model download)
+#     # model: "/path/to/Qwen4-35B-A3B-GGUF"  # For qwen4, optional bundle directory containing both UD-Q4_K_XL shards.
 #     # local_model: custom      # Provide `model` below for a local GGUF.
 #     # model: "/path/to/model.gguf"  # Required only when local_model: custom.
-#     # n_context: 12288         # Optional; larger contexts use more VRAM.
+#     # vision: true            # Opt in to image attachments and projector loading for local models (default off).
+#     # vision_on_cpu: false     # Local only. Encode images on CPU to save VRAM.
+#     # vision_projector: "/path/to/mmproj.gguf"  # Matching projector for a custom local model.
+#     # confidence_threshold: 0.90  # Optional for laya only; lower values accept more semantic routes.
+#     # n_context: 16384         # Default per slot for all local GGUFs; larger contexts use more VRAM.
+#                                # Per-slot window, also used in full by Deep Think (e.g. 32768 for 32K).
+#                                # Evidence intake and output reserves scale with this value; restart required.
+#                                # For external servers, configure a window the server/model actually supports.
 #     # prompt_cache_mib: 1024   # Local llama-server prompt cache in system RAM, in MiB (1024 = 1 GiB; 0 disables).
 #                                # Non-negative integer; restart required. Smaller caches may slow repeated prompts.
 #                                # This is not a cap on total RAM or GPU VRAM; Docker's --memory is separate.
 #     # generation_timeout: 90   # Per-call hard limit; a local timeout restarts llama-server.
-#     mtp: false                 # Experimental speculative decoding; enable only after benchmarking your GPU.
-#     flash_attn: false          # Experimental llama.cpp Flash Attention; enable only after stability testing.
+#     # mtp: true                # On by default for models with an MTP draft head; set false to disable.
+#     # kv_cache_type: q8_0     # Default for K and V on all local GGUFs. Alternatives: q4_0 or f16.
+#     # flash_attn: true        # On by default with quantized KV caches. Set false to use the f16 cache.
+#     # base_url: "http://localhost:8888/v1" # Required when backend: external; llama.cpp server, vLLM, Ollama, or hosted API. Use the /v1 endpoint for OpenAI-compatible servers.
+#     # model: ""                 # Optional; blank uses a single-model server's default.
+#     # connect_timeout: 0.4      # Optional; seconds to wait for a TCP connection to the external server. 0 disables.  
+#     # read_timeout: 60          # Optional; seconds to wait for a response from the external server. 0 disables.
 #
-# Local semantic commands (CPU; no free-form conversation):
-#   llm:
-#     backend: laya
-#     # confidence_threshold: 0.90  # Optional; lower values accept more semantic routes.
-#   # Optional idle gate. Omit this block (or use backend: asr) for default
-#   # always-running ASR wakeword detection, which transcribes voice activity.
-#   # Current model is v0.6 for the "Hey Atticus" wakeword, otherwise use
-#   # path for a custom wakeword model you have downloaded.
-#   # The web UI offers only Hey Atticus, Alexa and Hey Jarvis. Custom wakeword,
-#   # wakeword_pattern and all detection tuning are config-file-only options.
-#   # Other bundled classifiers (CC BY-NC-SA 4.0; non-commercial):
-#   # third_party/openwakeword-models/alexa_v0.1.onnx (general.wakeword: alexa)
-#   # third_party/openwakeword-models/hey_jarvis_v0.1.onnx (general.wakeword: hey jarvis)
 #   wakeword:
 #     backend: openwakeword
-#     model: "data/models/wakeword/hey_atticus_v0.6.onnx"
-#     threshold: 0.6            # Increase threshold to reduce false activations
+#     model: "data/models/wakeword/hey_atticus_v0.7.onnx"
+#     threshold: 0.9            # Lower for higher recall; may increase false candidates
 #     smoothing_frames: 1       # Add frames to reduce false activations
 #     cooldown_ms: 1500         # How long to wait between successive wakeword activations
 #     # verify_asr: true        # Optional explicit override. Without it, Moonshine
@@ -153,10 +151,7 @@ general:
 # External LLM (llama.cpp server / vLLM / Ollama / hosted API):
 #   llm:
 #     backend: external
-#     base_url: "http://localhost:8888/v1"
-#     model: ""                 # Optional; blank uses a single-model server's default.
-#     connect_timeout: 0.4
-#     read_timeout: 60
+
 
 # === Deliberate Thinking ====================================================
 # Always available for substantial research, planning, and comparisons. Slot
@@ -166,18 +161,6 @@ general:
 # alongside foreground conversation.
 thinking:
   server_slots: 1                 # 1 = idle jobs; 2 = foreground + background
-  fact_card_synthesis: true       # compact evidence cards; false restores raw-ledger synthesis
-
-# === MCP Servers ============================================================
-# Each server must explicitly allowlist tools the thinking worker may use.
-# `credential_key` names a secret in data/credentials.json, never a YAML value.
-# mcp:
-#   servers:
-#     paper_search:
-#       transport: streamable_http
-#       url: "https://example.invalid/mcp"
-#       tools: [search]
-#       credential_key: paper_search_api_key
 
 # Academic paper search is disabled by default. Opt in to sending paper queries
 # to Semantic Scholar, arXiv and OpenAlex (in that fallback order):
@@ -210,11 +193,14 @@ thinking:
 #
 # home_assistant:
 #   url: "http://192.168.1.50:8123"
+#   ca_cert: "/app/data/certs/fulloch-home-ca.crt" # optional private CA PEM for HA HTTPS (path inside container)
 #   timeout: 10
 #   spotify_entity: "media_player.sonos_living_room"  # default media_player; also the play_song target
 #   todo_entity: "Shopping list"   # HA todo list; auto-detected if blank
 #   calendar: "Fulloch"           # HA calendar Fulloch reads/writes reminders to
 #   reminder_poll: true            # set false if a HA automation calls fulloch.speak
+#   # To prefer a specific sensor or group helper, label the entity
+#   # "Fulloch Preferred" in Home Assistant and assign it to an area.
 
 # === Spotify (Web API search; hands URI to HA) =============================
 # No spotify: block ⇒ no play_song tool. Run scripts/spotify_auth.py once for

@@ -1,11 +1,7 @@
 """Tests for the TTS cancellation primitive."""
 
-import sys
 import threading
 import time
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.tts_session import TtsSession, parse_barge_time  # noqa: E402
 

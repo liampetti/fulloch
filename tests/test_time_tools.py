@@ -183,6 +183,39 @@ def test_empty_status_is_a_successful_query(monkeypatch):
     assert result.operation_outcome.values == {"timers": []}
 
 
+def test_timer_operations_and_alarm_use_the_originating_chat(monkeypatch):
+    from core.satellite_context import current_conversation_id
+    from tools import time_tools as timers
+
+    monkeypatch.setattr(timers.threading, "Timer", _Timer)
+    monkeypatch.setattr(timers, "active_timers", {})
+    announcements = []
+    monkeypatch.setattr(timers, "_speak_proactive", lambda *_args, **_kwargs: announcements.append(
+        current_conversation_id.get()
+    ))
+    token = current_conversation_id.set("chat-a")
+    try:
+        started = timers.start_countdown("1 minute")
+        timer_id = started.operation_outcome.values["timer_id"]
+        old = timers.active_timers[timer_id]
+        assert timers.extend_timer(timer_id, "1 minute").operation_outcome.success
+        other = current_conversation_id.set("chat-b")
+        try:
+            assert timers.get_timer_status().operation_outcome.values == {"timers": []}
+            assert not timers.cancel_timer(timer_id).operation_outcome.success
+            assert not timers.extend_timer(timer_id, "1 minute").operation_outcome.success
+            old.function(*old.args)
+            assert announcements == []
+            timer = timers.active_timers[timer_id]
+            timer.function(*timer.args)
+            assert announcements == ["chat-a"]
+            assert current_conversation_id.get() == "chat-b"
+        finally:
+            current_conversation_id.reset(other)
+    finally:
+        current_conversation_id.reset(token)
+
+
 def test_timer_limit_and_ambiguous_cancel_are_failures(monkeypatch):
     from tools import time_tools as timers
 

@@ -9,6 +9,7 @@ from pathlib import Path
 logger = logging.getLogger(__name__)
 
 DEFAULT_SEED_DIR = "/app/seed"
+_AGENT_GRAMMAR = Path("grammars/agent.gbnf")
 _SUBDIRS = (
     "models/grammars",
     "models/hub",
@@ -69,10 +70,11 @@ def _seed_response_files(data: Path, seed: Path, *, native_fallback: bool) -> No
     source_root = seed / "intents"
     if native_fallback and not source_root.is_dir():
         source_root = Path(__file__).resolve().parent.parent / "data" / "intents"
-    for language, filename in ((language, filename) for language in ("en", "fr", "de")
-                               for filename in ("fulloch-responses.yaml", "fulloch-fastpath.yaml")):
-        source = source_root / language / filename
-        target = data / "intents" / language / filename
+    sources = (source for filename in ("fulloch-responses.yaml", "fulloch-fastpath.yaml")
+               for source in source_root.glob(f"*/{filename}"))
+    for source in sources:
+        filename = source.name
+        target = data / "intents" / source.parent.name / filename
         if not source.is_file():
             continue
         if target.exists():
@@ -134,6 +136,12 @@ def _seed_https_cert(data: Path) -> None:
         logger.exception("Self-signed HTTPS cert setup failed; dashboard will serve over HTTP")
 
 
+def agent_grammar_path(models_dir: str = "./data/models") -> Path:
+    """Use the grammar shipped with the image, or the source checkout copy."""
+    bundled = Path(os.environ.get("FULLOCH_SEED_DIR", DEFAULT_SEED_DIR)) / _AGENT_GRAMMAR
+    return bundled if bundled.is_file() else Path(models_dir) / _AGENT_GRAMMAR
+
+
 def ensure_scaffolding(data_dir: str = "./data", seed_dir: str = None) -> bool:
     """Create the data subtree and seed config + grammar on first run.
 
@@ -147,10 +155,10 @@ def ensure_scaffolding(data_dir: str = "./data", seed_dir: str = None) -> bool:
     for sub in _SUBDIRS:
         (data / sub).mkdir(parents=True, exist_ok=True)
 
-    # The agent grammar can't be downloaded (it's ours), so seed it from the
-    # image. Without it, detect_setup_state would keep reporting setup-needed.
-    grammar = data / "models" / "grammars" / "agent.gbnf"
-    seed_grammar = seed / "grammars" / "agent.gbnf"
+    # Keep seeding the volume copy for older installations. Running images use
+    # their bundled grammar so upgrading or rolling back also changes the grammar.
+    grammar = data / "models" / _AGENT_GRAMMAR
+    seed_grammar = seed / _AGENT_GRAMMAR
     if not grammar.is_file() and seed_grammar.is_file():
         shutil.copy2(seed_grammar, grammar)
         logger.info("Seeded agent grammar into %s", grammar)
@@ -169,7 +177,7 @@ def ensure_scaffolding(data_dir: str = "./data", seed_dir: str = None) -> bool:
     seed_intents = seed / "intents" / "en"
     if seed_intents.is_dir():
         for src in seed_intents.glob("*.yaml"):
-            if src.name == "fulloch-responses.yaml":
+            if src.name in {"fulloch-responses.yaml", "fulloch-fastpath.yaml"}:
                 continue
             dst = data / "intents" / "en" / src.name
             if not dst.exists():

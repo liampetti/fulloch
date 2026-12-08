@@ -1,13 +1,9 @@
 """HiggsTTS.cpp process transport tests without a native runtime."""
 
 import struct
-import sys
-from pathlib import Path
 
 import numpy as np
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.higgs_worker import HiggsWorker  # noqa: E402
 

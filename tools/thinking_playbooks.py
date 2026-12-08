@@ -19,7 +19,6 @@ class ThinkingPlaybook:
     prohibited_shortcuts: tuple[str, ...] = ()
     matcher: Callable[[str], bool] | None = None
     fallback_capability: str | None = None
-    task_scoped: bool = False
 
     def applies_to(self, task: str, available_capabilities: Iterable[str]) -> bool:
         available = set(available_capabilities)
@@ -39,18 +38,6 @@ class ThinkingPlaybook:
 
 
 _PLAYBOOKS: dict[str, ThinkingPlaybook] = {}
-_PUBLIC_MODEL_RESEARCH_RE = re.compile(
-    r"\b(?:local|on[- ]device|open[- ]weight)\b.{0,100}\bmodels?\b|"
-    r"\bmodels?\b.{0,100}\b(?:local|on[- ]device|open[- ]weight)\b",
-    re.I,
-)
-_HOUSEHOLD_HISTORY_CAPABILITIES = frozenset({
-    "get_entity_history", "get_conversation_history", "conversation_history",
-})
-_EXPLICIT_HOUSEHOLD_RESEARCH_RE = re.compile(
-    r"\b(?:home assistant|\bha\b|household|entity history|conversation history|my notes?)\b",
-    re.I,
-)
 
 
 def thinking_playbook(
@@ -63,7 +50,6 @@ def thinking_playbook(
     prohibited_shortcuts: tuple[str, ...] | None = None,
     matcher: Callable[[str], bool] | None = None,
     fallback_capability: str | None = None,
-    task_scoped: bool = False,
 ) -> ThinkingPlaybook:
     """Register applicability beside its tool, loading instructions from prompts."""
     contract = get_thinking_playbook_contract(name) if solve_path is None or completion_rule is None else {}
@@ -76,7 +62,6 @@ def thinking_playbook(
         prohibited_shortcuts if prohibited_shortcuts is not None else contract.get("prohibited_shortcuts", ()),
         matcher,
         fallback_capability,
-        task_scoped,
     )
     _PLAYBOOKS[name] = playbook
     return playbook
@@ -89,18 +74,3 @@ def matching_playbooks(task: str, available_capabilities: Iterable[str]) -> list
         for playbook in _PLAYBOOKS.values()
         if playbook.applies_to(task, available_capabilities)
     ]
-
-
-def scoped_capabilities(task: str, available_capabilities: Iterable[str]) -> set[str]:
-    """Apply opt-in, tool-owned task scope before exposing specialist tools."""
-    available = set(available_capabilities)
-    scoped = set().union(*(set(book.capabilities) for book in _PLAYBOOKS.values() if book.task_scoped))
-    applicable = set().union(*(
-        set(book.capabilities) for book in _PLAYBOOKS.values()
-        if book.task_scoped and book.applies_to(task, available)
-    ))
-    result = available - (scoped - applicable)
-    if (_PUBLIC_MODEL_RESEARCH_RE.search(task)
-            and not _EXPLICIT_HOUSEHOLD_RESEARCH_RE.search(task)):
-        result -= _HOUSEHOLD_HISTORY_CAPABILITIES
-    return result

@@ -3,6 +3,7 @@
 import json
 import queue
 import time
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import numpy as np
@@ -59,6 +60,7 @@ def test_hello_returns_exact_welcome_audio_contract():
     assert welcome == {
         "type": "satellite.welcome",
         "session_id": welcome["session_id"],
+        "half_duplex": True,
         "protocol": {"major": 2, "minor": 4},
         "audio": {
             "uplink": {"encoding": "pcm_s16le", "sample_rate_hz": 16000, "channels": 1, "frame_duration_ms": 20},
@@ -69,6 +71,31 @@ def test_hello_returns_exact_welcome_audio_contract():
     assert assistant.connect_satellite.call_args.kwargs["device_id"] == "kitchen-01"
     assert assistant.connect_satellite.call_args.kwargs["ha_area"] == "Kitchen"
     assert assistant.connect_satellite.call_args.kwargs["ha_area_name"] == "Kitchen"
+
+
+@pytest.mark.parametrize("barge_in,expected", [("off", True), ("wakeword", False)])
+def test_welcome_and_live_audio_policy(barge_in, expected):
+    assistant = _stub_assistant()
+    assistant.barge_in = barge_in
+    with _client(assistant).websocket_connect("/ws/satellite-v2") as ws:
+        ws.send_json(_hello())
+        assert ws.receive_json()["half_duplex"] is expected
+        assistant.barge_in = "wakeword" if expected else "off"
+        assert ws.receive_json() == {"type": "satellite.audio_policy", "half_duplex": not expected}
+
+
+def test_conversation_mode_overrides_single_turn_half_duplex():
+    assistant = _stub_assistant()
+    assistant.barge_in = "off"
+    with _client(assistant).websocket_connect("/ws/satellite-v2") as ws:
+        ws.send_json(_hello())
+        welcome = ws.receive_json()
+        assert welcome["half_duplex"] is True
+        session = SimpleNamespace(conversation_mode=True)
+        assistant.satellites[welcome["session_id"]] = session
+        assert ws.receive_json() == {"type": "satellite.audio_policy", "half_duplex": False}
+        session.conversation_mode = False
+        assert ws.receive_json() == {"type": "satellite.audio_policy", "half_duplex": True}
 
 
 @pytest.mark.parametrize("name", [None, "", "   "])
@@ -410,6 +437,18 @@ def test_satellite_stop_requests_an_immediate_server_stop():
         ws.send_json({"type": "satellite.stop"})
 
     assistant.request_stop.assert_called_once()
+
+
+@pytest.mark.parametrize("control", ["satellite.manual_listen", "satellite.interrupt"])
+def test_touch_controls_are_not_available_to_ordinary_hardware(control):
+    assistant = _stub_assistant()
+    with _client(assistant).websocket_connect("/ws/satellite-v2") as ws:
+        ws.send_json(_hello(capabilities={"manual_control": True}))
+        ws.receive_json()
+        ws.send_json({"type": control})
+        assert ws.receive_json()["code"] == "protocol"
+    assistant.activate_satellite_listening.assert_not_called()
+    assistant.interrupt_satellite.assert_not_called()
 
 
 def test_conversation_mode_controls_require_declared_capability():

@@ -6,10 +6,6 @@ floor and a whisper above it still clears. Samples age out of the window so a
 room that goes quiet re-baselines down. Nothing acts on the value yet.
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.noise_baseline import BackgroundNoiseBaseline  # noqa: E402
 

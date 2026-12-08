@@ -1,5 +1,6 @@
 """OpenAI-compatible remote LLM backend with structured-output repair and fallback."""
 
+import hashlib
 import json
 import logging
 import os
@@ -11,7 +12,8 @@ import httpx
 
 from utils.prompts import JSON_REPAIR_USER_PROMPT, LLM_CONNECTION_USER_PROMPT
 
-from .slm import GRAMMAR_FILE, ContextExhaustedError, RemoteUnreachable
+from .bootstrap import agent_grammar_path
+from .slm import ContextExhaustedError, RemoteUnreachable
 from .url_utils import normalize_url
 
 logger = logging.getLogger(__name__)
@@ -39,11 +41,16 @@ def _load_gbnf() -> Optional[str]:
     global _gbnf_text, _gbnf_load_failed
     if _gbnf_text is not None or _gbnf_load_failed:
         return _gbnf_text
+    path = agent_grammar_path()
     try:
-        with open(GRAMMAR_FILE, "r", encoding="utf-8") as f:
-            _gbnf_text = f.read()
+        _gbnf_text = path.read_text(encoding="utf-8")
+        # A loose copy without an image bundle may still contain the old rule.
+        _gbnf_text = _gbnf_text.replace(
+            '\nactions-array ::= "[" ws (action ("," ws action){0,2})? "]" ws\n',
+            '\nactions-array ::= "[" ws action ("," ws action){0,2} "]" ws\n',
+        )
     except OSError as e:
-        logger.warning("Could not read %s for remote grammar passthrough: %s", GRAMMAR_FILE, e)
+        logger.warning("Could not read %s for grammar passthrough: %s", path, e)
         _gbnf_load_failed = True
     return _gbnf_text
 
@@ -69,6 +76,7 @@ DEFAULT_GENERATION_TIMEOUT = 90.0  # seconds — bounds a server that continues 
 # gets a roomier, still-bounded budget since the user explicitly asked for depth.
 REMOTE_REPLY_MAX_TOKENS = 1024
 REMOTE_THINK_MAX_TOKENS = 8192
+# Fallback only; research uses the configured per-call context when available.
 REMOTE_RESEARCH_MAX_TOKENS = 8192
 
 
@@ -108,6 +116,7 @@ class OpenAIClient:
         self._connect_timeout = connect_timeout
         self._read_timeout = read_timeout
         self._generation_timeout = generation_timeout
+        self.image_input = False
         self._client = self._build_client(api_key)
 
     def _recover_local_server(self, reason: str, *, only_if_dead: bool = False) -> bool:
@@ -149,6 +158,8 @@ class OpenAIClient:
         client, no reconnect. Callers serialise it against in-flight turns.
         """
         self.model = model
+        self.__dict__.pop("_research_token_counts", None)
+        self.__dict__.pop("_research_tokenizer_unavailable", None)
 
     def set_api_key(self, api_key: str) -> None:
         """Swap the API key live — rebuilds the SDK client in-place, no restart needed."""
@@ -212,6 +223,50 @@ class OpenAIClient:
             raise ValueError("Server did not report prompt token usage")
         return prompt_tokens
 
+    def count_research_tokens(self, system_prompt: str, user_prompt: str) -> int:
+        """Tokenize locally without generating or prefilling a KV-cache slot."""
+        if not getattr(self, "_fulloch_local_server", False):
+            raise ValueError("No matching local tokenizer endpoint")
+        if getattr(self, "_research_tokenizer_unavailable", False):
+            raise ValueError("Tokenizer endpoint unavailable")
+        key = hashlib.sha256(json.dumps(
+            [self.model, system_prompt, user_prompt], ensure_ascii=False,
+        ).encode("utf-8")).hexdigest()
+        cache = self.__dict__.setdefault("_research_token_counts", {})
+        if key in cache:
+            return cache[key]
+        root = str(self.base_url).rstrip("/")
+        if root.endswith("/v1"):
+            root = root[:-3]
+        try:
+            template = httpx.post(
+                root + "/apply-template",
+                json={"messages": self._messages(system_prompt, [], user_prompt),
+                      "add_generation_prompt": True, "chat_template_kwargs": {"enable_thinking": False}},
+                timeout=2.0,
+            )
+            template.raise_for_status()
+            prompt = template.json()["prompt"]
+            if not isinstance(prompt, str):
+                raise ValueError("Invalid template response")
+            tokens = httpx.post(root + "/tokenize", json={"content": prompt, "add_special": False}, timeout=2.0)
+            tokens.raise_for_status()
+            token_ids = tokens.json()["tokens"]
+            if not isinstance(token_ids, list) or any(
+                not isinstance(token, int) or isinstance(token, bool) or token < 0 for token in token_ids
+            ):
+                raise ValueError("Invalid token IDs")
+            count = len(token_ids)
+            if count <= 0:
+                raise ValueError("Empty tokenizer response")
+        except Exception:
+            self._research_tokenizer_unavailable = True
+            raise
+        if len(cache) >= 128:
+            cache.pop(next(iter(cache)))
+        cache[key] = count
+        return count
+
     def server_gpu_memory_metrics(self) -> dict:
         """Bounded NVIDIA driver measurement for the actual local server PID.
 
@@ -259,10 +314,19 @@ class OpenAIClient:
         diagnostics: dict | None = None,
         response_schema: dict | None = None,
         failure_capture: Callable[[dict], None] | None = None,
+        request_admission: Callable[[], float | None] | None = None,
+        image_url: str | None = None,
     ) -> str:
         from openai import APIConnectionError, APITimeoutError, BadRequestError
 
         messages = self._messages(system_prompt, history, user_prompt)
+        if image_url is not None:
+            if not self.image_input or user_prompt is None:
+                raise ValueError("Image input is not enabled for this model")
+            messages[-1]["content"] = [
+                {"type": "text", "text": user_prompt},
+                {"type": "image_url", "image_url": {"url": image_url}},
+            ]
         json_mode = grammar is not None or response_schema is not None
 
         # Clamp to the remote ceiling (see REMOTE_*_MAX_TOKENS): no grammar bounds
@@ -271,7 +335,14 @@ class OpenAIClient:
         # (e.g. the 256-token web summariser) is honoured.
         if output_policy not in {"conversation", "research"}:
             raise ValueError("Unknown output policy")
-        ceiling = (REMOTE_RESEARCH_MAX_TOKENS if output_policy == "research" else
+        context = getattr(self, "context_tokens", None)
+        research_ceiling = (
+            context if isinstance(context, int) and not isinstance(context, bool) and context > 0
+            else REMOTE_RESEARCH_MAX_TOKENS
+        )
+        # Research callers fit input, output and headroom to this configured
+        # window. Do not silently reinstate an 8K output cap on larger windows.
+        ceiling = (research_ceiling if output_policy == "research" else
                    REMOTE_THINK_MAX_TOKENS if thinking_mode else REMOTE_REPLY_MAX_TOKENS)
         requested_limit = max_new_tokens
         max_new_tokens = min(max_new_tokens, ceiling)
@@ -329,7 +400,7 @@ class OpenAIClient:
             client = self._client
             if read_timeout is not None:
                 client = client.with_options(
-                    timeout=httpx.Timeout(read_timeout, connect=self._connect_timeout)
+                    timeout=httpx.Timeout(read_timeout, connect=min(read_timeout, self._connect_timeout))
                 )
             try:
                 transport_requests.append({"kind": "generation", "state": "dispatched"})
@@ -341,6 +412,12 @@ class OpenAIClient:
                     raise
                 # Some OpenAI-compatible servers do not implement JSON Schema;
                 # make one bounded retry with their common JSON-object mode.
+                remaining = request_admission() if request_admission is not None else None
+                if remaining is not None:
+                    retry_timeout = min(remaining, read_timeout if read_timeout is not None else self._read_timeout)
+                    client = client.with_options(
+                        timeout=httpx.Timeout(retry_timeout, connect=min(retry_timeout, self._connect_timeout))
+                    )
                 kwargs["response_format"] = {"type": "json_object"}
                 transport_requests.append({"kind": "schema_compatibility", "state": "dispatched"})
                 stream = client.chat.completions.create(**kwargs)
@@ -414,7 +491,7 @@ class OpenAIClient:
                 # loaded. This is an admission state, not evidence that a
                 # healthy process should be restarted again.
                 raise RemoteUnreachable("Local llama-server is still loading the model") from e
-            logger.warning("Remote LLM stream failed mid-response: %s: %s", type(e).__name__, e)
+            logger.warning("LLM stream failed mid-response: %s", type(e).__name__)
             if recover_on_failure and self._recover_local_server(f"{type(e).__name__}: {e}"):
                 restarted = True
                 raise RemoteUnreachable(f"Local llama-server failed and was restarted: {type(e).__name__}: {e}") from e
@@ -672,6 +749,7 @@ def load_openai(
     api_key: Optional[str] = None,  # accepted but ignored — key comes from credentials.json
     connect_timeout=None,
     read_timeout=None,
+    vision: bool = True,
     **opts,
 ):
     """Build the remote client. Returns (AGENT_JSON_SENTINEL, OpenAIClient).
@@ -697,6 +775,7 @@ def load_openai(
             else DEFAULT_GENERATION_TIMEOUT
         ),
     )
+    client.image_input = vision
     logger.info("Remote LLM backend: %s @ %s", model, base_url)
     return AGENT_JSON_SENTINEL, client
 

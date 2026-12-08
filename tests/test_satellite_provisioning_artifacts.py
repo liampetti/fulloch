@@ -19,9 +19,11 @@ def client(monkeypatch, tmp_path):
     return TestClient(create_app(context=context)), context
 
 
-def test_requires_password_session_header_and_origin(client):
+@pytest.mark.parametrize("profile,board", [("waveshare", "waveshare_touch_lcd_185c_box_rev2"),
+                                         ("respeaker-lite", "respeaker_lite")])
+def test_requires_password_session_header_and_origin(client, profile, board):
     browser, context = client
-    url = "/api/satellite-provisioning/waveshare/manifest"
+    url = f"/api/satellite-provisioning/{profile}/manifest"
     headers = {"x-fulloch-provisioning": "1"}
     cookies = {SESSION_COOKIE: "test-session"}
     assert browser.get(url, headers=headers, cookies=cookies).status_code == 403
@@ -37,7 +39,7 @@ def test_requires_password_session_header_and_origin(client):
     response = browser.get(url, headers={**headers, "origin": "http://testserver"}, cookies=cookies)
     assert response.status_code == 200
     assert response.headers["cache-control"] == "no-store"
-    assert response.json()["board"] == "waveshare_touch_lcd_185c_box_rev2"
+    assert response.json()["board"] == board
 
 
 def test_only_valid_public_artifacts_are_served(client, monkeypatch):

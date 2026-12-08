@@ -7,10 +7,6 @@ purpose (mid-escape, mid-unicode-escape, one character at a time) since a
 real SLM's token boundaries don't respect JSON syntax.
 """
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from utils.reply_stream import ReplyStreamParser  # noqa: E402
 

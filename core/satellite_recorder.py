@@ -261,7 +261,17 @@ class SatelliteRecorder:
                 # in-flight VAD segment on the VAD path so its original onset
                 # survives for the transcriber's duplicate-endpoint guard.
                 if endpointer is not None and (not tts_active or endpointer.speech_started):
+                    speech_was_started = endpointer.speech_started
                     endpointer.process(_endpoint_mono(self.sat_buf[-1]))
+                    if (
+                        not speech_was_started and endpointer.speech_started
+                        and time.monotonic() < session.manual_listen_deadline
+                        and session.control_sink is not None
+                    ):
+                        try:
+                            session.control_sink.put_nowait({"type": "satellite.manual_speech_started"})
+                        except queue.Full:
+                            pass
                     wakeword_matched = (
                         self.candidates._feed_wakeword_gate(
                             session, _endpoint_mono(chunk), append_pre_roll=False

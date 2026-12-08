@@ -30,9 +30,9 @@ def test_presets_select_expected_stacks():
     assert {t.id: t.vram_class_gb for t in TIER_PRESETS} == {
         "max": 32, "pro": 16, "premium": 12, "economy": 8, "lite": 0,
     }
-    assert tiers["max"].models["llm"]["local_model"] == "qwen27b"
+    assert tiers["max"].models["llm"] == {"backend": "local", "local_model": "qwen4", "mtp": True}
     for tier in ("pro", "premium", "economy"):
-        assert tiers[tier].models["llm"]["local_model"] == "ornith"
+        assert tiers[tier].models["llm"] == {"backend": "local", "local_model": "ornith", "mtp": True}
     assert tiers["premium"].models["asr"]["backend"] == "orukeet"
     assert tiers["premium"].models["tts"]["backend"] == "pocket-tts-pytorch"
     for tier in ("economy", "lite"):

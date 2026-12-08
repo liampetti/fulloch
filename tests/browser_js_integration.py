@@ -8,6 +8,7 @@ unchanged, with no bundler or globals exported for tests.
 import json
 import sys
 import unittest
+from base64 import b64decode
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
@@ -33,7 +34,7 @@ window.boundary = {streams: [], sockets: [], contexts: [], tracks: [], nodes: []
 const b = window.boundary;
 const drawImage = CanvasRenderingContext2D.prototype.drawImage;
 CanvasRenderingContext2D.prototype.drawImage = function(...args) {
-  if (this.canvas.id === 'brand-logo') {
+  if (this.canvas.id === 'brand-logo' && args.length === 9) {
     b.logoSheet = args[0];
     b.logoFrames.push(args[2] / 314 * 4 + args[1] / 314);
   }
@@ -139,6 +140,11 @@ class BrowserModules(unittest.TestCase):
         self.intent_prepare_error = False
         self.config_error = False
         self.history = [{"role": "assistant", "source": "startup", "ts": 1, "content": "Hello"}]
+        self.revision = 0
+        self.active_conversation = None
+        self.chat_id = None
+        self.chat_title = None
+        self.mobile_apps = None
         self.entities = None
         self.entity_update_error = False
         self.page.route("**/*", self.route)
@@ -157,10 +163,19 @@ class BrowserModules(unittest.TestCase):
             mime = "text/javascript" if file.suffix == ".js" else "text/css"
             return route.fulfill(path=file, content_type=mime)
         if path == "/logo.png":
-            return route.fulfill(status=204)
+            image = "parloch.png" if "remote=1" in route.request.url else "fulloch.png"
+            return route.fulfill(path=ROOT / image, content_type="image/png")
         if path == "/fulloch_animate.png":
             return route.fulfill(path=ROOT / "utils/fulloch_animate.png", content_type="image/png")
         self.requests.append((path, route.request.method, route.request.post_data))
+        if self.mobile_apps is not None and path == "/mobile/manage":
+            return route.fulfill(body=json.dumps(self.mobile_apps), content_type="application/json")
+        if self.mobile_apps is not None and path.endswith("/satellite") and path.startswith("/mobile/manage/"):
+            device_id = path.split("/")[-2]
+            for device in self.mobile_apps["devices"]:
+                if device["id"] == device_id:
+                    device["satellite_authorized"] = False
+            return route.fulfill(body='{"ok":true}', content_type="application/json")
         if self.entities is not None and path in ("/entities", "/entities/bulk"):
             if route.request.method == "POST":
                 if self.entity_update_error:
@@ -177,7 +192,11 @@ class BrowserModules(unittest.TestCase):
         ):
             return route.fulfill(status=503, body=json.dumps({"detail": "Download failed"}), content_type="application/json")
         data = {
-            "/status": self.status, "/history": self.history,
+            "/status": self.status,
+            "/history": {"events": self.history, "active_id": self.active_conversation,
+                         "conversation_id": self.chat_id, "title": self.chat_title,
+                         "revision": self.revision, "persisted": True},
+            "/conversations": {"conversations": [], "next_offset": None},
             "/config": {"wakeword": "hey atticus", "restart_required": False},
             "/api/obsidian/status": {}, "/api/obsidian/show-token": {"token": "test-token"},
             "/api/documents": self.documents,
@@ -191,10 +210,133 @@ class BrowserModules(unittest.TestCase):
 
     def open_chat(self):
         self.page.goto("http://localhost/")
-        self.page.wait_for_function("boundary.streams.length === 1")
+        self.page.wait_for_function("boundary.streams.length === 1 && !document.querySelector('#send').disabled")
 
     def emit(self, event):
-        self.page.evaluate("ev => boundary.streams.at(-1).emit(ev)", event)
+        self.page.evaluate("ev => boundary.streams.at(-1).emit(ev)", {"revision": self.revision, **event})
+
+    def test_image_attachment_preview_retry_and_chat_switch(self):
+        self.open_chat()
+        add = self.page.get_by_role("button", name="Attach an image")
+        self.assertTrue(self.page.locator("#attachment-add").is_hidden())
+        self.status.update(image_attachments=True, remote_llm=True)
+        self.emit({"role": "exclusive_changed"})
+        png = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aAZ0AAAAASUVORK5CYII=")
+
+        def attach():
+            with self.page.expect_file_chooser() as picker:
+                add.click()
+            picker.value.set_files({"name": "screenshot.png", "mimeType": "image/png", "buffer": png})
+            self.page.locator("#attachment-draft").wait_for()
+
+        attach()
+        self.assertTrue(self.page.locator("#attachment-destination").is_visible())
+        self.page.get_by_role("button", name="Remove attached image").click()
+        self.page.locator("#attachment-draft").wait_for(state="hidden")
+        attach()
+        uploads = []
+
+        def receive(route):
+            uploads.append(route.request.post_data_buffer)
+            if len(uploads) == 1:
+                return route.fulfill(status=422, json={"detail": "The model rejected the image."})
+            return route.fulfill(json={"answer": "A screenshot."})
+
+        self.page.route("**/chat", receive)
+        textbox = self.page.locator("#input")
+        textbox.fill("What is in this image?")
+        textbox.press("Enter")
+        self.page.get_by_text("The model rejected the image.").wait_for()
+        self.assertEqual(textbox.input_value(), "What is in this image?")
+        self.assertTrue(self.page.locator("#attachment-draft").is_visible())
+        textbox.press("Enter")
+        self.page.locator("#attachment-draft").wait_for(state="hidden")
+        self.assertEqual(len(uploads), 2)
+        for body in uploads:
+            self.assertIn(b'filename="screenshot.png"', body)
+            self.assertIn(b'name="conversation_revision"\r\n\r\n0', body)
+            self.assertIn(b"What is in this image?", body)
+            self.assertIn(png, body)
+        self.emit({
+            "role": "user", "source": "text", "ts": 3, "content": "What is in this image?",
+            "attachment": {"filename": "screenshot.png", "media_type": "image/png"},
+        })
+        self.emit({"role": "assistant", "source": "text", "ts": 4, "content": "A screenshot."})
+        self.page.get_by_text("Image: screenshot.png", exact=True).wait_for()
+        attach()
+        textbox.fill("A draft for this chat")
+        self.revision += 1
+        self.history = []
+        self.emit({"role": "conversation_loaded"})
+        self.page.locator("#attachment-draft").wait_for(state="hidden")
+        self.assertEqual(textbox.input_value(), "")
+        self.assertEqual(len(self.page.evaluate("boundary.revoked")), 3)
+        self.status["image_attachments"] = False
+        self.emit({"role": "exclusive_changed"})
+        self.page.locator("#attachment-add").wait_for(state="hidden")
+
+    def test_learn_dialog_typed_turn_and_exclusive_lock(self):
+        self.open_chat()
+        self.assertFalse(self.page.locator("#learn-button").is_visible())
+        self.status["learn_enabled"] = True
+        self.emit({"role": "exclusive_changed"})
+        settings = {"primary": "en", "target": "de", "level": "beginner", "correction": "important"}
+        received = []
+
+        def learning_api(route):
+            path = urlparse(route.request.url).path
+            body = json.loads(route.request.post_data)
+            received.append((path, body))
+            if path.endswith("/start"):
+                self.revision += 1
+                self.history = []
+                self.status["exclusive"] = {"own": True, "mode": "learn", "label": "Dashboard browser"}
+                self.status["learning"] = {"settings": settings, "session": "learn-test", "task": "",
+                                           "completed": 0, "voice": True}
+            elif path.endswith("/turn"):
+                self.status["learning"]["task"] = "Wie geht's?"
+                self.status["learning"]["completed"] += int(bool(body.get("text")))
+            elif path.endswith("/stop"):
+                self.status["exclusive"] = None
+                self.status["learning"]["session"] = None
+            route.fulfill(json={"ok": True, "revision": self.revision})
+
+        self.page.route("**/learn/*", learning_api)
+        self.page.get_by_role("button", name="Learn", exact=True).click()
+        dialog = self.page.get_by_role("dialog", name="Practise a language")
+        dialog.get_by_label("Primary language").select_option("en")
+        dialog.get_by_label("Learning language").select_option("de")
+        dialog.get_by_role("button", name="Continue").click()
+        self.page.locator("#learn-settings").get_by_text("German practice", exact=False).wait_for()
+        self.page.wait_for_function("boundary.sockets.length === 1")
+        self.assertIn("learning=learn-test", self.page.evaluate("boundary.sockets[0].url"))
+        self.page.evaluate("""boundary.sockets[0].emit({
+          type: 'session', satellite_id: 'learn:speaker', conversation_mode: true, half_duplex: false
+        })""")
+        self.page.get_by_role("button", name="Mute microphone").click()
+        self.assertIn('"muted":true', self.page.evaluate("boundary.sockets[0].sent.at(-1)"))
+        self.page.locator("#input").fill("Mir geht es gut.")
+        self.page.get_by_role("button", name="Send", exact=True).click()
+        self.page.get_by_text("1 task completed").wait_for()
+        self.assertEqual(received[0], ("/learn/start", settings))
+        self.assertEqual(received[-1][1], {"session": "learn-test", "text": "Mir geht es gut."})
+        self.page.get_by_role("button", name="Unmute microphone").click()
+        self.page.evaluate("boundary.nodes.at(-1).port.onmessage({ data: new Float32Array(3200).buffer })")
+        self.assertTrue(self.page.evaluate("boundary.sockets[0].sent.at(-1) instanceof ArrayBuffer"))
+        self.page.get_by_role("button", name="Stop session").click()
+        self.page.get_by_text("Session stopped.", exact=False).wait_for()
+        self.assertTrue(self.page.evaluate("boundary.tracks[0].stopped"))
+        self.status["exclusive"] = {"own": False, "mode": "learn", "label": "Another browser"}
+        self.emit({"role": "exclusive_changed"})
+        self.page.locator("#exclusive-chat-notice").wait_for()
+        self.assertTrue(self.page.locator("#new-chat").is_disabled())
+        self.assertTrue(self.page.locator("#learn-button").is_disabled())
+        self.assertTrue(self.page.get_by_role("button", name="Satellites", exact=True).is_enabled())
+        self.status.update(learn_enabled=False, exclusive=None)
+        self.emit({"role": "exclusive_changed"})
+        self.page.get_by_text("Saved practice. This conversation is read-only.").wait_for()
+        self.assertFalse(self.page.locator("#learn-button").is_visible())
+        self.assertTrue(self.page.locator("#send").is_disabled())
 
     def test_entity_groups_bulk_search_and_failure(self):
         self.entities = [
@@ -203,7 +345,7 @@ class BrowserModules(unittest.TestCase):
             {"entity_id": "lock.door", "name": "Door", "domain": "lock", "denied": True},
         ]
         self.open_chat()
-        self.page.get_by_role("tab", name="Entities").click()
+        self.page.get_by_role("button", name="Entities", exact=True).click()
         groups = self.page.locator(".entity-group")
         self.page.wait_for_function("document.querySelectorAll('.entity-group').length === 2")
         self.assertEqual(groups.evaluate_all("els => els.map(e => e.open)"), [False, False])
@@ -247,80 +389,107 @@ class BrowserModules(unittest.TestCase):
         self.assertTrue(groups.first.evaluate("el => el.open"))
         self.entity_update_error = False
         self.page.reload()
-        self.page.get_by_role("tab", name="Entities").click()
+        self.page.get_by_role("button", name="Entities", exact=True).click()
         self.page.wait_for_function("document.querySelectorAll('.entity-group').length === 2")
         self.assertEqual(groups.evaluate_all("els => els.map(e => e.open)"), [False, False])
         groups.first.locator("summary").click()
         self.assertTrue(self.page.locator('[aria-label="Allow voice control of Desk"]').is_checked())
 
-    def test_conversation_menu_save_list_search_load_delete_and_clear(self):
+    def test_sidebar_archives_paginates_searches_opens_and_deletes_chats(self):
         self.history = [{"role": "user", "source": "text", "ts": 1, "content": "Current chat"}]
         snapshots = [{"id": f"id-{i}", "title": f"Chat {i}", "created_at": 1700000000 + i} for i in range(25)]
 
         def route_conversation(route):
             path = urlparse(route.request.url).path
-            if path == "/conversations/status":
-                return route.fulfill(json={"persisted": True})
-            if path == "/conversations" and route.request.method == "POST":
-                return route.fulfill(json={"id": "new-id", "created_at": 1700000000})
-            if path == "/conversations" or path == "/conversations/search":
+            if path == "/conversations/new":
+                if any(event["role"] == "user" for event in self.history):
+                    snapshots.insert(0, {"id": "new-id", "title": "Current chat", "created_at": 1700000100})
+                snapshots.insert(0, {"id": "placeholder-id", "title": "New chat", "created_at": 1700000101})
+                self.history = []
+                self.active_conversation = self.chat_id = "placeholder-id"
+                self.chat_title = "New chat"
+            elif path in ("/conversations", "/conversations/search"):
                 offset = int(parse_qs(urlparse(route.request.url).query).get("offset", [0])[0])
                 if path.endswith("search"):
+                    self.assertEqual(route.request.post_data_json["query"], "garden")
                     offset = route.request.post_data_json["offset"]
-                    entries = [item for item in snapshots if item["id"] == "id-3"]
+                    entries = [item for item in snapshots if item["id"] == "id-23"]
                 else:
                     entries = snapshots
                 return route.fulfill(json={"conversations": entries[offset:offset + 20],
-                                           "next_offset": offset + 20 if offset + 20 < len(entries) else None})
-            if path.endswith("/load"):
-                self.assertEqual(route.request.post_data_json["current"], "save")
-                self.history = [{"role": "user", "source": "text", "ts": 4, "content": "Restored chat"}]
-                return route.fulfill(json={"ok": True, "saved": {"id": "saved-current", "created_at": 1700000000}})
-            if route.request.method == "DELETE":
-                snapshots[:] = [item for item in snapshots if item["id"] != path.rsplit("/", 1)[-1]]
-                return route.fulfill(json={"ok": True})
-            return route.fulfill(status=404)
+                                            "next_offset": offset + 20 if offset + 20 < len(entries) else None})
+            elif path.endswith("/load"):
+                self.assertEqual(route.request.post_data_json["current"], "archive")
+                self.active_conversation = self.chat_id = path.split("/")[-2]
+                self.chat_title = "Chat 23"
+                self.history = [{"role": "user", "source": "text", "ts": 4, "content": "Chat 23"}]
+            elif route.request.method == "DELETE":
+                identifier = path.rsplit("/", 1)[-1]
+                snapshots[:] = [item for item in snapshots if item["id"] != identifier]
+                if self.active_conversation != identifier:
+                    return route.fulfill(json={"ok": True})
+                self.active_conversation = self.chat_id = self.chat_title = None
+                self.history = []
+            else:
+                return route.fulfill(status=404)
+            self.revision += 1
+            return route.fulfill(json={"ok": True, "revision": self.revision})
 
         self.page.route("**/conversations**", route_conversation)
         self.open_chat()
-        self.page.get_by_text("Current chat", exact=True).wait_for()
-        button = self.page.get_by_role("button", name="Conversation options")
+        self.page.locator("#messages").get_by_text("Current chat", exact=True).wait_for()
+        self.page.locator("#input").fill("Draft")
+        self.page.get_by_role("button", name="New chat").click()
+        self.page.get_by_role("button", name="Open Current chat", exact=True).wait_for()
+        placeholder = self.page.get_by_role("button", name="Open New chat", exact=True)
+        self.assertEqual(placeholder.get_attribute("aria-current"), "true")
+        self.assertEqual(self.page.locator("#messages").inner_text(), "")
+        self.assertEqual(self.page.locator("#input").input_value(), "")
+        self.assertTrue(self.page.locator("#input").evaluate("el => el === document.activeElement"))
+        self.assertTrue(self.page.locator("#conversation-status").is_hidden())
+        self.emit({"role": "user", "source": "text", "content": "Help", "ts": 2})
+        self.assertEqual(self.page.locator("#chat-title").inner_text(), "New chat")
+        snapshots[0]["title"] = self.chat_title = "Planning Evening Meals"
+        self.emit({"role": "conversation_title", "conversation_id": self.chat_id, "title": self.chat_title})
+        self.page.get_by_role("button", name="Open Planning Evening Meals", exact=True).wait_for()
+        self.assertEqual(self.page.locator("#chat-title").inner_text(), self.chat_title)
+        self.emit({"role": "conversation_title", "conversation_id": "new-id", "title": "Previous Chat"})
+        self.assertEqual(self.page.locator("#chat-title").inner_text(), self.chat_title)
+        self.page.wait_for_function("document.querySelector('#history-rows').children.length === 20")
+        self.page.locator("#history-list").evaluate("el => { el.scrollTop = el.scrollHeight; }")
+        self.page.wait_for_function("document.querySelector('#history-rows').children.length === 27")
+        button = self.page.get_by_role("button", name="Search conversations", exact=True)
         button.click()
-        self.page.get_by_role("button", name="Save conversation", exact=True).click()
-        self.page.locator("#conversation-status").wait_for(state="visible")
-        self.assertIn("Conversation saved.", self.page.locator("#conversation-status").inner_text())
-        self.assertIn("new-id", self.page.locator("#conversation-status").inner_text())
-        button.click()
-        self.page.get_by_role("button", name="Saved conversations", exact=True).click()
-        self.page.wait_for_function("document.querySelectorAll('.conversation-item').length === 20")
-        self.page.locator("#conversation-list").evaluate("el => { el.scrollTop = el.scrollHeight; }")
-        self.page.wait_for_function("document.querySelectorAll('.conversation-item').length === 25")
-        search = self.page.get_by_role("searchbox", name="Search saved conversations")
+        panel = self.page.locator("#history-search-panel")
+        self.assertAlmostEqual(panel.bounding_box()["y"] - (button.bounding_box()["y"] + button.bounding_box()["height"]), 6)
+        search = self.page.get_by_role("searchbox", name="Search conversations")
         search.fill("garden")
         search.press("Enter")
-        self.page.wait_for_function("document.querySelectorAll('.conversation-item').length === 1")
-        self.page.once("dialog", lambda dialog: dialog.accept())
-        self.page.get_by_role("button", name="Delete saved conversation Chat 3").click()
-        self.page.get_by_text("No saved conversations found.").wait_for()
-        self.page.get_by_role("button", name="Clear", exact=True).click()
-        self.page.wait_for_function("document.querySelectorAll('.conversation-item').length === 20")
-        self.page.once("dialog", lambda dialog: dialog.accept())
-        self.page.locator(".conversation-load").first.click()
-        self.page.get_by_text("Restored chat", exact=True).wait_for()
-        self.assertIn("saved-current", self.page.locator("#conversation-status").inner_text())
-        button.click()
+        result = panel.get_by_role("button", name="Open Chat 23", exact=True)
+        result.wait_for()
+        self.assertEqual(self.page.locator("#history-rows > div").count(), 27)
         self.page.keyboard.press("Escape")
-        self.assertTrue(self.page.locator("#conversation-menu").is_hidden())
+        self.assertTrue(panel.is_hidden())
         button.click()
-        self.page.once("dialog", lambda dialog: dialog.accept())
-        self.page.get_by_role("button", name="Clear conversation", exact=True).click()
-        self.page.get_by_text("Conversation cleared.").wait_for()
-        self.assertLess(button.bounding_box()["y"] - self.page.locator("#chat").bounding_box()["y"], 30)
+        search.fill("garden")
+        search.press("Enter")
+        result.click()
+        self.page.wait_for_function("document.querySelector('#chat-title').textContent === 'Chat 23'")
+        self.assertTrue(panel.is_hidden())
+        self.page.locator("#history-list").evaluate("el => { el.scrollTop = el.scrollHeight; }")
+        selected = self.page.locator("#history-list [aria-current=true]")
+        selected.wait_for()
+        self.assertEqual(selected.get_attribute("aria-label"), "Open Chat 23")
+        confirmations = []
+        self.page.once("dialog", lambda dialog: (confirmations.append(dialog.message), dialog.accept()))
+        self.page.get_by_role("button", name="Delete Chat 23", exact=True).click()
+        self.page.wait_for_function("document.querySelector('#chat-title').textContent === 'New chat'")
+        self.assertEqual(confirmations, ["Delete “Chat 23”?"])
+        self.assertEqual(self.page.locator("#messages").inner_text(), "")
 
     def test_protocol_events_do_not_render_in_history_or_live_chat(self):
         self.history.append({"type": "assistant.stand_down_after_tts", "satellite_id": "kitchen"})
         self.open_chat()
-        self.page.get_by_role("button", name="Kitchen", exact=True).click()
         self.page.wait_for_function("document.querySelectorAll('.msg.assistant').length === 1")
         self.emit({"type": "assistant.stand_down_after_tts", "satellite_id": "kitchen"})
         self.emit({"role": "assistant", "source": "proactive", "ts": 2, "content": "Reminder"})
@@ -355,6 +524,12 @@ class BrowserModules(unittest.TestCase):
                                        "partial_artifact_link": "/reports/Fulloch/example-report.md"}
         self.open_chat()
         self.page.wait_for_function("document.querySelector('#thinking-job-task').textContent === 'Finished'")
+        self.assertEqual(self.page.get_by_role("link", name="Open saved report").get_attribute("href"),
+                         "/reports/Fulloch/example-report.md")
+        self.page.get_by_role("button", name="Facts", exact=True).click()
+        self.assertTrue(self.page.locator("#thinking-job-card").is_hidden())
+        self.page.get_by_role("button", name="Chat", exact=True).click()
+        self.assertTrue(self.page.locator("#thinking-job-card").is_visible())
         self.page.locator("#thinking-job-cancel").click()
         self.assertTrue(self.page.locator("#thinking-job-card").is_hidden())
         self.assertFalse(any(path == "/thinking/done/cancel" for path, _, _ in self.requests))
@@ -384,13 +559,82 @@ class BrowserModules(unittest.TestCase):
         self.page.wait_for_timeout(200)
         self.assertTrue(self.page.locator("#thinking-job-card").is_hidden())
 
-    def test_brand_subtitle_wraps_on_narrow_screen(self):
+    def test_brand_and_connection_indicator_fit_on_narrow_screen(self):
         self.page.set_viewport_size({"width": 320, "height": 700})
         self.open_chat()
+        header = self.page.locator("header").bounding_box()
+        indicator = self.page.locator("#status-dot").bounding_box()
         subtitle = self.page.locator("#brand-sub")
         self.assertEqual(subtitle.evaluate("el => getComputedStyle(el).whiteSpace"), "normal")
-        self.assertGreater(subtitle.evaluate("el => el.getBoundingClientRect().height"),
-                           subtitle.evaluate("el => parseFloat(getComputedStyle(el).fontSize) * 1.5"))
+        self.assertLessEqual(subtitle.bounding_box()["x"] + subtitle.bounding_box()["width"], indicator["x"])
+        self.assertLess(indicator["x"] + indicator["width"], header["width"])
+        self.assertEqual(self.page.locator("#status").get_attribute("title"), "Connected")
+
+    def test_mobile_drawer_has_location_tag_and_composer_shows_attachment_button(self):
+        self.page.set_viewport_size({"width": 320, "height": 700})
+        self.status["image_attachments"] = True
+        self.open_chat()
+        composer = self.page.locator("#form")
+        self.assertEqual(composer.get_by_role("button").count(), 3)
+        attach = composer.get_by_role("button", name="Attach an image")
+        self.assertLess(attach.bounding_box()["x"], composer.locator("#input").bounding_box()["x"])
+        self.assertEqual(composer.locator("#sat-area-pill").count(), 0)
+        room = self.page.locator("#sat-area-pill")
+        room.wait_for(state="hidden")
+        self.page.get_by_role("button", name="Open sidebar").click()
+        self.assertTrue(self.page.locator("#workspace").evaluate("el => el.inert"))
+        room.click()
+        self.page.get_by_role("dialog", name="Device location").get_by_role("button", name="Kitchen").click()
+        self.assertEqual(room.inner_text(), "Kitchen")
+        self.page.keyboard.press("Escape")
+        room.wait_for(state="hidden")
+        self.assertFalse(self.page.locator("#workspace").evaluate("el => el.inert"))
+
+    def test_desktop_sidebar_collapses_and_opens(self):
+        self.page.set_viewport_size({"width": 1280, "height": 800})
+        self.open_chat()
+        self.assertTrue(self.page.locator("#sidebar .location-tag").is_visible())
+        self.page.get_by_role("button", name="Close sidebar").click()
+        self.assertTrue(self.page.locator("#sidebar").is_hidden())
+        self.page.get_by_role("button", name="Open sidebar").click()
+        self.assertTrue(self.page.locator("#sidebar").is_visible())
+
+    def test_satellite_mode_button_requires_native_capability(self):
+        self.open_chat()
+        self.assertTrue(self.page.locator("#native-satellite-mode").is_hidden())
+        self.page.add_init_script("""window.FullochNativeVoice = {
+          calls: [],
+          postMessage(message) {
+            this.calls.push(JSON.parse(message));
+            if (JSON.parse(message).action === 'capabilities') {
+              queueMicrotask(() => this.onmessage?.({data: '{"state":"capabilities","satellite":true}'}));
+            }
+          }
+        };""")
+        self.page.reload()
+        button = self.page.get_by_role("button", name="Turn into satellite", exact=True)
+        button.wait_for()
+        button.click()
+        self.page.wait_for_function(
+            "window.FullochNativeVoice.calls.some(call => call.action === 'satellite_start')"
+        )
+        self.assertEqual(self.page.evaluate("""() =>
+          window.FullochNativeVoice.calls.find(call => call.action === 'satellite_start').areas
+        """), [{"id": "kitchen", "name": "Kitchen"}])
+
+    def test_paired_app_can_revoke_only_satellite_access(self):
+        self.mobile_apps = {"enabled": True, "pending": [], "devices": [
+            {"id": "a" * 32, "label": "Android phone", "satellite_authorized": True},
+        ]}
+        self.page.goto("https://example.test/")
+        self.page.wait_for_function("boundary.streams.length === 1")
+        self.page.get_by_role("button", name="Satellites", exact=True).click()
+        self.page.get_by_text("Satellite mode authorized").wait_for()
+        self.page.once("dialog", lambda dialog: dialog.accept())
+        self.page.get_by_role("button", name="Revoke satellite access").click()
+        self.page.get_by_text("Satellite mode authorized").wait_for(state="hidden")
+        self.assertTrue(self.page.get_by_role("button", name="Unpair").is_visible())
+        self.assertIn(("/mobile/manage/" + "a" * 32 + "/satellite", "DELETE", None), self.requests)
 
     def test_logo_idle_blinks_glances_and_teardown(self):
         self.page.clock.install()
@@ -435,6 +679,37 @@ class BrowserModules(unittest.TestCase):
         }""")
         self.assertTrue(all(frame["body"] == 0 for frame in changes), changes)
         self.assertTrue(all(changes[frame]["face"] > 0 for frame in [1, 2, 4, 5, 6, 7, *range(8, 16)]))
+
+    def test_remote_logo_adds_hat_and_restores_local_sprite(self):
+        self.page.emulate_media(reduced_motion="reduce")
+        self.status["remote_llm"] = True
+        self.open_chat()
+        self.page.wait_for_function("document.querySelector('#brand-sub').textContent.includes('off-device')")
+        self.page.wait_for_function("""() => {
+          const canvas = document.querySelector('#brand-logo');
+          const pixels = canvas.getContext('2d').getImageData(0, 0, 80, 80).data;
+          // The cap contains red pixels, unlike the green local character.
+          return Array.from({length: pixels.length / 4}, (_, i) => i * 4)
+            .some(i => pixels[i] > 120 && pixels[i] > pixels[i + 1] * 1.5 && pixels[i] > pixels[i + 2] * 1.5);
+        }""")
+        result = self.page.evaluate("""async () => {
+          const {createBrandLogo} = await import('/static/js/brand-logo.js');
+          const canvas = document.createElement('canvas');
+          canvas.width = canvas.height = 80;
+          const logo = createBrandLogo(canvas);
+          await new Promise(resolve => setTimeout(resolve, 200));
+          const pixels = () => Array.from(canvas.getContext('2d').getImageData(0, 0, 80, 80).data);
+          const local = pixels();
+          logo.setRemote(true);
+          await new Promise(resolve => setTimeout(resolve, 200));
+          const remote = pixels();
+          logo.setRemote(false);
+          const restored = pixels();
+          logo.destroy();
+          return {changed: local.some((v, i) => v !== remote[i]),
+            restored: local.every((v, i) => v === restored[i])};
+        }""")
+        self.assertEqual(result, {"changed": True, "restored": True})
 
     def test_logo_talking_tracks_playback_not_generation(self):
         self.open_chat()
@@ -498,6 +773,7 @@ class BrowserModules(unittest.TestCase):
 
     def test_chat_history_trace_cards_stats_commands_and_reset(self):
         self.open_chat()
+        self.page.locator("#sat-area-pill").click()
         self.page.get_by_role("button", name="Kitchen", exact=True).click()
         self.assertEqual(self.page.locator(".msg.assistant .bubble").first.inner_text(), "Hello")
         self.page.locator("#input").fill("What is playing?")
@@ -519,8 +795,8 @@ class BrowserModules(unittest.TestCase):
                             for path, _, body in self.requests))
         chat_bodies = [json.loads(body) for path, _, body in self.requests if path == "/chat"]
         self.assertEqual(chat_bodies, [
-            {"text": "What is playing?", "ha_area": "kitchen"},
-            {"text": "pause Kitchen", "ha_area": "kitchen"},
+            {"text": "What is playing?", "ha_area": "kitchen", "conversation_revision": 0},
+            {"text": "pause Kitchen", "ha_area": "kitchen", "conversation_revision": 0},
         ])
         self.assertEqual(self.page.evaluate("boundary.sockets.length"), 0)
         self.emit({"role": "stopped"})
@@ -528,11 +804,16 @@ class BrowserModules(unittest.TestCase):
         timers = {"type": "timers", "timers": [{"id": "t1", "duration": 60, "ends_at": 9999999999}]}
         self.emit({"role": "assistant", "source": "text", "ts": 5, "content": "Timer", "artifact": timers})
         before = self.page.evaluate("boundary.intervals.size")
+        self.history = []
+        self.revision = 1
         self.emit({"role": "reset"})
+        self.page.locator(".msg").first.wait_for(state="hidden")
         self.assertEqual(self.page.evaluate("boundary.intervals.size"), before - 1)
-        self.assertEqual(self.page.locator("#empty").count(), 1)
-        self.emit({"role": "assistant", "source": "text", "ts": 6, "content": "After reset"})
-        self.assertEqual(self.page.locator("#empty").count(), 0)
+        self.emit({"role": "assistant", "source": "text", "ts": 6, "content": "Stale reply", "revision": 0})
+        self.emit({"role": "context_reset", "source": "voice", "ts": 7, "content": ""})
+        self.emit({"role": "assistant", "source": "text", "ts": 8, "content": "After reset"})
+        self.assertEqual(self.page.locator(".msg .bubble").all_text_contents(), ["After reset"])
+        self.assertEqual(self.page.locator(".context-notice").all_text_contents(), ["Working context reset."])
         self.page.evaluate("window.dispatchEvent(new Event('pagehide'))")
         self.assertTrue(self.page.evaluate("boundary.streams.every(s => s.closed) && boundary.intervals.size === 0"))
 
@@ -542,7 +823,7 @@ class BrowserModules(unittest.TestCase):
             "id": "research-1", "task": "Research Solar League\n\nAdditional user constraints: Official schedules",
             "objective": "Research Solar League", "status": "RUNNING", "stage": "Planning research",
             "job_duration_seconds": 9.8, "acknowledgement_seconds": 0.003,
-            "progress": {}, "request_metrics": [{"input_tokens": 2252, "output_reservation": 2048}],
+            "progress": {},
         }
         self.status["thinking_job"] = job
         self.open_chat()
@@ -551,35 +832,34 @@ class BrowserModules(unittest.TestCase):
         self.assertEqual(self.page.locator("#thinking-job-outcome").inner_text(), "Elapsed: 0:09")
         self.assertFalse(self.page.locator("#thinking-job-details").evaluate("el => el.open"))
         visible = self.page.locator("#thinking-job-card").inner_text()
-        self.assertNotIn("reserved", visible)
-        self.assertNotIn("0 processed", visible)
         self.assertNotIn("Additional user constraints", visible)
         self.page.clock.run_for(1100)
         self.assertEqual(self.page.locator("#thinking-job-outcome").inner_text(), "Elapsed: 0:10")
         self.page.locator("#thinking-job-details summary").click()
-        self.assertIn("2252 in / 2048 reserved out", self.page.locator("#thinking-job-diagnostics").inner_text())
+        self.assertIn("Acknowledged in 0.003s", self.page.locator("#thinking-job-diagnostics").inner_text())
 
         self.status["thinking_job"] = {
-            **job, "stage": "Writing chapters", "job_duration_seconds": 15,
-            "progress": {"processed_unique_documents": 3, "fetched_documents": 4, "saved_sections": 1},
+            **job, "stage": "Synthesising report", "job_duration_seconds": 15,
+            "progress": {"processed_unique_documents": 3},
         }
         self.page.clock.run_for(5000)
-        self.page.wait_for_function("document.querySelector('#thinking-job-stage').textContent === 'Writing chapters'")
-        self.assertIn("3 sources reviewed · 1 section saved", self.page.locator("#thinking-job-outcome").inner_text())
+        self.page.wait_for_function("document.querySelector('#thinking-job-stage').textContent === 'Synthesising report'")
+        self.assertIn("3 sources reviewed", self.page.locator("#thinking-job-outcome").inner_text())
         self.assertTrue(self.page.locator("#thinking-job-details").evaluate("el => el.open"))
 
+        report_url = "/reports/fulloch-reports/20261201T150431123456Z-solar-league-12acf010"
         final = {**self.status["thinking_job"], "status": "READY", "stage": "Report ready",
-                 "job_duration_seconds": 20, "partial_artifact_link": "/reports/Fulloch/example.md"}
+                 "job_duration_seconds": 20, "partial_artifact_link": report_url}
         self.page.route("**/thinking/research-1", lambda route: route.fulfill(json=final))
         self.status["thinking_job"] = None
         self.page.clock.run_for(5000)
         self.page.wait_for_function("document.querySelector('#thinking-job-stage').textContent === 'Report ready'")
-        self.assertEqual(self.page.locator("#thinking-job-report").get_attribute("href"), "/reports/Fulloch/example.md")
+        self.assertEqual(self.page.locator("#thinking-job-report").get_attribute("href"), report_url)
         self.assertTrue(self.page.locator("#thinking-job-cancel").is_visible())
         self.assertEqual(self.page.locator(".thinking-orbit").evaluate("el => getComputedStyle(el).animationName"), "none")
         self.page.clock.run_for(10000)
         self.assertEqual(self.page.locator("#thinking-job-outcome").inner_text(),
-                         "Duration: 0:20 · 3 sources reviewed · 1 section saved")
+                         "Duration: 0:20 · 3 sources reviewed")
         self.page.evaluate("window.dispatchEvent(new Event('pagehide'))")
         self.assertEqual(self.page.evaluate("boundary.intervals.size"), 0)
 
@@ -607,15 +887,26 @@ class BrowserModules(unittest.TestCase):
         self.assertRegex(self.page.locator("#thinking-job-outcome").inner_text(), r"Elapsed: 0:0[34]")
 
         self.status["thinking_job"] = None
+        notes_url = "/reports/fulloch-reports/20261201T150431123456Z-new-request-12acf010-partial"
         self.emit({"role": "thinking", "job_id": "new", "status": "FAILED",
-                   "stage": "Research failed during planning", "job_duration_seconds": 4,
+                   "stage": "Analysing evidence", "job_duration_seconds": 4,
+                   "progress": {"processed_unique_documents": 2}, "partial_artifact_link": notes_url,
                    "error": "ReportSynthesisError: internal details"})
         self.assertEqual(self.page.locator("#thinking-job-stage").inner_text(), "Couldn’t complete the report")
         self.assertNotIn("ReportSynthesisError", self.page.locator("#thinking-job-card").inner_text())
         self.page.locator("#thinking-job-details summary").click()
         self.assertIn("ReportSynthesisError", self.page.locator("#thinking-job-diagnostics").inner_text())
         self.page.clock.run_for(5000)
-        self.assertEqual(self.page.locator("#thinking-job-outcome").inner_text(), "Duration: 0:04")
+        self.assertEqual(self.page.locator("#thinking-job-outcome").inner_text(), "Duration: 0:04 · 2 sources collected")
+        self.assertEqual(self.page.get_by_role("link", name="Open saved research notes").get_attribute("href"), notes_url)
+
+        self.emit({"role": "assistant", "source": "proactive", "ts": 4, "content": "Saved partial work.",
+                   "artifact": {"type": "generated_report", "title": "New request", "summary": "",
+                                "created_at": 4, "partial": True, "report_url": notes_url}})
+        self.assertEqual(self.page.get_by_role("link", name="Open research notes", exact=True)
+                         .get_attribute("href"), notes_url)
+        self.assertEqual(self.page.get_by_text("Saved partial work.", exact=True).count(), 1)
+        self.assertEqual(self.page.locator(".generated-report-card p").count(), 0)
 
     def test_thinking_stale_status_response_cannot_overwrite_newer_sse_progress(self):
         self.page.clock.install()
@@ -644,23 +935,45 @@ class BrowserModules(unittest.TestCase):
         self.assertEqual(self.page.locator("#thinking-job-stage").inner_text(), "Reading sources")
         self.assertIn("2 sources reviewed", self.page.locator("#thinking-job-outcome").inner_text())
 
+    def test_new_chat_drops_the_old_thinking_card_and_ignores_its_updates(self):
+        self.chat_id = "first-chat"
+        old_job = {"id": "first-job", "task": "Old request", "status": "READY", "stage": "Report ready"}
+        self.status.update(conversation_id=self.chat_id, thinking_job=old_job)
+        self.open_chat()
+        card = self.page.locator("#thinking-job-card")
+        card.wait_for(state="visible")
+
+        self.chat_id = "second-chat"
+        self.history = []
+        self.revision += 1
+        with self.page.expect_response("**/status"):
+            self.emit({"role": "reset"})
+        card.wait_for(state="hidden")
+        self.emit({"role": "thinking", "conversation_id": "first-chat", **old_job})
+        self.assertTrue(card.is_hidden())
+
+        new_job = {"id": "second-job", "task": "New request", "status": "RUNNING"}
+        self.status.update(conversation_id=self.chat_id, thinking_job=new_job)
+        self.emit({"role": "thinking", "conversation_id": self.chat_id, **new_job})
+        card.wait_for(state="visible")
+        self.assertEqual(self.page.locator("#thinking-job-task").inner_text(), "New request")
+
     def test_typed_room_context_uses_persisted_choice_and_clears_when_skipped(self):
-        self.page.add_init_script("localStorage.setItem('sat_ha_area', 'kitchen'); "
-                                  "localStorage.setItem('sat_ha_area_decided', '1');")
+        self.page.add_init_script("localStorage.setItem('sat_ha_area', 'kitchen');")
         self.open_chat()
         self.page.locator("#input").fill("turn off lights")
         self.page.locator("#input").press("Enter")
         self.page.wait_for_timeout(30)
         bodies = [json.loads(body) for path, _, body in self.requests if path == "/chat"]
-        self.assertEqual(bodies, [{"text": "turn off lights", "ha_area": "kitchen"}])
+        self.assertEqual(bodies, [{"text": "turn off lights", "ha_area": "kitchen", "conversation_revision": 0}])
         self.emit({"role": "stopped"})
         self.page.locator("#sat-area-pill").click()
-        self.page.get_by_role("button", name="Skip", exact=True).click()
+        self.page.get_by_role("button", name="No room", exact=True).click()
         self.page.locator("#input").fill("turn on lights")
         self.page.locator("#input").press("Enter")
         self.page.wait_for_timeout(30)
         bodies = [json.loads(body) for path, _, body in self.requests if path == "/chat"]
-        self.assertEqual(bodies[-1], {"text": "turn on lights", "ha_area": None})
+        self.assertEqual(bodies[-1], {"text": "turn on lights", "ha_area": None, "conversation_revision": 0})
         self.assertEqual(self.page.evaluate("boundary.sockets.length"), 0)
 
     def test_invalid_typed_room_shows_error_and_releases_send_button(self):
@@ -676,7 +989,7 @@ class BrowserModules(unittest.TestCase):
 
     def test_documents_tab_lists_markdown_documents_in_new_tabs(self):
         self.open_chat()
-        self.page.get_by_role("tab", name="Documents", exact=True).click()
+        self.page.get_by_role("button", name="Documents", exact=True).click()
         self.assertFalse(self.page.locator('.documents-folder').evaluate('(el) => el.open'))
         self.page.locator('.documents-folder summary').click()
         document = self.page.locator(".document-file")
@@ -699,7 +1012,7 @@ class BrowserModules(unittest.TestCase):
 
         self.page.route("**/api/documents/search", search_route)
         self.open_chat()
-        self.page.get_by_role("tab", name="Documents", exact=True).click()
+        self.page.get_by_role("button", name="Documents", exact=True).click()
         self.page.locator(".documents-folder summary").wait_for()
         search = self.page.get_by_role("searchbox", name="Search documents by meaning")
         search.fill("herbs")
@@ -755,7 +1068,7 @@ class BrowserModules(unittest.TestCase):
                 "type": "generated_report", "title": "A detailed report",
                 "summary": "A concise summary of the generated report.",
                 "created_at": 1_700_000_000,
-                "report_url": "/reports/fulloch-reports/2026-09-24-deadbeef",
+                "report_url": "/reports/fulloch-reports/20261201T150431123456Z-detailed-report-deadbeef",
             },
         })
         metrics = self.page.evaluate("""() => ({
@@ -763,14 +1076,12 @@ class BrowserModules(unittest.TestCase):
           viewportWidth: document.documentElement.clientWidth,
           chatWidth: document.querySelector('#chat').clientWidth,
           cardWidth: document.querySelector('.generated-report-card').getBoundingClientRect().width,
-          settingsRight: document.querySelector('#settings-btn').getBoundingClientRect().right,
-          tabsScrollable: document.querySelector('nav.tabs').scrollWidth > document.querySelector('nav.tabs').clientWidth,
         })""")
         self.assertLessEqual(metrics["documentWidth"], metrics["viewportWidth"])
         self.assertLessEqual(metrics["cardWidth"], metrics["chatWidth"])
-        self.assertLessEqual(metrics["settingsRight"], metrics["viewportWidth"])
-        self.assertTrue(metrics["tabsScrollable"])
-        self.page.get_by_role("tab", name="Satellites", exact=True).click()
+        self.page.get_by_role("button", name="Open sidebar").click()
+        self.assertEqual(self.page.get_by_role("link", name="Settings").get_attribute("href"), "/setup")
+        self.page.get_by_role("button", name="Satellites", exact=True).click()
         self.assertFalse(self.page.locator("#satellites").is_hidden())
 
     def test_document_sorting_and_folder_pagination(self):
@@ -779,7 +1090,7 @@ class BrowserModules(unittest.TestCase):
             for i in range(30, 0, -1)
         ]}
         self.open_chat()
-        self.page.get_by_role("tab", name="Documents", exact=True).click()
+        self.page.get_by_role("button", name="Documents", exact=True).click()
         self.page.locator('.documents-folder summary').click()
         links = self.page.locator('.document-file')
         self.assertEqual(links.first.inner_text(), 'Note 1')
@@ -830,12 +1141,16 @@ class BrowserModules(unittest.TestCase):
         self.page.locator(".msg-play").click()
         self.page.wait_for_function("boundary.sockets.length === 1")
         self.assertEqual(self.page.evaluate("boundary.tracks.length"), 0)
-        self.page.locator("#satellite-btn").click()  # Disconnect replay.
-        self.page.locator("#satellite-btn").click()  # Connect microphone.
+        voice = self.page.locator("#satellite-btn")
+        self.assertEqual(voice.get_attribute("aria-pressed"), "false")
+        voice.click()  # Upgrade speaker-only replay to full-duplex voice.
         self.page.wait_for_function("boundary.nodes.length === 1 && boundary.sockets.length === 2")
+        self.assertIn("conversation=1", self.page.evaluate("boundary.sockets.at(-1).url"))
+        self.assertEqual(voice.get_attribute("aria-pressed"), "true")
+        self.assertTrue(voice.locator(".voice-stop").is_visible())
         self.page.evaluate("""() => {
           const ws = boundary.sockets.at(-1);
-          ws.emit({type: 'session', satellite_id: 'mine', half_duplex: true});
+          ws.emit({type: 'session', satellite_id: 'mine', half_duplex: false, conversation_mode: true});
           boundary.nodes[0].port.onmessage({data: new Float32Array(3200).buffer});
           ws.emit({type: 'tts_start', sr: 24000});
           ws.emit(new Float32Array(6000).buffer);
@@ -845,6 +1160,9 @@ class BrowserModules(unittest.TestCase):
         self.assertTrue(self.page.evaluate("boundary.sources[0].stopped"))
         self.page.evaluate("boundary.sockets.at(-1).emit(new Float32Array(6000).buffer)")
         self.assertEqual(self.page.evaluate("boundary.sources.length"), 1)
+        voice.click()
+        self.assertEqual(voice.get_attribute("aria-pressed"), "false")
+        self.assertTrue(self.page.evaluate("boundary.tracks.every(t => t.stopped)"))
         self.page.evaluate("window.dispatchEvent(new Event('pagehide'))")
         self.assertTrue(self.page.evaluate("""boundary.contexts.every(c => c.closed) &&
             boundary.tracks.every(t => t.stopped) && boundary.nodes.every(n => n.port.closed) &&
@@ -869,6 +1187,7 @@ class BrowserModules(unittest.TestCase):
         self.page.goto("http://localhost/setup")
         self.assertEqual(self.page.locator('#tier-select').input_value(), 'lite')
         self.assertEqual(self.page.locator('#tier-select option').count(), 1)
+        self.assertEqual(self.page.locator('#wizard-ai option[value="qwen4"]').count(), 0)
         self.page.locator('#wizard-wakeword').select_option('alexa')
         self.assertIn('not gating', self.page.locator('#wakeword-warning').inner_text())
         self.page.locator("#next1").click()
@@ -912,6 +1231,30 @@ class BrowserModules(unittest.TestCase):
         self.page.locator("#save-cfg").click()
         self.page.wait_for_timeout(50)
         self.assertTrue(any(path == "/config" and 'af_bella' in (body or '') for path, _, body in self.requests))
+
+    def test_qwen4_selection_from_wizard_and_settings(self):
+        self.schema["variant"] = "gpu"
+        for model in self.schema["backends"]["llm"]:
+            model["offerable"] = True
+        self.status["phase"] = "NEEDS_SETUP"
+        self.page.goto("http://localhost/setup")
+        self.page.locator("#wizard-ai").select_option("qwen4")
+        self.page.locator("#next1").click()
+        self.page.locator("#ha-back").click()
+        self.assertEqual(self.page.locator("#wizard-ai").input_value(), "qwen4")
+        self.page.locator("#next1").click()
+        self.page.locator("#ha-next").click()
+        self.page.locator("#get-started").click()
+        self.page.locator("#cancel-startup").wait_for()
+
+        self.status["phase"] = "READY"
+        self.page.goto("http://localhost/setup")
+        self.page.locator('[data-section="Models"]').evaluate("node => node.open = true")
+        self.page.locator("#sm-ai").select_option("qwen4")
+        self.page.locator("#save-cfg").click()
+        self.page.wait_for_function("document.querySelector('#save-note')?.textContent.includes('Restart')")
+        saved = [json.loads(body)["models"]["llm"] for path, _, body in self.requests if path == "/setup/models"]
+        self.assertEqual(saved, [{"backend": "local", "local_model": "qwen4"}] * 2)
 
     def test_wizard_language_selection_prepares_and_persists(self):
         self.status["phase"] = "NEEDS_SETUP"
@@ -1330,6 +1673,29 @@ class BrowserModules(unittest.TestCase):
         credentials = [json.loads(body) for path, _, body in self.requests if path == '/setup/credential']
         self.assertIn({'key': 'llm_api_key', 'value': 'new-key'}, credentials)
 
+    def test_settings_image_attachment_toggle_preserves_advanced_options(self):
+        llm = {"backend": "local", "local_model": "gemma", "vision_on_cpu": True}
+        self.schema["variant"] = "gpu"
+        for model in self.schema["backends"]["llm"]:
+            model["offerable"] = True
+        self.schema["models"] = {
+            "asr": {"backend": "moonshine"}, "tts": {"backend": "kokoro-onnx"}, "llm": llm,
+        }
+        self.page.goto("http://localhost/setup")
+        self.page.locator("#save-cfg").wait_for()
+        self.page.locator('[data-section="Models"]').evaluate("node => node.open = true")
+        toggle = self.page.locator("#sm-image-attachments")
+        self.assertFalse(toggle.is_checked())
+        toggle.check()
+        with self.page.expect_request("**/setup/models") as saved:
+            self.page.locator("#save-cfg").click()
+        self.assertEqual(saved.value.post_data_json["models"]["llm"], {**llm, "vision": True})
+        self.page.get_by_text("Saved. Restart Fulloch to apply these changes.").wait_for()
+        toggle.uncheck()
+        with self.page.expect_request("**/setup/models") as saved:
+            self.page.locator("#save-cfg").click()
+        self.assertEqual(saved.value.post_data_json["models"]["llm"], llm)
+
     def test_settings_preset_and_tts_changes_keep_voice_compatible(self):
         self.schema['variant'] = 'gpu'
         for backends in self.schema['backends'].values():
@@ -1344,6 +1710,7 @@ class BrowserModules(unittest.TestCase):
         self.assertEqual(self.page.locator('#sm-asr').input_value(), 'orukeet')
         self.assertEqual(self.page.locator('#sm-tts').input_value(), 'pocket-tts-pytorch')
         self.assertEqual(self.page.locator('#sm-ai').input_value(), 'ornith')
+        self.page.locator('#sm-image-attachments').check()
         self.assertTrue(self.page.locator('#custom-voice').is_hidden())
         self.page.locator('#voice-sel').select_option('__custom__')
         self.assertTrue(self.page.locator('#custom-voice').is_visible())
@@ -1355,6 +1722,7 @@ class BrowserModules(unittest.TestCase):
         self.page.locator('.preset-pill[data-tier="economy"]').click()
         self.page.wait_for_function("!document.querySelector('#save-cfg').disabled")
         self.assertTrue(self.page.locator('#custom-voice').is_hidden())
+        self.assertFalse(self.page.locator('#sm-image-attachments').is_checked())
         self.assertEqual(self.page.locator('#voice-sel').input_value(), 'af_heart')
         self.page.locator('#save-cfg').click()
         self.page.wait_for_timeout(50)

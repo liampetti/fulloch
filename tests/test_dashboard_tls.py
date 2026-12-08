@@ -143,6 +143,8 @@ def test_tls_enabled_when_both_files_exist(monkeypatch, tmp_path):
     assert cfg.get("ws_ping_interval") is None
     # uvicorn is bound on 127.0.0.1 (the dispatcher fronts the public port).
     assert cfg.get("host") == "127.0.0.1"
+    assert cfg["port"] != 8765
+    assert cfg["port"] > 0
 
 
 def test_tls_skipped_when_only_one_key_set(monkeypatch, tmp_path):
@@ -226,30 +228,6 @@ def test_no_dispatcher_when_tls_off(monkeypatch):
 
     # The dispatcher was never invoked, so the event was never set.
     assert not disp["event"].is_set()
-
-
-def test_uvicorn_internal_port_differs_from_public_when_tls_on(monkeypatch, tmp_path):
-    """When TLS is on, uvicorn binds a 127.0.0.1 port, not the public port — so a
-    real client connecting to 127.0.0.1:public_port would hit the dispatcher,
-    not uvicorn directly. (The public port is reachable on the public host.)"""
-    cert = tmp_path / "cert.pem"
-    key = tmp_path / "key.pem"
-    cert.write_text("x")
-    key.write_text("x")
-    captured = _capture_config(monkeypatch)
-    _capture_dispatcher(monkeypatch)
-
-    dashboard.start_dashboard(
-        _stub_assistant(),
-        host="0.0.0.0",
-        port=8765,
-        ssl_certfile=str(cert),
-        ssl_keyfile=str(key),
-    )
-
-    assert captured[0]["host"] == "127.0.0.1"
-    assert captured[0]["port"] != 8765  # OS-assigned ephemeral port
-    assert captured[0]["port"] > 0
 
 
 # --- Request-line parsing (used to build the 308 Location) ----------------

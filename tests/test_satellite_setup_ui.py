@@ -12,9 +12,11 @@ ROOT = Path(__file__).resolve().parents[1] / "server" / "static"
 def browser():
     with playwright.sync_playwright() as runtime:
         try:
-            instance = runtime.chromium.launch()
-        except Exception:
-            pytest.skip("Playwright Chromium is not installed")
+            instance = runtime.chromium.launch(timeout=10_000)
+        except playwright.Error as exc:
+            if "Executable doesn't exist" in str(exc):
+                pytest.skip("Playwright Chromium is not installed")
+            raise
         yield instance
         instance.close()
 
@@ -42,12 +44,12 @@ def page(browser):
 
 
 HARNESS = """
-async ({secure=true, supported=true, auth=true, fail=false, expire=false, expireAfter=false, pauseFlash=false, pausePrepare=false, prepareFail=false, openFail=false, selectCancel=false, wrongChip=false, resetFail=false, pauseConfirm=false, areasFail=false, areas=[]} = {}) => {
+async ({secure=true, supported=true, auth=true, fail=false, expire=false, expireAfter=false, pauseFlash=false, pausePrepare=false, prepareFail=false, openFail=false, selectCancel=false, wrongChip=false, resetFail=false, pauseConfirm=false, areasFail=false, areas=[], profile='waveshare', wrongSize=false, wrongBoard=false} = {}) => {
   window.calls = []; window.writes = []; window.resetSignals = []; window.flashCount = 0;
   const bytes = new Uint8Array([1,2,3]);
   const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)),
     b => b.toString(16).padStart(2, '0')).join('');
-  const manifest = {images: [{file:'application.bin', offset:131072, size:3, sha256:hash}], nvs:{size:3,offset:36864}};
+  const manifest = {board:profile === 'respeaker-lite' && !wrongBoard ? 'respeaker_lite' : 'waveshare_touch_lcd_185c_box_rev2', flash_size:profile === 'respeaker-lite' ? 0x800000 : 0x1000000, images: [{file:'application.bin', offset:131072, size:3, sha256:hash}], nvs:{size:3,offset:36864}};
   let checks = 0;
   const request = async (url, options={}) => {
     calls.push({url, method:options.method || 'GET', body:options.body});
@@ -56,8 +58,8 @@ async ({secure=true, supported=true, auth=true, fail=false, expire=false, expire
     if (url.endsWith('/waveshare/wifi')) return Response.json({networks:['Home Wi-Fi']});
     if (url.endsWith('/waveshare/sonos')) return Response.json({hosts:['192.168.1.10']});
     if (url.endsWith('/migration')) return Response.json({token_required:true});
-    if (url.endsWith('/waveshare/transactions')) return prepareFail ? Response.json({detail:'Invalid bundle'}, {status:400}) : Response.json({transaction_id:'abc',state:'ready'});
-    if (url.endsWith('/waveshare/manifest')) {
+    if (url.endsWith(`/${profile}/transactions`)) return prepareFail ? Response.json({detail:'Invalid bundle'}, {status:400}) : Response.json({transaction_id:'abc',state:'ready'});
+    if (url.endsWith(`/${profile}/manifest`)) {
       if (pausePrepare) await new Promise(resolve => { window.releasePrepare = resolve; });
       return Response.json(manifest);
     }
@@ -77,6 +79,7 @@ async ({secure=true, supported=true, auth=true, fail=false, expire=false, expire
   class ESPLoader {
     constructor() { this.chip = {CHIP_NAME:wrongChip ? 'ESP32' : 'ESP32-S3'}; }
     async main() { if (openFail) throw new DOMException("Failed to open serial port.", "NetworkError"); }
+    async detectFlashSize() { return wrongSize ? '4MB' : profile === 'respeaker-lite' ? '8MB' : '16MB'; }
     async writeFlash(options) {
       flashCount++;
       writes.push(...options.fileArray.map(item => item.address));
@@ -199,6 +202,33 @@ def test_wrong_chip_is_rejected_before_flashing(page):
     fill(page)
     page.locator("#sat-setup-prepare").click()
     page.get_by_text("This is not an ESP32-S3", exact=False).wait_for()
+    assert page.evaluate("flashCount") == 0
+
+
+def test_respeaker_routes_and_factory_confirmation(page):
+    page.evaluate(HARNESS, {"profile": "respeaker-lite"})
+    page.get_by_label("Satellite hardware").select_option("respeaker-lite")
+    fill(page)
+    assert page.locator('[name="xmos_factory"]').evaluate("el => el.required")
+    assert page.locator('[name="music"]').is_disabled()
+    assert page.locator('[name="rotation"]').is_disabled()
+    page.locator('[name="xmos_factory"]').check()
+    page.locator("#sat-setup-prepare").click()
+    page.get_by_text("Setup complete: the expected device authenticated successfully.").wait_for()
+    payload = page.evaluate("JSON.parse(calls.find(x => x.url.endsWith('/respeaker-lite/transactions')).body)")
+    assert payload["config"]["music"]["player"] == "none"
+    assert payload["config"]["audio"]["speaker_volume_percent"] == 35
+    assert page.evaluate("calls.some(x => x.url.includes('/respeaker-lite/images/'))")
+
+
+@pytest.mark.parametrize("options", [{"wrongSize": True}, {"wrongBoard": True}])
+def test_respeaker_mismatched_firmware_or_flash_never_writes(page, options):
+    page.evaluate(HARNESS, {**options, "profile": "respeaker-lite"})
+    page.get_by_label("Satellite hardware").select_option("respeaker-lite")
+    fill(page)
+    page.locator('[name="xmos_factory"]').check()
+    page.locator("#sat-setup-prepare").click()
+    page.get_by_text("does not match", exact=False).wait_for()
     assert page.evaluate("flashCount") == 0
 
 

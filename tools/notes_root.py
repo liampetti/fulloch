@@ -60,7 +60,7 @@ def translate_vault_path(raw: str) -> Path:
     filesystem namespace. When Fulloch runs in Docker, the same path is
     invisible unless the user has bind-mounted it. The translation map
     (configured under `obsidian.path_translation`) lets the user point
-    `/Users/jane/Documents/MyVault` (host) at `/vault/Documents/MyVault`
+    `/Users/example/Documents/MyVault` (host) at `/vault/Documents/MyVault`
     (container) so file operations land in the right place.
 
     Longest matching host prefix wins. Unmatched paths are returned

@@ -1,12 +1,8 @@
 """Higgs adapter tests with its native process replaced by a fake."""
 
 import queue
-import sys
-from pathlib import Path
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import core.tts_higgs as tts  # noqa: E402
 from core.tts_session import TtsSession  # noqa: E402

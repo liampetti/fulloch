@@ -202,8 +202,9 @@ def normalize_emission(
     )
     actions = emission.get("actions")
     can_deliver = can_speak_delivery(personality, actions, access_class=access_class)
-    delivery = emission.get("delivery")
-    delivery = delivery.strip() or None if isinstance(delivery, str) and can_deliver else None
+    raw_delivery = emission.get("delivery")
+    delivery_text = raw_delivery.strip() if isinstance(raw_delivery, str) else ""
+    delivery = (delivery_text or None) if can_deliver else None
     bundled_reply = None
     if isinstance(actions, list):
         kept = []
@@ -220,7 +221,7 @@ def normalize_emission(
         if len(kept) != len(actions):
             emission = (
                 {"actions": kept, **({"delivery": delivery} if delivery else {})}
-                if kept else {"reply": bundled_reply or ""}
+                if kept else {"reply": bundled_reply or emission.get("reply") or delivery_text}
             )
             if not kept:
                 bundled_reply = None

@@ -22,6 +22,7 @@ GROUPS = (
     "Thinking",
     "Finance",
     "Obsidian",
+    "Experimental",
 )
 
 
@@ -160,14 +161,6 @@ SCHEMA: tuple = (
         "Local llama-server slots: 1 runs queued deliberate work while Fulloch is idle; "
         "2 reserves a foreground and background slot. A restart is required.",
         choices=(1, 2),
-    ),
-    Field(
-        "thinking",
-        "fact_card_synthesis",
-        "bool",
-        "Thinking",
-        True,
-        "Generate deliberate-thinking reports from compact evidence fact cards. Disable only to compare the previous raw-ledger synthesis path; a restart is required.",
     ),
     Field(
         "finance",
@@ -437,6 +430,15 @@ SCHEMA: tuple = (
         "Home Assistant base URL, e.g. http://192.168.1.50:8123.",
     ),
     Field(
+        "home_assistant",
+        "ca_cert",
+        "str",
+        "Home Assistant",
+        None,
+        "Optional path to a PEM CA certificate or bundle for verifying Home Assistant HTTPS. "
+        "The file must be accessible to Fulloch; restart after changing it.",
+    ),
+    Field(
         "home_assistant", "timeout", "int", "Home Assistant", 10, "HTTP request timeout in seconds."
     ),
     Field(
@@ -499,10 +501,10 @@ SCHEMA: tuple = (
         {},
         "Map of host-prefix → container-prefix for vault paths reported by "
         "the Obsidian plugin. The plugin runs on the host, so it sends paths "
-        "like '/Users/jane/Documents/MyVault' — under Docker that path is "
+        "like '/Users/example/Documents/MyVault' — under Docker that path is "
         "invisible to Fulloch unless the same folder is bind-mounted into "
         "the container. Set this when running Fulloch in Docker: e.g. "
-        "{'/Users/jane': '/vault'} maps the host path to '/vault/...' "
+        "{'/Users/example': '/vault'} maps the host path to '/vault/...' "
         "inside the container. README has a docker run template that "
         "includes the matching -v mount.",
     ),
@@ -522,6 +524,11 @@ SCHEMA: tuple = (
         "Search",
         "http://localhost:8080/search",
         "SearXNG search endpoint. Web search degrades gracefully without it.",
+    ),
+    # --- Experimental ------------------------------------------------------
+    Field(
+        "experimental", "learn_enabled", "bool", "Experimental", False,
+        "Enable the Learn sidebar and language practice sessions. A restart is required.",
     ),
 )
 
@@ -617,12 +624,12 @@ TIER_PRESETS: tuple = (
     TierPreset(
         "max",
         "Max — 32 GB VRAM",
-        "The God-tier stack: Qwen3.8 27B (4-bit) on the GPU, plus Qwen3 ASR and "
-        "Qwen3 TTS. For a 32 GB GPU (RTX 5090 or equivalent). ",
+        "Qwen4 35B-A3B (Q4) with automatic GPU/CPU placement, plus Qwen3 ASR and "
+        "Qwen3 TTS. For a 32 GB GPU (RTX 5090 or equivalent).",
         {
             "asr": {"backend": "qwen"},
             "tts": {"backend": "qwen"},
-            "llm": {"backend": "local", "local_model": "qwen27b", "mtp": False, "flash_attn": False},
+            "llm": {"backend": "local", "local_model": "qwen4", "mtp": True},
         },
         vram_class_gb=32,
     ),
@@ -635,7 +642,7 @@ TIER_PRESETS: tuple = (
         {
             "asr": {"backend": "qwen"},
             "tts": {"backend": "qwen"},
-            "llm": {"backend": "local", "local_model": "ornith", "mtp": False, "flash_attn": False},
+            "llm": {"backend": "local", "local_model": "ornith", "mtp": True},
         },
         recommended=True,
         vram_class_gb=16,
@@ -649,7 +656,7 @@ TIER_PRESETS: tuple = (
         {
             "asr": {"backend": "orukeet"},
             "tts": {"backend": "pocket-tts-pytorch"},
-            "llm": {"backend": "local", "local_model": "ornith", "mtp": False, "flash_attn": False},
+            "llm": {"backend": "local", "local_model": "ornith", "mtp": True},
         },
         vram_class_gb=12,
     ),
@@ -661,7 +668,7 @@ TIER_PRESETS: tuple = (
         {
             "asr": {"backend": "moonshine"},
             "tts": {"backend": "kokoro-onnx"},
-            "llm": {"backend": "local", "local_model": "ornith", "mtp": False, "flash_attn": False},
+            "llm": {"backend": "local", "local_model": "ornith", "mtp": True},
         },
         vram_class_gb=8,
     ),

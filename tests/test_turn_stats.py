@@ -1,9 +1,5 @@
 """Tests for the per-turn inference-stats accumulator."""
 
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.turn_stats import (  # noqa: E402
     LLM_MODEL,

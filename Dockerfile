@@ -8,8 +8,8 @@ ARG MAX_JOBS=4
 ENV MAX_JOBS=${MAX_JOBS}
 ARG HIGGS_TTS_REPO=https://github.com/liampetti/HiggsTTS.cpp.git
 ARG HIGGS_TTS_REF=061134ad8c3dc544ebf1362f12882fd26a879f8f
-# llama.cpp b11960: pinned local-LLM runtime revision with LFM3 support.
-ARG LLAMA_CPP_REF=8642541b255bfb5dc39cd351a178be09013a55d6
+# llama.cpp b13002: Qwen4 support. Keep in sync with scripts/build_llama_server.sh.
+ARG LLAMA_CPP_REF=e339c7d31d5c8eeba9d874277289071a4600c6f3
 
 RUN apt-get update && apt-get install -y git cmake && rm -rf /var/lib/apt/lists/*
 
@@ -31,11 +31,13 @@ RUN git clone "${HIGGS_TTS_REPO}" /tmp/higgs-tts && \
 # All local GGUF models run through this matching upstream llama-server build.
 # Release images must not inherit the CI builder's CPU instruction set: a native
 # binary can SIGILL when users run it on a different x86-64 processor.
+# Fulloch uses the HTTP API; skip the upstream UI build and asset download.
 RUN git init /tmp/llama.cpp && \
     git -C /tmp/llama.cpp remote add origin https://github.com/ggml-org/llama.cpp.git && \
     git -C /tmp/llama.cpp fetch --depth 1 origin "${LLAMA_CPP_REF}" && \
     git -C /tmp/llama.cpp checkout --detach FETCH_HEAD && \
-    cmake -S /tmp/llama.cpp -B /tmp/llama.cpp/build -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON -DGGML_NATIVE=OFF && \
+    cmake -S /tmp/llama.cpp -B /tmp/llama.cpp/build -DBUILD_SHARED_LIBS=OFF -DGGML_CUDA=ON -DGGML_NATIVE=OFF \
+        -DLLAMA_BUILD_UI=OFF -DLLAMA_USE_PREBUILT_UI=OFF && \
     cmake --build /tmp/llama.cpp/build --target llama-server -j "${MAX_JOBS}" && \
     mkdir -p /opt/llama-cpp && \
     cp /tmp/llama.cpp/build/bin/llama-server /opt/llama-cpp/ && \
@@ -138,12 +140,7 @@ COPY --chown=appuser:appuser data/config.example.yml /app/seed/config.example.ym
 COPY --chown=appuser:appuser data/models/grammars/agent.gbnf /app/seed/grammars/agent.gbnf
 COPY --chown=appuser:appuser data/models/wakeword/ /app/seed/wakeword/
 COPY --chown=appuser:appuser third_party/home-assistant-intents/en/ /app/seed/intents/en/
-COPY --chown=appuser:appuser data/intents/en/fulloch-responses.yaml /app/seed/intents/en/fulloch-responses.yaml
-COPY --chown=appuser:appuser data/intents/fr/fulloch-responses.yaml /app/seed/intents/fr/fulloch-responses.yaml
-COPY --chown=appuser:appuser data/intents/de/fulloch-responses.yaml /app/seed/intents/de/fulloch-responses.yaml
-COPY --chown=appuser:appuser data/intents/en/fulloch-fastpath.yaml /app/seed/intents/en/fulloch-fastpath.yaml
-COPY --chown=appuser:appuser data/intents/fr/fulloch-fastpath.yaml /app/seed/intents/fr/fulloch-fastpath.yaml
-COPY --chown=appuser:appuser data/intents/de/fulloch-fastpath.yaml /app/seed/intents/de/fulloch-fastpath.yaml
+COPY --chown=appuser:appuser data/intents/ /app/seed/intents/
 COPY --chown=appuser:appuser third_party/home-assistant-intents/NOTICE.md /app/THIRD_PARTY_NOTICES/home-assistant-intents.md
 COPY --chown=appuser:appuser data/wav/ /app/seed/wav/
 COPY --chown=appuser:appuser data/voices/ /app/seed/voices/

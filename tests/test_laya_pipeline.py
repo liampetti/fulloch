@@ -1,13 +1,9 @@
 """End-to-end Laya fallback scenarios without a model download or HA server."""
 
-import sys
 import types
 from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.agent_loop import AgentLoop
 from core.laya import LayaRouter

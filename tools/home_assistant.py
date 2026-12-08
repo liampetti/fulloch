@@ -106,6 +106,15 @@ from .ha_devices import (
 from .ha_devices import (
     unlock as unlock,
 )
+from .ha_measurements import (
+    get_area_capability_states as get_area_capability_states,
+)
+from .ha_measurements import (
+    get_area_measurement_history as get_area_measurement_history,
+)
+from .ha_measurements import (
+    get_area_measurements as get_area_measurements,
+)
 from .ha_media import (
     ha_mute as ha_mute,
 )
@@ -180,6 +189,9 @@ thinking_playbook(
         "whats_on",
         "get_todo_items",
         "get_entity_history",
+        "get_area_measurements",
+        "get_area_capability_states",
+        "get_area_measurement_history",
         "list_entities_in_area",
     ),
 )

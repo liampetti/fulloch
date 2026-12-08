@@ -49,7 +49,7 @@ DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 # pre-render, and live streaming all use the same generation cadence so the
 # voice clone sounds consistent across them.
 _STREAM_KWARGS = {
-    "language": "english",
+    # Let Qwen infer the language from each utterance instead of forcing English.
     "overlap_samples": 512,
     # The codec runs at 12 Hz, so each frame encodes ~83ms of audio. At
     # emit_every_frames=6 (~500ms chunks) the worker checks
@@ -109,6 +109,7 @@ class _TtsJob:
     voice_clone_prompt: Any
     out: "queue.Queue"
     session: TtsSession
+    language: Optional[str] = None
 
 
 _job_queue: "queue.Queue[_TtsJob]" = queue.Queue(maxsize=TTS_JOB_QUEUE_MAXSIZE)
@@ -125,11 +126,15 @@ def _worker_loop() -> None:
     while True:
         job = _job_queue.get()
         try:
+            if job.session.cancelled:
+                continue
+            language = {"language": job.language} if job.language else {}
             with InferenceWatchdog("Qwen3 TTS PyTorch generation"):
                 for chunk, sample_rate in model.stream_generate_voice_clone(
                     text=job.text,
                     voice_clone_prompt=job.voice_clone_prompt,
                     **_STREAM_KWARGS,
+                    **language,
                 ):
                     if job.session.cancelled:
                         break
@@ -150,12 +155,12 @@ _worker_thread = threading.Thread(target=_worker_loop, daemon=True, name="tts-wo
 _worker_thread.start()
 
 
-def _submit(text: str, prompt, session: TtsSession, maxsize: int = 0) -> "queue.Queue":
+def _submit(text: str, prompt, session: TtsSession, maxsize: int = 0, language=None) -> "queue.Queue":
     """Post a generation job and return the output queue to read chunks from."""
     out: "queue.Queue" = queue.Queue(maxsize=maxsize)
     submit_tts_job(
         _job_queue,
-        _TtsJob(text=text, voice_clone_prompt=prompt, out=out, session=session),
+        _TtsJob(text=text, voice_clone_prompt=prompt, out=out, session=session, language=language),
     )
     return out
 
@@ -344,6 +349,7 @@ def speak_stream(
     on_first_audio: Optional[Callable[[], None]] = None,
     sink: Optional[queue.Queue] = None,
     tts_active_event: Optional[threading.Event] = None,
+    language: Optional[str] = None,
 ):
     """Synthesise `text` with the given voice-clone prompt and play it back.
 
@@ -365,11 +371,14 @@ def speak_stream(
     """
     if session is None:
         session = TtsSession()
-    session.stop_event.clear()
+    if session.cancelled and language:
+        return time.monotonic()
+    if not language:
+        session.stop_event.clear()
     session.active = True
 
     t_submit = time.monotonic()
-    out = _submit(text=text, prompt=prompt, session=session, maxsize=5)
+    out = _submit(text=text, prompt=prompt, session=session, maxsize=5, language=language)
     try:
         first_item = out.get()
         if stats is not None:

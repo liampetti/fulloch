@@ -6,7 +6,9 @@ calls its tools. Unrecognized questions retain the normal agent policy.
 
 import re
 from dataclasses import dataclass
+from datetime import date, datetime, timedelta
 
+from utils import local_time
 from utils.intent_catch import (
     _OUTPUT_LANGUAGE_RE,
     _english_clock_emission,
@@ -36,6 +38,18 @@ _ARITHMETIC = re.compile(
     r"(?<![\w./:-])\d+(?:\.\d+)?\s*(?:\+|\*|/|\s-\s|\bplus\b|\bminus\b|\btimes\b|\bdivided by\b)"
     r"\s*\d+(?:\.\d+)?(?![\w./:-])", re.I,
 )
+_RELATIVE_DAYS = {"yesterday": -1, "today": 0, "tomorrow": 1}
+_RELATIVE_DAY = re.compile(r"\b(?:yesterday|today|tomorrow)\b", re.I)
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_WEEKDAY = re.compile(r"\b(?:" + "|".join(_WEEKDAYS) + r")\b", re.I)
+_DAY_DIFFERENCE = re.compile(r"\b(?:how many|number of)\s+days\s+(?:between|until|till|since)\b", re.I)
+_DATE_QUESTION = re.compile(r"\b(?:what|which) (?:day(?: of the week)?|date) (?:is|was|will)\b", re.I)
+_DATE_START = re.compile(r"(?:\d|[a-z]+\.?\s+\d)", re.I)
+_DATE_JOIN = re.compile(r"^\s*(?:(?:is|was|will be)\s+)?[,(]?\s*", re.I)
+_CURRENT_CLOCK_CLAIM = re.compile(
+    r"\b(?:your (?:current |local )?time is|the local time here is)\s+"
+    r"(\d{1,2}):([0-5]\d)(?:\s*([ap])\.?\s*m\.?)?(?![\w:])", re.I,
+)
 
 
 def live_fact_requirement(prompt: str, matcher=None) -> LiveFactRequirement | None:
@@ -64,6 +78,16 @@ def live_fact_requirement(prompt: str, matcher=None) -> LiveFactRequirement | No
             "Use get_current_time for the current local clock or date before answering.",
             clock.metadata.intent,
         )
+    if _DAY_DIFFERENCE.search(prompt):
+        return LiveFactRequirement(
+            ("days_between",), "Use days_between with the two verified dates before stating the number of days.",
+        )
+    if _DATE_QUESTION.search(prompt) and (
+        _RELATIVE_DAY.search(prompt) or _WEEKDAY.search(prompt) or local_time.extract_dates(prompt)
+    ):
+        return LiveFactRequirement(
+            ("date_of",), "Use date_of to verify the requested calendar date and weekday before answering.",
+        )
     if _QUESTION.search(prompt) and _NEWS.search(prompt) and _CURRENT.search(prompt):
         return LiveFactRequirement(
             ("external_information",),
@@ -78,4 +102,47 @@ def live_fact_requirement(prompt: str, matcher=None) -> LiveFactRequirement | No
         return LiveFactRequirement(
             ("calculate",), "Use calculate to obtain the result before answering; preserve the requested output language.",
         )
+    return None
+
+
+def date_time_conflict(reply: str, prompt: str, checked_time: datetime) -> str | None:
+    """Reject clear calendar/clock contradictions, without guessing links between dates."""
+    for hour, minute, period in _CURRENT_CLOCK_CLAIM.findall(reply):
+        hour = int(hour)
+        if period:
+            hour = hour % 12 + (12 if period.lower() == "p" else 0)
+        if (hour, int(minute)) != (checked_time.hour, checked_time.minute):
+            return f"The checked local time was {checked_time:%H:%M}."
+
+    today = checked_time.date()
+    for clause in re.split(r"(?<=[.!?;])\s+", reply):
+        dates = local_time.extract_dates(clause)
+        actual_date = date.fromisoformat(dates[0]) if len(dates) == 1 else None
+        if relative_match := _RELATIVE_DAY.search(clause):
+            relative = relative_match.group().lower()
+            expected = today + timedelta(days=_RELATIVE_DAYS[relative])
+            following = _DATE_JOIN.sub("", clause[relative_match.end():], count=1)
+            weekday = _WEEKDAY.match(following)
+            if (weekday and weekday.group().lower() != _WEEKDAYS[expected.weekday()]
+                    or actual_date and actual_date != expected and _DATE_START.match(following)):
+                return f"The local clock confirms {relative} is {expected:%A (%Y-%m-%d)}."
+        if actual_date is not None and (weekday := _WEEKDAY.search(clause)):
+            after_weekday = clause[weekday.end():].lstrip(" ,(")
+            if (_DATE_START.match(after_weekday) or re.search(
+                r"\b(?:is|was|falls on)\s*$", clause[:weekday.start()], re.I,
+            )) and weekday.group().lower() != _WEEKDAYS[actual_date.weekday()]:
+                return f"The checked calendar date {actual_date.isoformat()} is {actual_date:%A}."
+
+    # A short answer can replace the user's only day reference with a weekday
+    # ("Is it cooler tomorrow?" → "Yes, Thursday is cooler"). Check that
+    # substitution without treating explicit comparisons as the same date.
+    weekdays = {day.lower() for day in _WEEKDAY.findall(reply)}
+    relatives = {day.lower() for day in _RELATIVE_DAY.findall(prompt)}
+    if (len(weekdays) == len(relatives) == 1 and not _WEEKDAY.search(prompt)
+            and not _RELATIVE_DAY.search(reply) and not local_time.extract_dates(reply)
+            and not re.search(r"\b(?:next|last|instead|compared|versus)\b", reply, re.I)):
+        relative = relatives.pop()
+        expected = today + timedelta(days=_RELATIVE_DAYS[relative])
+        if _WEEKDAYS[expected.weekday()] not in weekdays:
+            return f"The local clock confirms {relative} is {expected:%A (%Y-%m-%d)}."
     return None

@@ -1,13 +1,9 @@
 """Focused tests for inference timeout containment and TTS job admission."""
 
 import queue
-import sys
 import threading
-from pathlib import Path
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core.inference_safety import (
     InferenceWatchdog,

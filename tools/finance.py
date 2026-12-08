@@ -25,6 +25,11 @@ _SYMBOL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*(?::[A-Za-z0-9][A-Za-z0-9.-]
 _CURRENCY_RE = re.compile(r"^[A-Z]{3}$")
 _CURRENCY_PAIR_RE = re.compile(r"^[A-Z]{3}-[A-Z]{3}$")
 _EXCHANGE_CODES = frozenset({"AMEX", "ASX", "HKEX", "LSE", "NASDAQ", "NYSE", "NZX", "SSE", "TSX"})
+_EXCHANGE = "|".join(sorted(_EXCHANGE_CODES))
+_TICKER = r"[A-Za-z0-9][A-Za-z0-9.-]{0,15}"
+_QUALIFIED_LISTING = re.compile(rf"\b(?:({_EXCHANGE})\s*:\s*({_TICKER})|({_TICKER})\s*:\s*({_EXCHANGE}))\b", re.I)
+_TICKER_ON_EXCHANGE = re.compile(rf"\b([A-Z0-9][A-Z0-9.-]{{0,15}})\s+(?i:on\s+({_EXCHANGE}))\b")
+_RESEARCH_TICKER = re.compile(rf"(?<![\w.])\$?({_TICKER})\s+(?:shares?|stock)\b", re.I)
 _CURRENCY_NAMES = {
     "AUD": "Australian dollars",
     "EUR": "euros",
@@ -64,17 +69,48 @@ def _provider_symbol(symbol: str) -> str:
     return f"{right}:{left}" if separator and left in _EXCHANGE_CODES else symbol
 
 
+def qualified_listings(text: str) -> set[str]:
+    """Find explicitly exchange-qualified listings in either notation."""
+    return {
+        f"{right or left}:{exchange or prefix}".upper()
+        for prefix, right, left, exchange in _QUALIFIED_LISTING.findall(text)
+    }
+
+
+def research_listings(question: str) -> tuple[list[str], bool]:
+    """Resolve one research subject; keep multi-company questions with the planner."""
+    from utils.prompts import is_finance_research_task
+
+    explicit = qualified_listings(question)
+    explicit.update(f"{symbol}:{exchange.upper()}" for symbol, exchange in _TICKER_ON_EXCHANGE.findall(question))
+    if (len(explicit) > 1 or re.search(r"\b(?:compare|versus|vs)\b", question, re.I)
+            or not (explicit or is_finance_research_task(question))):
+        return [], False
+    watchlist = _watchlist()
+    symbols = {listing.partition(":")[0] for listing in watchlist}
+    named = {symbol for symbol in symbols if re.search(rf"(?<![\w.]){re.escape(symbol)}(?![\w.-])", question)}
+    named.update(match.upper() for match in _RESEARCH_TICKER.findall(question)
+                 if match.casefold() not in {"my", "our", "the"})
+    named &= symbols
+    if explicit:
+        listing = next(iter(explicit))
+        return ([listing] if named <= {listing.partition(":")[0]} else []), False
+    if len(named) == 1:
+        symbol = named.pop()
+        return [listing for listing in watchlist if listing.startswith(f"{symbol}:")], True
+    return [], False
+
+
 def _configured_symbol(symbol: str) -> str:
     """Prefer the user's explicit exchange, then a unique watchlist mapping."""
     if _CURRENCY_PAIR_RE.fullmatch(symbol):
         return symbol
     if ":" in symbol:
         return symbol
-    left = symbol.partition(":")[0]
-    matches = [candidate for candidate in _watchlist() if candidate.partition(":")[0] == left]
+    matches = [candidate for candidate in _watchlist() if candidate.partition(":")[0] == symbol]
     if len(matches) == 1:
         return matches[0]
-    return f"{left}:NASDAQ"
+    return f"{symbol}:NASDAQ"
 
 
 def _text(value: object, maximum: int = 300) -> str | None:
@@ -498,7 +534,11 @@ def _get_quote(symbol: str, window: str, fresh: bool) -> ThinkingResult:
 
 @tool(
     name="get_finance_quote",
-    description="Retrieve a read-only Google Finance snapshot for one exact stock symbol, such as TSLA:NASDAQ. Exchange-first symbols such as NASDAQ:TSLA are also accepted. Returns facts and sources, not investment advice.",
+    description=(
+        "Retrieve a dated quote and price history from Google Finance for one exact stock symbol, such as "
+        "TSLA:NASDAQ or NASDAQ:TSLA. The window controls the price chart. Company financials may be absent; "
+        "use original filings or earnings releases for reported results."
+    ),
     available=_available,
     thinking_outcome=True,
 )
@@ -603,10 +643,14 @@ def get_watchlist_brief(window: str = "5D", fresh: bool = False) -> str:
             status="needs_input",
             scope="Add symbols under finance.watchlist or ask about one exact stock symbol.",
         )
-    results = [_get_quote(symbol, window, fresh) for symbol in symbols]
-    quotes = [
-        result.evidence["quote"] for result in results if result.thinking_status == "evidence"
-    ]
+    quotes = []
+    unavailable_symbols = []
+    for symbol in symbols:
+        result = _get_quote(symbol, window, fresh)
+        if result.thinking_status == "evidence":
+            quotes.append(result.evidence["quote"])
+        else:
+            unavailable_symbols.append(symbol)
     if not quotes:
         return ThinkingResult(
             localized_response("finance_watchlist_failed"),
@@ -614,10 +658,18 @@ def get_watchlist_brief(window: str = "5D", fresh: bool = False) -> str:
             scope="No watchlist quote request completed successfully.",
             next_actions=("get_watchlist_brief",),
         )
+    lines = []
+    if unavailable_symbols:
+        lines.append(localized_response(
+            "finance_watchlist_partial", received=len(quotes), total=len(symbols),
+            symbols=", ".join(unavailable_symbols),
+        ))
+    lines.extend(_format_quote(quote) for quote in quotes)
     return ThinkingResult(
-        "\n".join(_format_quote(quote) for quote in quotes),
+        "\n".join(lines),
         evidence={
             "watchlist": quotes,
+            "unavailable_symbols": unavailable_symbols,
             "disclosure": "Market data may be delayed; verify before trading.",
         },
         scope=f"{len(quotes)} configured watchlist snapshots, capped at {MAX_WATCHLIST} symbols.",

@@ -44,6 +44,7 @@ class _RecoverySession:
 
     satellite_id: str
     device_id: str
+    mobile_id: Optional[str] = None
     chunk_q: Optional[queue.Queue] = None
     tts_q: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=200))
     protocol_events: queue.Queue = field(default_factory=lambda: queue.Queue(maxsize=128))
@@ -159,7 +160,30 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
         uplink_channels = 2 if preferred_uplink_channels == 2 and 2 in supported_uplink_channels else 1
         uplink_bytes = SATELLITE_V2_UPLINK_BYTES * uplink_channels
         auth_token = first.get("token")
-        if not satellite_tokens.authenticate(config, device["id"].strip(), auth_token):
+        mobile_id = getattr(ws.state, "mobile_device_id", None)
+        mobile_credentials = getattr(ws.state, "mobile_credentials", None)
+        if mobile_id is None and ws.scope.get("scheme") == "wss":
+            from .mobile_https import https_mobile_identity
+
+            state = getattr(app.state, "mobile_management", None)
+            mobile_cookie = any("fulloch_mobile=" in value for value in ws.headers.getlist("cookie"))
+            if mobile_cookie:
+                if not state:
+                    await reject("auth", "mobile authorization unavailable")
+                    return
+                mobile_credentials = state[1]
+                mobile_id = await asyncio.to_thread(https_mobile_identity, ws.scope, mobile_credentials)
+                if mobile_id is None:
+                    await reject("auth", "invalid mobile identity")
+                    return
+        if mobile_id is not None:
+            authorized = (
+                mobile_credentials is not None and device["id"].strip() == mobile_id
+                and await asyncio.to_thread(mobile_credentials.authenticate_satellite, mobile_id, auth_token)
+            )
+        else:
+            authorized = satellite_tokens.authenticate(config, device["id"].strip(), auth_token)
+        if not authorized:
             await reject("auth", "invalid token")
             return
 
@@ -184,6 +208,7 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
                 and candidate.connection is None
                 and time.monotonic() <= candidate.expires_at
                 and candidate.device_id == device["id"].strip()
+                and candidate.mobile_id == mobile_id
                 and candidate.turn_id == resume_turn_id
                 and isinstance(next_seq, int) and next_seq >= 0
             ):
@@ -198,7 +223,7 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
                     session.cleanup_task.cancel()
                     session.cleanup_task = None
         if session is None:
-            session = _RecoverySession(uuid.uuid4().hex, device["id"].strip())
+            session = _RecoverySession(uuid.uuid4().hex, device["id"].strip(), mobile_id)
         from core.assistant import ConversationModeUnavailable
 
         if session.satellite_id not in recovery_sessions:
@@ -241,18 +266,25 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
         tts_q, protocol_events = session.tts_q, session.protocol_events
         # No await between the configuration check and registration: migration
         # can therefore revalidate every session admitted under the old policy.
-        active_sockets[ws] = (device["id"].strip(), auth_token)
-        committed = context.satellite_provisioning.confirm(device["id"].strip(), auth_token)
-        if not satellite_tokens.authenticate(
-            config_store.read_config(context.config_path), device["id"].strip(), auth_token
-        ):
+        if mobile_id is None:
+            active_sockets[ws] = (device["id"].strip(), auth_token)
+        committed = (
+            context.satellite_provisioning.confirm(device["id"].strip(), auth_token)
+            if mobile_id is None else False
+        )
+        still_authorized = (
+            await asyncio.to_thread(mobile_credentials.authenticate_satellite, mobile_id, auth_token)
+            if mobile_id is not None else
+            satellite_tokens.authenticate(config_store.read_config(context.config_path), device["id"].strip(), auth_token)
+        )
+        if not still_authorized:
             active_sockets.pop(ws, None)
             await reject("auth", "invalid token")
             return
         try:
             if committed:
                 await revalidate_satellite_connections()
-            await ws.send_json({
+            welcome = {
                 "type": "satellite.welcome", "session_id": satellite_id,
                 "protocol": {"major": SATELLITE_V2_PROTOCOL_MAJOR, "minor": client_minor},
                 "audio": {
@@ -260,7 +292,15 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
                                "frame_duration_ms": 20},
                     "downlink": {"encoding": "pcm_s16le", "sample_rate_hz": SATELLITE_V2_DOWNLINK_SAMPLE_RATE_HZ, "channels": 1},
                 },
-            })
+            }
+            current = context.assistant.satellites.get(satellite_id)
+            welcome["half_duplex"] = not (
+                context.assistant.barge_in == "wakeword"
+                or bool(getattr(current, "conversation_mode", False))
+            )
+            if mobile_id is not None and capabilities.get("manual_control") is True:
+                welcome["manual_control"] = True
+            await ws.send_json(welcome)
         except Exception:
             active_sockets.pop(ws, None)
             raise
@@ -321,6 +361,21 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
                             session.transcribing = not data["muted"]
                     elif mtype == "satellite.stop":
                         context.assistant.request_stop(satellite_id)
+                    elif mtype in ("satellite.manual_listen", "satellite.interrupt"):
+                        # Only an authenticated mobile satellite with explicit
+                        # support may use phone touch controls.
+                        if mobile_id is None or capabilities.get("manual_control") is not True:
+                            await reject("protocol", "mobile manual control is unavailable")
+                            return
+                        if mtype == "satellite.manual_listen":
+                            enabled, reason = context.assistant.activate_satellite_listening(satellite_id)
+                            await ws.send_json({
+                                "type": "satellite.manual_listen.result",
+                                "enabled": enabled,
+                                "message": reason,
+                            })
+                        else:
+                            context.assistant.interrupt_satellite(satellite_id)
                     elif mtype in ("conversation_mode.enable", "conversation_mode.disable"):
                         if capabilities.get("conversation_mode_control") is not True:
                             await reject("protocol", "satellite did not declare conversation mode control")
@@ -384,6 +439,7 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
                     pending_health_id = None
 
         async def send() -> None:
+            last_half_duplex = welcome.get("half_duplex")
             def discard_queued_tts() -> None:
                 while True:
                     try:
@@ -392,6 +448,14 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
                         return
 
             while True:
+                current = context.assistant.satellites.get(satellite_id)
+                half_duplex = not (
+                    context.assistant.barge_in == "wakeword"
+                    or bool(getattr(current, "conversation_mode", False))
+                )
+                if half_duplex != last_half_duplex:
+                    await ws.send_json({"type": "satellite.audio_policy", "half_duplex": half_duplex})
+                    last_half_duplex = half_duplex
                 try:
                     event = protocol_events.get_nowait()
                 except queue.Empty:
@@ -399,6 +463,11 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
                 if event is not None:
                     if event.get("type") in ("satellite.health_request", "conversation_mode.changed"):
                         await ws.send_json(event)
+                    elif (
+                        event.get("type") == "satellite.manual_speech_started"
+                        and mobile_id is not None and capabilities.get("manual_control") is True
+                    ):
+                        await ws.send_json({"type": "satellite.manual_speech_started"})
                     elif event.get("type") == "assistant.stand_down_after_tts":
                         turn_id = event.get("turn_id")
                         if isinstance(turn_id, str) and turn_id == session.lifecycle_turn_id:
@@ -483,8 +552,23 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
         recv_task = asyncio.create_task(receive())
         send_task = asyncio.create_task(send())
         health_task = asyncio.create_task(challenge_health())
+
+        async def watch_mobile_grant():
+            while True:
+                await asyncio.sleep(0.5)
+                try:
+                    valid = await asyncio.to_thread(mobile_credentials.authenticate_satellite, mobile_id, auth_token)
+                except Exception:  # noqa: BLE001 -- authorization must fail closed
+                    valid = False
+                if not valid:
+                    await ws.close(code=1008, reason="mobile satellite authorization revoked")
+                    return
+
+        tasks = [recv_task, send_task, health_task]
+        if mobile_id is not None:
+            tasks.append(asyncio.create_task(watch_mobile_grant()))
         try:
-            done, pending = await asyncio.wait([recv_task, send_task, health_task], return_when=asyncio.FIRST_COMPLETED)
+            done, pending = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
             for task in pending:
                 task.cancel()
                 try:

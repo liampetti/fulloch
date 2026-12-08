@@ -105,6 +105,27 @@ def _entity_argument(command: str) -> Optional[list[Any]]:
 
 def _temperature_argument(command: str) -> Optional[list[Any]]:
     """Return climate and temperature-sensor candidates for a temperature ask."""
+    # Laya cannot construct a historical query. Let the agent handle it rather
+    # than returning today's reading for a question about the past.
+    if re.search(r"\b(?:yesterday|last|past|ago|average|overnight|history)\b", command, re.I):
+        return None
+    if not re.search(r"\b(?:climate|thermostat|sensor|air conditioning|ac)\b", command, re.I):
+        if re.search(r"\b(?:outside|outdoors|outdoor)\b", command, re.I):
+            return [{"outside": "outside"}]
+        try:
+            from tools import ha_client
+
+            ha_client._ensure_loaded()
+            scopes = list(ha_client._AREA_MAP.values()) + list(ha_client._FLOOR_MAP.values())
+            matches = [
+                name for name in scopes
+                if re.search(rf"(?<!\w){re.escape(name)}(?!\w)", command, re.I)
+            ]
+            if matches:
+                best = max(matches, key=len)
+                return [{best: best}]
+        except Exception:
+            logger.exception("Could not prepare Home Assistant temperature scopes")
     # Match the temperature tool's own resolver order: a climate zone wins over
     # a sensor with the same friendly alias.
     candidates = _entity_candidates(command, "sensor")

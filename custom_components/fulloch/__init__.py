@@ -19,7 +19,7 @@ import aiohttp
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import aiohttp_client
 
 from .const import (
@@ -77,7 +77,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             logger.warning("Fulloch service call failed: %s", exc)
 
     async def handle_speak(call: ServiceCall) -> None:
-        await _post("/speak", {"text": call.data["text"]})
+        payload = {"text": call.data["text"], "satellite_id": call.data.get("satellite_id")}
+        await _post_checked("/speak", payload)
+
+    async def _post_checked(path: str, payload: dict) -> None:
+        try:
+            async with session.post(
+                f"{url}{path}", json=payload, headers=headers,
+                timeout=aiohttp.ClientTimeout(total=15),
+            ) as resp:
+                if resp.status >= 400:
+                    try:
+                        detail = (await resp.json()).get("detail", resp.reason)
+                    except (ValueError, aiohttp.ContentTypeError):
+                        detail = resp.reason
+                    raise HomeAssistantError(f"Fulloch action failed: {detail}")
+        except (aiohttp.ClientError, asyncio.TimeoutError) as exc:
+            raise HomeAssistantError(f"Fulloch action failed: {exc}") from exc
+
+    def satellite_handler(action: str):
+        async def handle(call: ServiceCall) -> None:
+            await _post_checked(f"/satellite/{action}", {"satellite_id": call.data.get("satellite_id")})
+            await coordinator.async_refresh()
+        return handle
 
     async def handle_chat(call: ServiceCall) -> None:
         # Run the full agent loop, then speak the result — this is the
@@ -120,7 +142,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         DOMAIN,
         "speak",
         handle_speak,
-        schema=vol.Schema({vol.Required("text"): str}),
+        schema=vol.Schema({vol.Required("text"): str, vol.Optional("satellite_id"): str}),
+    )
+    hass.services.async_register(
+        DOMAIN,
+        "speak_satellite",
+        handle_speak,
+        schema=vol.Schema({vol.Required("text"): str, vol.Required("satellite_id"): str}),
     )
     hass.services.async_register(
         DOMAIN,
@@ -137,6 +165,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.services.async_register(DOMAIN, "run_thinking_task", handle_run_thinking, schema=vol.Schema({vol.Required("task"): str}))
     hass.services.async_register(DOMAIN, "cancel_thinking_task", handle_cancel_thinking, schema=vol.Schema({vol.Required("job_id"): str}))
     hass.services.async_register(DOMAIN, "get_thinking_task_status", handle_thinking_status, schema=vol.Schema({vol.Required("job_id"): str}))
+    for action in (
+        "activate_wakeword", "interrupt", "activate_conversation", "stop_conversation",
+        "mute_satellite", "unmute_satellite", "replay",
+    ):
+        api_action = {"mute_satellite": "mute", "unmute_satellite": "unmute"}.get(action, action)
+        schema = vol.Schema({
+            (vol.Required("satellite_id") if action == "activate_conversation" else vol.Optional("satellite_id")): str
+        })
+        hass.services.async_register(DOMAIN, action, satellite_handler(api_action), schema=schema)
 
     # SSE listener — fires HA events and refreshes coordinator on turns ------
     sse_task = entry.async_create_background_task(
@@ -171,6 +208,10 @@ async def _sse_listener(
                     try:
                         data = json.loads(line[6:])
                     except ValueError:
+                        continue
+
+                    if data.get("type") == "satellites.changed":
+                        await coordinator.async_refresh()
                         continue
 
                     role = data.get("role")
@@ -231,11 +272,17 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
 
     hass.services.async_remove(DOMAIN, "speak")
+    hass.services.async_remove(DOMAIN, "speak_satellite")
     hass.services.async_remove(DOMAIN, "chat")
     hass.services.async_remove(DOMAIN, "mic")
     hass.services.async_remove(DOMAIN, "run_thinking_task")
     hass.services.async_remove(DOMAIN, "cancel_thinking_task")
     hass.services.async_remove(DOMAIN, "get_thinking_task_status")
+    for action in (
+        "activate_wakeword", "interrupt", "activate_conversation", "stop_conversation",
+        "mute_satellite", "unmute_satellite", "replay",
+    ):
+        hass.services.async_remove(DOMAIN, action)
 
     hass.data[DOMAIN].pop(entry.entry_id, None)
     return unload_ok

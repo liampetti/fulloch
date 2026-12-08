@@ -211,6 +211,23 @@ class TestVadEndpointing:
     monkeypatched per test rather than loading real Silero.
     """
 
+    @pytest.mark.parametrize("manual_window", [True, False])
+    def test_speech_onset_is_reported_only_during_manual_listening(self, manual_window):
+        ac = AudioCapture(use_vad=False, min_utterance_ms=100)
+        ac._use_vad_enabled = True
+        ac.vad_min_speech_samples = 100
+        ac._build_endpointer = lambda: _ScriptedEndpointer([
+            {"speech_started": True}, {"speech_started": True},
+        ])
+        session = SatelliteSession(id="sat-a", chunk_q=queue.Queue(), control_sink=queue.Queue())
+        session.manual_listen_deadline = time.monotonic() + 10 if manual_window else 0
+        session.chunk_q.put(np.full(2000, 0.25, dtype=np.float32))
+        session.chunk_q.put(np.full(2000, 0.25, dtype=np.float32))
+        session.chunk_q.put(None)
+        ac.satellite_recorder_thread(session)
+        events = list(session.control_sink.queue)
+        assert events == ([{"type": "satellite.manual_speech_started"}] if manual_window else [])
+
     def test_soft_endpoint_emits_one_provisional_per_pause_then_final(self):
         ac = AudioCapture(use_vad=False, min_utterance_ms=100, max_utterance_ms=10000)
         ac._use_vad_enabled = True

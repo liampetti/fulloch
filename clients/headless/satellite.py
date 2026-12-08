@@ -203,6 +203,10 @@ class HeadlessSatellite:
         self._next_seq = 0
         self.downlink_sample_rate = DOWNLINK_SAMPLE_RATE
         self.full_duplex = bool(cfg["audio"].get("full_duplex", False))
+        if not self.full_duplex:
+            log("Full duplex disabled: playback-time barge-in requires AEC-capable audio hardware.")
+        self._half_duplex = True
+        self._playing = False
         self._mic_muted = False
         self._health = {
             "dropped_uplink_frames": 0,
@@ -300,6 +304,8 @@ class HeadlessSatellite:
 
     def _apply_welcome(self, welcome: dict) -> None:
         """Validate the fixed audio contract advertised by the server."""
+        self._half_duplex = welcome.get("half_duplex", True)
+        self._playing = False
         protocol = welcome.get("protocol")
         audio = welcome.get("audio")
         if not isinstance(protocol, dict) or protocol.get("major") != 2 or protocol.get("minor") != 4:
@@ -325,16 +331,10 @@ class HeadlessSatellite:
 
     async def _set_mic_muted(self, ws, muted: bool) -> None:
         """Match the device's local capture gate to the server session state."""
-        if self.full_duplex or self._mic_muted == muted:
+        if self._mic_muted == muted:
             return
         self._mic_muted = muted
         await ws.send(json.dumps({"type": "satellite.mute", "muted": muted}))
-
-    async def set_conversation_mode(self, ws, enabled: bool) -> None:
-        """Request exclusive wakeword-free conversation mode for this satellite."""
-        await ws.send(json.dumps({
-            "type": "conversation_mode.enable" if enabled else "conversation_mode.disable"
-        }))
 
     async def _send_audio(self, ws) -> None:
         import queue as _queue
@@ -403,7 +403,9 @@ class HeadlessSatellite:
                     expected_audio = None
                 pcm = np.frombuffer(raw, dtype="<i2").astype(np.float32) / 32768.0
                 if speaker_stream is not None:
-                    speaker_stream.write(pcm)
+                    # PortAudio writes can wait for the device buffer. Never
+                    # block the event loop that must also send microphone audio.
+                    await asyncio.to_thread(speaker_stream.write, pcm)
                 else:
                     self._health["dropped_downlink_frames"] += 1
                 continue
@@ -419,25 +421,29 @@ class HeadlessSatellite:
                 )
                 if state == "speaking":
                     self._turn_id = turn_id
-                    await self._set_mic_muted(ws, True)
-                    close_speaker()
+                    self._playing = True
+                    await self._set_mic_muted(ws, self._half_duplex or not self.full_duplex)
+                    await asyncio.to_thread(close_speaker)
                     speaker_stream = sd.OutputStream(
                         samplerate=sample_rate,
                         channels=1,
                         dtype="float32",
                         device=self.cfg["audio"].get("speaker_device"),
                     )
-                    speaker_stream.start()
+                    await asyncio.to_thread(speaker_stream.start)
                 elif state in ("follow_up", "idle"):
-                    close_speaker()
+                    self._playing = False
+                    await asyncio.to_thread(close_speaker)
                     await self._set_mic_muted(ws, False)
             elif mtype == "tts.cancel":
+                self._playing = False
                 log("TTS cancelled")
-                close_speaker(cancel=True)
+                await asyncio.to_thread(close_speaker, cancel=True)
                 await self._set_mic_muted(ws, False)
                 self._turn_id = None
             elif mtype == "tts.end":
-                close_speaker()
+                self._playing = False
+                await asyncio.to_thread(close_speaker)
                 await self._set_mic_muted(ws, False)
                 self._turn_id = None
             elif mtype == "tts.audio":
@@ -454,6 +460,9 @@ class HeadlessSatellite:
                 log(f"Reply: {msg.get('text')}")
             elif mtype == "conversation_mode.changed":
                 log(f"Conversation mode: {'enabled' if msg.get('enabled') else 'disabled'}")
+            elif mtype == "satellite.audio_policy":
+                self._half_duplex = msg.get("half_duplex", True)
+                await self._set_mic_muted(ws, self._playing and (self._half_duplex or not self.full_duplex))
             elif mtype == "error":
                 log(
                     f"Server error: {msg.get('code')}: {msg.get('message')}",

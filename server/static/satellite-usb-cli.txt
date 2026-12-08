@@ -1,12 +1,13 @@
-Waveshare Rev 2 USB CLI fallback
+Fulloch ESP32-S3 USB CLI fallback
 ================================
 
-Use the ESP32-S3 Touch LCD 1.85C Box Rev 2. This fallback runs on the computer
+Use the ESP32-S3 Touch LCD 1.85C Box Rev 2, or ReSpeaker Lite with XIAO ESP32-S3.
+This fallback runs on the computer
 connected to the board, not inside the server container. Python 3.11+ and Git
 are required. Download the matching Fulloch repository onto that computer:
 
-  git clone https://github.com/liampetti/local-assistant.git
-  cd local-assistant
+  git clone https://github.com/liampetti/fulloch.git
+  cd fulloch
   python -m venv .venv
 
 On Linux/macOS:
@@ -14,6 +15,14 @@ On Linux/macOS:
   . .venv/bin/activate
   python -m pip install esptool==4.11.0
   python tools/satellite_usb_setup.py
+
+For ReSpeaker Lite, add --board respeaker-lite to the setup command. Connect
+the XIAO USB port (Espressif serial), not the XMOS audio/DFU port. This initial
+experimental profile requires factory 16 kHz I2S XMOS firmware, not USB-audio or
+48 kHz ESPHome firmware. Setup replaces XIAO firmware only, not XMOS firmware.
+The firmware checks the XMOS clock at boot. It uses mono XMOS-processed audio
+and hardware AEC, with RGB status instead of a screen. Music controls/display
+rotation are unavailable; use Fulloch's dashboard for Conversation mode.
 
 On Windows (PowerShell):
 

@@ -1,12 +1,8 @@
-[build-system]
-requires = ["setuptools>=61.0", "wheel"]
-build-backend = "setuptools.build_meta"
-
 [project]
 name = "fulloch"
 # Must match custom_components/fulloch/manifest.json "version" — enforced by
 # tests/test_version_consistency.py. Bump both together (and tag the release).
-version = "2.4.6"
+version = "3.0.0"
 description = "A fully local, privacy-focused AI voice home assistant"
 readme = "README.md"
 license = {text = "MIT"}
@@ -37,8 +33,6 @@ classifiers = [
     "Topic :: Scientific/Engineering :: Artificial Intelligence",
 ]
 
-dynamic = ["dependencies"]
-
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0.0",
@@ -48,26 +42,11 @@ dev = [
     "mypy>=1.10.0",
 ]
 
-[tool.setuptools.dynamic]
-# Runtime deps live in requirements.txt (single source of truth — the Docker
-# build uses the same file, with the same pins).
-dependencies = {file = ["requirements.txt"]}
-
-[project.scripts]
-fulloch = "app:main"
-
 [project.urls]
 Homepage = "https://github.com/liampetti/fulloch"
 Documentation = "https://github.com/liampetti/fulloch#readme"
 Repository = "https://github.com/liampetti/fulloch"
 Issues = "https://github.com/liampetti/fulloch/issues"
-
-[tool.setuptools.packages.find]
-where = ["."]
-include = ["core*", "tools*", "utils*", "audio*"]
-
-[tool.setuptools.package-data]
-"*" = ["*.txt", "*.yml", "*.yaml"]
 
 # Pytest configuration
 [tool.pytest.ini_options]

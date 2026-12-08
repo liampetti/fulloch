@@ -1,14 +1,10 @@
 """Dashboard API for the Obsidian integration."""
-import sys
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
-from fastapi.testclient import TestClient  # noqa: E402
+from fastapi.testclient import TestClient
 
 from server.credentials_store import (  # noqa: E402
     get_credential,
@@ -273,7 +269,7 @@ def test_switch_vault_translates_host_path(ctx, tmp_path, monkeypatch):
     (container_vault / ".obsidian").mkdir()
     import yaml
     (tmp_path / "data" / "config.yml").write_text(yaml.dump({
-        "obsidian": {"path_translation": {"/Users/jane": str(tmp_path / "container")}}
+        "obsidian": {"path_translation": {"/Users/example": str(tmp_path / "container")}}
     }))
     from tools import notes_root
     # conftest.py points _CONFIG_PATH at data/config.example.yml (absolute,
@@ -282,6 +278,6 @@ def test_switch_vault_translates_host_path(ctx, tmp_path, monkeypatch):
     monkeypatch.setattr(notes_root, "_CONFIG_PATH", tmp_path / "data" / "config.yml")
     notes_root.reload_translation_map()
     client = _client(ctx)
-    r = client.post("/api/setup/obsidian-vault", json={"path": "/Users/jane/MyVault"})
+    r = client.post("/api/setup/obsidian-vault", json={"path": "/Users/example/MyVault"})
     assert r.status_code == 200
     assert notes_root.get_notes_root() == container_vault.resolve()

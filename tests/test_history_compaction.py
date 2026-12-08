@@ -17,10 +17,7 @@ re-bloating history.
 
 import sys
 import types
-from pathlib import Path
 from types import SimpleNamespace
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
 def _import_assistant_module():

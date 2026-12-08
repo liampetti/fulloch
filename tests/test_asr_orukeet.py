@@ -1,10 +1,7 @@
 """Loader contract tests for the Orukeet NeMo backend."""
 
 import sys
-from pathlib import Path
 from types import ModuleType, SimpleNamespace
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from core import asr_orukeet
 from core.backends import ASR, get_module

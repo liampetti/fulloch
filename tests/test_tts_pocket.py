@@ -7,8 +7,6 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
-
 import core.tts_pocket as tts  # noqa: E402
 from core.tts_session import TtsSession  # noqa: E402
 

@@ -175,6 +175,9 @@ def test_contextual_cross_check_request_dispatches_fresh_web_search(turn, prompt
 
 
 def test_unchanged_search_plan_stops_after_one_no_progress_correction(turn):
+    from core.assistant import Assistant
+
+    turn.host._record_spoken.side_effect = lambda spoken: Assistant._record_spoken(turn.host, spoken)
     repeated = {"actions": [_search("Harbour green C Example Cars timing") ]}
     _emissions(turn, *([repeated] * 8))
 
@@ -185,6 +188,7 @@ def test_unchanged_search_plan_stops_after_one_no_progress_correction(turn):
     assert "Grounded findings." in result
     assert "repeated without a new result" in result
     assert turn.host._emit_agent_event.call_args_list[-1].args[1]["intent"] == "plan_guard"
+    assert turn.history.count({"role": "assistant", "content": json.dumps({"reply": result})}) == 1
 
 
 def test_search_summary_survives_a_follow_up_note_write(turn):

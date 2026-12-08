@@ -4,13 +4,10 @@ Drives the config/install/voice/preflight routes against a setup-mode app
 (no assistant) with a fake download manager — no network, no models.
 """
 
-import sys
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from server import lifecycle as lc  # noqa: E402
 from server.dashboard import create_app  # noqa: E402

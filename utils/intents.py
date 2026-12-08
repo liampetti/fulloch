@@ -205,6 +205,9 @@ NOTE_WRITE_TOOLS = frozenset({"write_note", "append_to_note", "append_to_today",
 LOOKUP_TOOLS = frozenset(
     {
         "get_entity_history",
+        "get_area_measurement_history",
+        "get_area_measurements",
+        "get_area_capability_states",
         "get_conversation_history",
         "read_note",
         "search_notes",

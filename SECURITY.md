@@ -40,7 +40,6 @@ Fulloch connects to a small number of external services:
 | Academic research | Semantic Scholar, arXiv, OpenAlex | Paper search queries, only with `research.enabled: true` |
 | Travel and finance | SerpApi | Travel or market queries when a SerpApi key is configured |
 | Wolfram | Wolfram Alpha | Queries when a Wolfram app ID is configured |
-| MCP | User-configured servers | Tool requests when an MCP server is configured |
 
 Home Assistant is the sole smart-home control backend. Spotify search uses Spotify's Web API directly, then hands resolved playback to Home Assistant when a target is available.
 

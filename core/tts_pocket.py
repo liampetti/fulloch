@@ -22,7 +22,7 @@ import numpy as np
 
 from .inference_safety import TTS_JOB_QUEUE_MAXSIZE, InferenceWatchdog, submit_tts_job
 from .text_utils import split_sentences
-from .tts_session import TtsSession
+from .tts_session import TtsOutput, TtsSession
 from .turn_stats import TurnStats
 
 logger = logging.getLogger(__name__)
@@ -56,6 +56,7 @@ _load_options = {}
 _alternate = None
 _download_lock = threading.Lock()
 _download_active = None
+_download_pending: list[str] = []
 _download_failures = {}
 _load_failures = {}
 _RETRY_SECONDS = 300
@@ -250,14 +251,21 @@ def _download_language(language: str) -> None:
         logger.exception("Pocket TTS language %s download failed; retaining default", language)
     finally:
         with _download_lock:
-            _download_active = None
+            next_language = _download_pending.pop(0) if _download_pending else None
+            _download_active = next_language
+        if next_language:
+            _download_language(next_language)
 
 
-def _request_language_download(language: str) -> None:
+def _request_language_download(language: str, *, enqueue=False) -> None:
     """Start at most one pinned download, never blocking the synthesis worker."""
     global _download_active
     with _download_lock:
-        if _download_active is not None or time.monotonic() - _download_failures.get(language, -_RETRY_SECONDS) < _RETRY_SECONDS:
+        if time.monotonic() - _download_failures.get(language, -_RETRY_SECONDS) < _RETRY_SECONDS:
+            return
+        if _download_active is not None:
+            if enqueue and language != _download_active and language not in _download_pending:
+                _download_pending.append(language)
             return
         _download_active = language
     try:
@@ -268,6 +276,15 @@ def _request_language_download(language: str) -> None:
             _download_active = None
             _download_failures[language] = time.monotonic()
         logger.exception("Could not start Pocket TTS language download")
+
+
+def prepare_languages(*language_codes: str) -> None:
+    """Cache each requested language so a multilingual conversation can switch voices."""
+    overrides = _load_options.get("language_models") or {}
+    for code in language_codes:
+        language = _language_model(code)
+        if language and language != _default_language and language not in overrides and not _weights_cached(language):
+            _request_language_download(language, enqueue=True)
 
 
 def _enough_alternate_ram() -> bool:
@@ -287,19 +304,22 @@ def _select_job_model(job):
     """Resolve a queued utterance without allocating an alternate on CUDA."""
     global _alternate
     language = _language_model(job.language)
-    if not language or language == _default_language or job.voice_path is None:
+    fallback = None if job.strict_language else (_model, job.voice_state)
+    if language == _default_language or not job.language:
         return _model, job.voice_state
+    if not language or job.voice_path is None:
+        return fallback
     if _alternate is not None and _alternate[:2] == (language, job.voice_path):
         return _alternate[2], _alternate[3]
     if time.monotonic() - _load_failures.get(language, -_RETRY_SECONDS) < _RETRY_SECONDS:
-        return _model, job.voice_state
+        return fallback
     try:
         if not (_load_options.get("language_models") or {}).get(language) and not _weights_cached(language):
             _request_language_download(language)
-            return _model, job.voice_state
+            return fallback
         if not _enough_alternate_ram():
             logger.warning("Insufficient system RAM for Pocket TTS %s; retaining default", language)
-            return _model, job.voice_state
+            return fallback
         # Release the previous CPU alternate before allocating the next one.
         _alternate = None
         model = _load_model(language, "cpu", _load_options)
@@ -311,7 +331,7 @@ def _select_job_model(job):
     except Exception:  # noqa: BLE001 — an optional language must never suppress speech
         _load_failures[language] = time.monotonic()
         logger.exception("Pocket TTS language %s failed to load; retaining default", language)
-        return _model, job.voice_state
+        return fallback
 
 
 def _prepare_text(text: str) -> str:
@@ -366,23 +386,14 @@ def _stream(text: str, voice_state, model=None):
 class _Job:
     text: str
     voice_state: object
-    out: "queue.Queue"
+    out: TtsOutput
     session: TtsSession
     language: Optional[str] = None
     voice_path: Optional[Path] = None
+    strict_language: bool = False
 
 
 _jobs: "queue.Queue[_Job]" = queue.Queue(maxsize=TTS_JOB_QUEUE_MAXSIZE)
-
-
-def _put(out: "queue.Queue", item, session: TtsSession) -> bool:
-    while not session.cancelled:
-        try:
-            out.put(item, timeout=0.1)
-            return True
-        except queue.Full:
-            pass
-    return False
 
 
 def _worker_loop() -> None:
@@ -393,43 +404,43 @@ def _worker_loop() -> None:
             with _model_lock:
                 if job.session.cancelled:
                     continue
-                model, voice_state = _select_job_model(job)
+                selection = _select_job_model(job)
+                if selection is None:
+                    continue
+                model, voice_state = selection
                 for fragment in _synthesis_fragments(job.text):
                     if job.session.cancelled:
                         break
                     for chunk in _stream(fragment, voice_state, model):
-                        if job.session.cancelled or not _put(
-                            job.out, (chunk, SAMPLE_RATE), job.session
-                        ):
+                        if not job.out.send((chunk, SAMPLE_RATE), job.session):
                             break
-                    if job.session.cancelled:
-                        break
+                    else:
+                        continue
+                    break
         except Exception as exc:  # noqa: BLE001 - preserve shared worker after model errors
             logger.exception("Pocket TTS PyTorch synth error: %s", exc)
         finally:
             # Do not retain a prior alternate in the worker while loading its
             # replacement on the next job.
             model = voice_state = None
-            while True:
-                try:
-                    job.out.put(None, timeout=0.1)
-                    break
-                except queue.Full:
-                    pass
+            job.out.send(None)
 
 
 threading.Thread(target=_worker_loop, daemon=True, name="pocket-tts-pytorch-worker").start()
 
 
-def _submit(text: str, prompt, session: TtsSession, maxsize: int = 8, language: Optional[str] = None) -> "queue.Queue":
+def _submit(
+    text: str, prompt, session: TtsSession, maxsize: int = 8,
+    language: Optional[str] = None, strict_language: bool = False,
+) -> TtsOutput:
     binding = _voice_binding
     voice_state = prompt if prompt is not None else (binding[0] if binding else _voice_state)
     if voice_state is None:
         raise RuntimeError("Pocket TTS PyTorch voice is not configured")
-    out: "queue.Queue" = queue.Queue(maxsize=maxsize)
+    out = TtsOutput(maxsize)
     voice_path = binding[1] if binding and (prompt is None or prompt is binding[0]) else None
     submit_tts_job(_jobs, _Job(text=text, voice_state=voice_state, out=out, session=session,
-                               language=language, voice_path=voice_path))
+                               language=language, voice_path=voice_path, strict_language=strict_language))
     return out
 
 
@@ -504,14 +515,20 @@ def speak_stream(
     sink: Optional["queue.Queue"] = None,
     tts_active_event: Optional[threading.Event] = None,
     language: Optional[str] = None,
+    strict_language: bool = False,
 ):
     if session is None:
         session = TtsSession()
-    session.stop_event.clear()
+    if not strict_language:
+        session.stop_event.clear()
     session.active = True
     submitted = time.monotonic()
-    out = _submit(text, prompt, session, language=_speech_language(text, language))
+    out = None
     try:
+        if strict_language:
+            out = _submit(text, prompt, session, language=language, strict_language=True)
+        else:
+            out = _submit(text, prompt, session, language=_speech_language(text, language))
         first = out.get()
         if stats is not None:
             stats.tts_seconds = time.monotonic() - submitted
@@ -547,6 +564,8 @@ def speak_stream(
             sink.put(("end",))
         return playback_start + total_samples / SAMPLE_RATE
     finally:
+        if out is not None:
+            out.close()
         if tts_active_event is not None:
             tts_active_event.clear()
         session.active = False

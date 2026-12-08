@@ -16,6 +16,8 @@ CA_CERT_FILENAME = "fulloch-home-ca.crt"
 CA_KEY_FILENAME = "fulloch-home-ca.key"
 DASHBOARD_CERT_FILENAME = "dashboard.crt"
 DASHBOARD_KEY_FILENAME = "dashboard.key"
+# Keep the full validity period, including backdating, below Apple's 825-day limit.
+DASHBOARD_VALIDITY_DAYS = 824
 
 
 def _local_ips() -> set[str]:
@@ -41,11 +43,49 @@ def _write_key(path: Path, key) -> None:
     )
 
 
-def issue_certificates(certs_dir: Path, hosts: list[str], ips: list[str], force: bool) -> tuple[Path, Path, Path]:
+def _repair_ca_certificate(ca_cert, ca_key):
+    """Add the Subject Key Identifier missing from older Fulloch roots."""
+    from cryptography import x509
+    from cryptography.exceptions import InvalidSignature
+    from cryptography.hazmat.primitives import hashes
+
+    try:
+        ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier)
+    except x509.ExtensionNotFound:
+        pass
+    else:
+        return ca_cert
+
+    try:
+        ca_cert.verify_directly_issued_by(ca_cert)
+    except (ValueError, InvalidSignature) as exc:
+        raise RuntimeError("Only a self-signed root CA certificate can be repaired") from exc
+    if ca_cert.public_key() != ca_key.public_key():
+        raise RuntimeError("The CA certificate and private key do not match")
+
+    builder = (
+        x509.CertificateBuilder()
+        .subject_name(ca_cert.subject)
+        .issuer_name(ca_cert.issuer)
+        .public_key(ca_cert.public_key())
+        .serial_number(x509.random_serial_number())
+        .not_valid_before(ca_cert.not_valid_before_utc)
+        .not_valid_after(ca_cert.not_valid_after_utc)
+        .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
+    )
+    for extension in ca_cert.extensions:
+        builder = builder.add_extension(extension.value, extension.critical)
+    return builder.sign(ca_key, hashes.SHA256())
+
+
+def issue_certificates(
+    certs_dir: Path, hosts: list[str], ips: list[str], force: bool, *, repair_ca: bool = False
+) -> tuple[Path, Path, Path]:
     """Create/reuse the CA and issue dashboard.crt/dashboard.key.
 
     Returns (ca_cert, dashboard_cert, dashboard_key). `force` only replaces the
-    dashboard leaf certificate so already-trusted devices keep trusting the CA.
+    dashboard leaf certificate. `repair_ca` can reissue a legacy root that is
+    missing its Subject Key Identifier, while keeping the existing CA key.
     """
     from cryptography import x509
     from cryptography.hazmat.primitives import hashes, serialization
@@ -60,9 +100,16 @@ def issue_certificates(certs_dir: Path, hosts: list[str], ips: list[str], force:
 
     if ca_cert_path.exists() != ca_key_path.exists():
         raise RuntimeError(f"CA files must be a pair: {ca_cert_path} and {ca_key_path}")
+    if (cert_path.exists() or key_path.exists()) and not force:
+        raise RuntimeError(
+            f"{cert_path} or {key_path} already exists; re-run with --force to replace the dashboard certificate"
+        )
+
+    previous_ca = None
     if ca_cert_path.exists():
-        ca_cert = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
+        previous_ca = x509.load_pem_x509_certificate(ca_cert_path.read_bytes())
         ca_key = serialization.load_pem_private_key(ca_key_path.read_bytes(), password=None)
+        ca_cert = _repair_ca_certificate(previous_ca, ca_key) if repair_ca else previous_ca
     else:
         ca_key = rsa.generate_private_key(public_exponent=65537, key_size=4096)
         ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "Fulloch Home CA")])
@@ -76,6 +123,7 @@ def issue_certificates(certs_dir: Path, hosts: list[str], ips: list[str], force:
             .not_valid_before(now - timedelta(days=1))
             .not_valid_after(now + timedelta(days=3650))
             .add_extension(x509.BasicConstraints(ca=True, path_length=0), critical=True)
+            .add_extension(x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key()), critical=False)
             .add_extension(
                 x509.KeyUsage(
                     digital_signature=False,
@@ -92,13 +140,6 @@ def issue_certificates(certs_dir: Path, hosts: list[str], ips: list[str], force:
             )
             .sign(ca_key, hashes.SHA256())
         )
-        ca_cert_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
-        _write_key(ca_key_path, ca_key)
-
-    if (cert_path.exists() or key_path.exists()) and not force:
-        raise RuntimeError(
-            f"{cert_path} or {key_path} already exists; re-run with --force to replace the dashboard certificate"
-        )
 
     names = {"localhost", socket.gethostname(), *hosts}
     sans = [x509.DNSName(name) for name in sorted(name for name in names if name)]
@@ -108,7 +149,12 @@ def issue_certificates(certs_dir: Path, hosts: list[str], ips: list[str], force:
         except ValueError as exc:
             raise RuntimeError(f"invalid IP address: {raw_ip}") from exc
 
-    now = datetime.now(timezone.utc)
+    try:
+        ca_ski = ca_cert.extensions.get_extension_for_class(x509.SubjectKeyIdentifier).value
+    except x509.ExtensionNotFound:
+        ca_ski = x509.SubjectKeyIdentifier.from_public_key(ca_key.public_key())
+
+    valid_from = datetime.now(timezone.utc) - timedelta(days=1)
     leaf_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     leaf = (
         x509.CertificateBuilder()
@@ -116,8 +162,8 @@ def issue_certificates(certs_dir: Path, hosts: list[str], ips: list[str], force:
         .issuer_name(ca_cert.subject)
         .public_key(leaf_key.public_key())
         .serial_number(x509.random_serial_number())
-        .not_valid_before(now - timedelta(days=1))
-        .not_valid_after(now + timedelta(days=825))
+        .not_valid_before(valid_from)
+        .not_valid_after(valid_from + timedelta(days=DASHBOARD_VALIDITY_DAYS))
         .add_extension(x509.SubjectAlternativeName(sans), critical=False)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(
@@ -135,9 +181,13 @@ def issue_certificates(certs_dir: Path, hosts: list[str], ips: list[str], force:
             critical=True,
         )
         .add_extension(x509.ExtendedKeyUsage([ExtendedKeyUsageOID.SERVER_AUTH]), critical=False)
-        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_public_key(ca_key.public_key()), critical=False)
+        .add_extension(x509.AuthorityKeyIdentifier.from_issuer_subject_key_identifier(ca_ski), critical=False)
         .sign(ca_key, hashes.SHA256())
     )
+    if previous_ca is None:
+        _write_key(ca_key_path, ca_key)
+    if ca_cert is not previous_ca:
+        ca_cert_path.write_bytes(ca_cert.public_bytes(serialization.Encoding.PEM))
     cert_path.write_bytes(leaf.public_bytes(serialization.Encoding.PEM))
     _write_key(key_path, leaf_key)
     return ca_cert_path, cert_path, key_path
@@ -150,10 +200,15 @@ def main() -> None:
     parser.add_argument("--host", action="append", default=[], help="extra DNS name to include (repeatable)")
     parser.add_argument("--ip", action="append", default=[], help="extra IP address to include (repeatable)")
     parser.add_argument("--force", action="store_true", help="replace the existing dashboard certificate")
+    parser.add_argument(
+        "--repair-ca", action="store_true", help="reissue a legacy root missing its key identifier without changing its key"
+    )
     args = parser.parse_args()
 
     try:
-        ca_cert, cert, key = issue_certificates(args.cert_dir, args.host, args.ip, args.force)
+        ca_cert, cert, key = issue_certificates(
+            args.cert_dir, args.host, args.ip, args.force, repair_ca=args.repair_ca
+        )
     except RuntimeError as exc:
         print(f"Error: {exc}", file=sys.stderr)
         sys.exit(1)

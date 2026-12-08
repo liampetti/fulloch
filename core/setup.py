@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Optional
 
 from .backends import DOMAINS, LLM, resolve_models, variant
+from .bootstrap import agent_grammar_path
 
 logger = logging.getLogger(__name__)
 
@@ -233,9 +234,13 @@ def detect_setup_state(
             missing_assets.append(f"{domain}:{cfg['backend']} ({cfg['model']})")
     # Local llama-server backends use the shipped GBNF grammar; external OpenAI
     # endpoints may not recognise it and fall back to JSON mode.
-    if resolved[LLM]["backend"] in {"llama", "gemma", "ornith", "qwen27b"}:
-        if not (Path(models_dir) / "grammars" / "agent.gbnf").is_file():
+    if resolved[LLM]["spec"].loader == "core.slm:load_slm":
+        if not agent_grammar_path(models_dir).is_file():
             missing_assets.append("grammar (agent.gbnf)")
+        if projector := resolved[LLM].get("projector_download"):
+            _, path = projector
+            if not path.is_file():
+                missing_assets.append(f"llm:vision ({path})")
 
     needs = bool(missing_assets)
     auto_download = needs and bool(completion_marker) and Path(completion_marker).is_file()

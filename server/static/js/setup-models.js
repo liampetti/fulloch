@@ -3,6 +3,26 @@ export const clone = value => JSON.parse(JSON.stringify(value));
 export const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g,
   c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+export function llmOptions(schema) {
+  return (schema.backends.llm || []).filter(model => model.offerable !== false
+    && model.backend !== 'openai' && !(schema.variant === 'cpu' && model.gpu_only));
+}
+
+export function llmSelection(block, fallback) {
+  const backend = block?.backend || fallback;
+  if (backend === 'local') {
+    const model = block.local_model;
+    return !model || model === 'qwen' || model === 'qwen-mtp' ? 'llama' : model;
+  }
+  return backend === 'external' ? 'openai' : backend;
+}
+
+export function llmModelConfig(model) {
+  return model.gpu_only
+    ? { backend: 'local', local_model: model.backend === 'llama' ? 'qwen' : model.backend }
+    : { backend: model.backend };
+}
+
 export function offeredTiers(schema) {
   return (schema.tier_presets || []).filter(t => t.offerable !== false
     && (schema.variant !== 'cpu' || !t.vram_class_gb));
@@ -21,13 +41,15 @@ export function recommendedTierId(schema, preflight) {
 export function matchingTier(schema, models) {
   if (!models) return null;
   // Ignore the independent wakeword choice, but do not call a stack with
-  // custom model paths/context/decoding options an exact preset.
+  // custom model paths/context/decoding options an exact preset. A preset
+  // boolean equal to the runtime default (MTP is on by default) may be
+  // omitted from the config without breaking the match.
   return offeredTiers(schema).find(t => ['asr', 'tts', 'llm'].every(domain => {
     const current = models[domain] || {};
     const preset = t.models[domain];
     return Object.keys(current).every(key => current[key] === preset[key])
       && Object.keys(preset).every(key => current[key] === preset[key]
-        || (preset[key] === false && current[key] === undefined));
+        || (preset[key] === true && current[key] === undefined));
   }));
 }
 
@@ -40,8 +62,9 @@ export function selectedWakeword(schema, models, phrase, pattern) {
 export function applyWakewordPreset(models, preset) {
   if (!preset) return models; // Preserve config-file-only custom activation.
   if (models.wakeword?.backend !== 'openwakeword' || models.wakeword.model !== preset.model) {
+    const atticusThreshold = preset.model?.endsWith('/hey_atticus_v0.7.onnx') ? 0.9 : 0.7;
     models.wakeword = { backend: 'openwakeword', model: preset.model,
-      threshold: preset.id === 'hey_atticus' ? 0.7 : 0.5, smoothing_frames: 1, cooldown_ms: 1500 };
+      threshold: preset.id === 'hey_atticus' ? atticusThreshold : 0.5, smoothing_frames: 1, cooldown_ms: 1500 };
   }
   return models;
 }

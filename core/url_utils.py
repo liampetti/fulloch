@@ -5,6 +5,28 @@ break requests — e.g. "localhost:8123/" -> "http://localhost:8123". Stdlib-onl
 and import-light, so any module (tools or core) can use it.
 """
 
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+
+def canonical_source_url(url: str) -> str:
+    """Normalise a public source identity without loading an optional tool."""
+    try:
+        parsed = urlparse(str(url or "").strip())
+    except ValueError:
+        return ""
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return ""
+    tracking = {"fbclid", "gclid", "mc_cid", "mc_eid", "ref", "ref_"}
+    query = [
+        (key, value)
+        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
+        if not key.casefold().startswith(("utm_", "ref_")) and key.casefold() not in tracking
+    ]
+    return urlunparse((
+        parsed.scheme.casefold(), parsed.netloc.casefold(), parsed.path.rstrip("/"),
+        "", urlencode(sorted(query)), "",
+    ))
+
 
 def normalize_url(url, default_scheme: str = "http") -> str:
     """Add a scheme if one is missing and strip trailing slashes.

@@ -13,10 +13,13 @@ import threading
 from collections.abc import Callable, Iterable
 from pathlib import Path
 
+from core.satellite_context import current_conversation_id, get_current_assistant
+
 from . import notes_root
 
 logger = logging.getLogger(__name__)
 FACTS_NOTE = "fulloch_facts"
+REPORT_DIR = "fulloch-reports"
 _SAFE_TITLE_RE = re.compile(r"[^a-z0-9]+")
 _FACT_LINE_RE = re.compile(r"^-\s*\[(\d{4}-\d{2}-\d{2})\]\s*(.*)$")
 _FACTS_LOCK = threading.Lock()
@@ -26,8 +29,22 @@ def slugify(title: str) -> str:
     return _SAFE_TITLE_RE.sub("-", title.strip().lower()).strip("-") or "note"
 
 
+def chat_note_filter() -> Callable[[str], bool] | None:
+    """Allow shared notes and generated reports owned by the current conversation."""
+    chat_id = current_conversation_id.get()
+    if chat_id is None:
+        return None
+    manager = getattr(get_current_assistant(), "thinking_jobs", None)
+    jobs = manager.jobs_for_thread(conversation_id=chat_id) if manager else ()
+    reports = {f"{job.note_id}.md" for job in jobs if job.note_id}
+    return lambda path: not path.startswith(f"{REPORT_DIR}/") or path in reports
+
+
 def iter_notes() -> Iterable[Path]:
-    return sorted(notes_root.get_notes_root().rglob("*.md"))
+    root = notes_root.get_notes_root()
+    visible = chat_note_filter()
+    return sorted(path for path in root.rglob("*.md")
+                  if visible is None or visible(path.relative_to(root).as_posix()))
 
 
 def find_note(query: str) -> Path | None:

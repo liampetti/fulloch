@@ -5,14 +5,13 @@ Pytest configuration and fixtures for Fulloch tests.
 import importlib
 import importlib.machinery
 import ipaddress
-import json
 import os
 import socket
 import sys
 import tempfile
 import types
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -67,9 +66,6 @@ os.environ.setdefault("FULLOCH_HA_ALIAS_RETRIES", "0")
 _REPO_ROOT = Path(__file__).parent.parent
 os.environ["FULLOCH_CONFIG_PATH"] = str(_REPO_ROOT / "data" / "config.example.yml")
 _IMPORT_SANDBOX = tempfile.TemporaryDirectory(prefix="fulloch-tests-")
-os.environ["THINKING_SOURCE_STORE_DIR"] = str(
-    Path(_IMPORT_SANDBOX.name) / "thinking-sources",
-)
 
 # Isolate persisted login sessions before AppContext is imported.
 os.environ["FULLOCH_SESSIONS_PATH"] = str(Path(_IMPORT_SANDBOX.name) / "sessions.json")
@@ -115,42 +111,10 @@ STUBBED_MODULES: set[str] = set()
 def _isolate_thinking_checkpoints(tmp_path, monkeypatch):
     """Keep persisted test data out of the user's files and other test cases."""
     monkeypatch.setenv("FULLOCH_THINKING_CHECKPOINT_DIR", str(tmp_path / "thinking-checkpoints"))
-    monkeypatch.setenv("THINKING_SOURCE_STORE_DIR", str(tmp_path / "thinking-sources"))
     monkeypatch.setenv("FULLOCH_SESSIONS_PATH", str(tmp_path / "sessions.json"))
     monkeypatch.setenv("FULLOCH_TASK_LEDGER", str(tmp_path / "task-ledger.json"))
     monkeypatch.setenv("FULLOCH_CONVERSATION_DB", str(tmp_path / "conversations.sqlite3"))
 
-
-@pytest.fixture
-def synthetic_source_reviewer(monkeypatch):
-    """Extend scripted writer/auditor models with a source-review stage.
-
-    These fixtures test orchestration, not semantic model quality. Their synthetic
-    reviewer deliberately selects supplied originals; dedicated source-review
-    regressions and the real-model offline replays exercise relevance decisions.
-    All other stage calls still pass through the production generator/client.
-    """
-    from core import thinking_worker
-
-    original = thinking_worker._budgeted_generate
-
-    def generate(worker, budget, stage, **kwargs):
-        if stage != "source_review":
-            return original(worker, budget, stage, **kwargs)
-        prompt = kwargs["system_prompt"]
-        pages = json.loads(prompt.split("Original pages: ", 1)[1])
-        questions = json.loads(prompt.split("Questions: ", 1)[1].split("\nOriginal pages: ", 1)[0])
-        _, started = budget.begin(stage, system_prompt=prompt, user_prompt=kwargs["user_prompt"])
-        response = json.dumps({"pages": [{
-            "source": page["source"], "summary": "Scripted original-source review.",
-            "findings": [{"summary": "Supplied original findings.",
-                          "questions": [question["id"] for question in questions],
-                          "blocks": list(page["blocks"])}],
-        } for page in pages]})
-        budget.finish(stage, started, response)
-        return response
-
-    monkeypatch.setattr(thinking_worker, "_budgeted_generate", generate)
 
 # Probes that should return False on the stub (so call sites like
 # `torch.cuda.is_available()` take the "no GPU" / "not available" branch
@@ -224,40 +188,10 @@ for _name in _HEAVY_MODULES:
     except Exception:
         stub = _StubModule(_name)
         # Set a real __spec__ — the default ModuleType has __spec__ = None
-        # which makes importlib.util.find_spec raise ValueError and breaks
-        # tests that probe the dep via find_spec (e.g. test_cpu_imports).
+        # which makes importlib.util.find_spec raise ValueError.
         stub.__spec__ = importlib.machinery.ModuleSpec(name=_name, loader=None)
         sys.modules[_name] = stub
         STUBBED_MODULES.add(_name)
-
-
-@pytest.fixture
-def temp_dir():
-    """Provide a temporary directory for tests."""
-    with tempfile.TemporaryDirectory() as tmpdir:
-        yield Path(tmpdir)
-
-
-@pytest.fixture
-def mock_config():
-    """Provide a mock configuration dictionary."""
-    return {
-        "general": {"wakeword": "hey test"},
-        "default": "Sydney",
-        "search": {"searxng_url": "http://localhost:8080/search"},
-    }
-
-
-@pytest.fixture
-def mock_config_file(temp_dir, mock_config):
-    """Create a temporary config file."""
-    import yaml
-
-    config_path = temp_dir / "config.yml"
-    with open(config_path, "w") as f:
-        yaml.dump(mock_config, f)
-
-    return config_path
 
 
 @pytest.fixture
@@ -266,37 +200,3 @@ def mock_tool_registry():
     from tools.tool_registry import ToolRegistry
 
     return ToolRegistry()
-
-
-@pytest.fixture
-def mock_audio_queue():
-    """Provide a mock audio queue."""
-    import queue
-
-    return queue.Queue()
-
-
-@pytest.fixture
-def sample_audio_chunk():
-    """Provide a sample audio chunk for testing."""
-    import numpy as np
-
-    # Generate 200ms of silence at 16kHz
-    return np.zeros(3200, dtype=np.float32)
-
-
-@pytest.fixture
-def sample_audio_with_speech():
-    """Provide a sample audio chunk with simulated speech."""
-    import numpy as np
-
-    # Generate 200ms of noise at 16kHz (simulates speech)
-    return np.random.randn(3200).astype(np.float32) * 0.1
-
-
-@pytest.fixture
-def patch_config(mock_config):
-    """Patch the config loading for modules that load config at import."""
-    with patch("builtins.open", MagicMock()):
-        with patch("yaml.safe_load", return_value=mock_config):
-            yield mock_config

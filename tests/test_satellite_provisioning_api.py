@@ -57,6 +57,39 @@ def hello(device, token):
 BASE = "/api/satellite-provisioning"
 
 
+def test_respeaker_uses_shared_authenticated_transaction(setup):
+    client, context, tokens, payload = setup
+    payload["config"]["music"] = {"player": "none"}
+    payload["config"].pop("sonos", None)
+    payload["credentials"].pop("spotify", None)
+    payload["config"]["display"] = {"rotation_degrees": 0}
+    payload["config"]["audio"]["uplink_channels"] = 1
+    client.post(BASE + "/migration", json={"confirm_tokenless_reprovisioning": True})
+    response = client.post(BASE + "/respeaker-lite/transactions", json=payload)
+    assert response.status_code == 200, response.text
+    transaction = response.json()["transaction_id"]
+    assert client.get(BASE + f"/transactions/{transaction}/nvs").content == b"private-nvs"
+    assert context.satellite_provisioning.confirm(payload["config"]["device"]["id"], tokens[0])
+    assert client.get(BASE + f"/transactions/{transaction}").json()["state"] == "confirmed"
+
+
+@pytest.mark.parametrize("field,value", [("uplink_channels", 2), ("music", "spotify"), ("rotation", 180)])
+def test_respeaker_rejects_unsupported_features_before_creating_candidate(setup, field, value):
+    client, _, tokens, payload = setup
+    payload["config"]["music"] = {"player": "none"}
+    payload["credentials"].pop("spotify", None)
+    if field == "music":
+        payload["config"]["music"]["player"] = value
+        payload["credentials"]["spotify"] = {"client_id": "id", "client_secret": "secret", "refresh_token": "refresh"}
+    elif field == "rotation":
+        payload["config"]["display"] = {"rotation_degrees": value}
+    else:
+        payload["config"]["audio"][field] = value
+    client.post(BASE + "/migration", json={"confirm_tokenless_reprovisioning": True})
+    assert client.post(BASE + "/respeaker-lite/transactions", json=payload).status_code == 400
+    assert not tokens
+
+
 def test_automatic_setup_allocates_identity_and_browser_timezone(setup, monkeypatch):
     client, context, _, payload = setup
     from server import satellite_setup_discovery

@@ -16,7 +16,13 @@ from urllib.request import urlopen
 import torch
 
 from . import memory_guard
-from .llm_cache_config import DEFAULT_PROMPT_CACHE_MIB, validate_prompt_cache_mib
+from .llm_cache_config import (
+    DEFAULT_LOCAL_CONTEXT,
+    DEFAULT_LOCAL_KV_CACHE_TYPE,
+    DEFAULT_PROMPT_CACHE_MIB,
+    validate_kv_cache_type,
+    validate_prompt_cache_mib,
+)
 from .telemetry import event as telemetry_event
 from .turn_stats import TurnStats
 
@@ -27,7 +33,7 @@ GRAMMAR_FILE = "./data/models/grammars/agent.gbnf"
 LOCAL_SERVER_HOST = "127.0.0.1"
 LOCAL_SERVER_PORT = 8081
 MTP_DRAFT_TOKENS = 3
-N_CONTEXT = 12288
+N_CONTEXT = DEFAULT_LOCAL_CONTEXT
 N_THREADS = 4
 N_BATCH = 512
 # Fulloch serializes foreground local LLM calls under Assistant._turn_lock. A
@@ -53,12 +59,9 @@ def _local_server_binary() -> str:
     configured = os.environ.get("FULLOCH_LLAMA_SERVER", "")
     if configured:
         return configured
-    bundled = "/opt/llama-cpp/llama-server"
-    native_build = ".cache/llama-cpp/llama-server"
-    if os.path.isfile(bundled):
-        return bundled
-    if os.path.isfile(native_build):
-        return native_build
+    for binary in ("/opt/llama-cpp/llama-server", "build/llama-cpp/llama-server", ".cache/llama-cpp/llama-server"):
+        if os.path.isfile(binary):
+            return binary
     return shutil.which("llama-server") or ""
 
 
@@ -75,19 +78,23 @@ def _local_server_command(
     *,
     server_slots: int = N_PARALLEL,
     mtp: bool = False,
-    flash_attn: bool = False,
+    flash_attn: bool = True,
     prompt_cache_mib: int = DEFAULT_PROMPT_CACHE_MIB,
+    kv_cache_type: str = DEFAULT_LOCAL_KV_CACHE_TYPE,
+    vision_projector: str | None = None,
+    vision_on_cpu: bool = False,
 ) -> list[str]:
     """Build the bundled llama-server command for a local GGUF backend."""
     binary = _local_server_binary()
     if not binary:
         raise RuntimeError(
-            "Local GGUF models require llama-server. Use the GPU container or set "
-            "FULLOCH_LLAMA_SERVER to a compatible llama-server binary."
+            "Local GGUF models require llama-server. Use the GPU container, run "
+            "scripts/build_llama_server.sh, or set FULLOCH_LLAMA_SERVER to a compatible binary."
         )
     if server_slots not in (1, 2):
         raise ValueError("server_slots must be 1 or 2")
     validate_prompt_cache_mib(prompt_cache_mib)
+    validate_kv_cache_type(kv_cache_type)
     total_context = n_ctx * server_slots
     command = [
         binary,
@@ -109,14 +116,22 @@ def _local_server_command(
         str(server_slots),
         "--n-gpu-layers",
         "-1" if torch.cuda.is_available() else "0",
-        "--no-mmproj",
         "--flash-attn",
         "on" if flash_attn else "off",
         "--cache-ram",
         str(prompt_cache_mib),
     ]
+    # A quantized V cache requires Flash Attention. An explicit opt-out uses f16.
+    if flash_attn and kv_cache_type != "f16":
+        command.extend(("--cache-type-k", kv_cache_type, "--cache-type-v", kv_cache_type))
     if mtp:
         command.extend(("--spec-type", "draft-mtp", "--spec-draft-n-max", str(MTP_DRAFT_TOKENS)))
+    if vision_projector:
+        command.extend(("--mmproj", vision_projector))
+        if vision_on_cpu:
+            command.append("--no-mmproj-offload")
+    else:
+        command.append("--no-mmproj")
     return command
 
 
@@ -333,26 +348,29 @@ def _load_local_slm(
     generation_timeout: float | None,
     persistent_logging_enabled: bool,
     prompt_cache_mib: int = DEFAULT_PROMPT_CACHE_MIB,
+    *,
+    kv_cache_type: str = DEFAULT_LOCAL_KV_CACHE_TYPE,
+    vision_projector: str | None = None,
+    vision_on_cpu: bool = False,
 ):
     """Start llama-server and return its OpenAI-compatible client."""
     from .llm_openai import load_openai
 
     port = _local_server_port()
-    # These are explicit user-controlled experiments. Do not second-guess the
-    # selection by GPU generation: users may choose to benchmark newer drivers.
-    effective_mtp = mtp
-    effective_flash_attn = flash_attn
     command = _local_server_command(
         model_path,
         n_ctx,
         n_threads,
         n_batch,
         server_slots=server_slots,
-        mtp=effective_mtp,
-        flash_attn=effective_flash_attn,
+        mtp=mtp,
+        flash_attn=flash_attn,
         prompt_cache_mib=prompt_cache_mib,
+        kv_cache_type=kv_cache_type,
+        vision_projector=vision_projector,
+        vision_on_cpu=vision_on_cpu,
     )
-    mode = "MTP speculative decoding" if effective_mtp else "standard decoding"
+    mode = "MTP speculative decoding" if mtp else "standard decoding"
     logger.info(
         "Loading %s with native llama-server (%s; %d slot%s, %d context tokens per slot, %d total)...",
         model_path,
@@ -364,14 +382,22 @@ def _load_local_slm(
     )
     try:
         process = _start_local_server(command, port, persistent_logging_enabled)
-    except Exception:
-        logger.exception("Could not start llama-server")
-        raise
+    except RuntimeError:
+        if not vision_projector:
+            raise
+        logger.exception("Could not start llama-server with vision; retrying in text-only mode")
+        command = _local_server_command(
+            model_path, n_ctx, n_threads, n_batch, server_slots=server_slots, mtp=mtp,
+            flash_attn=flash_attn, prompt_cache_mib=prompt_cache_mib, kv_cache_type=kv_cache_type,
+        )
+        vision_projector = None
+        process = _start_local_server(command, port, persistent_logging_enabled)
     grammar, client = load_openai(
         model="default",
         base_url=f"http://{LOCAL_SERVER_HOST}:{port}/v1",
         generation_timeout=generation_timeout,
     )
+    client.image_input = bool(vision_projector)
     client._fulloch_local_server = True
     client._fulloch_local_process = process
     client._fulloch_process_generation = 1
@@ -532,14 +558,31 @@ def load_slm(
     n_threads: int = N_THREADS,
     n_batch: int = N_BATCH,
     mtp: bool = False,
-    flash_attn: bool = False,
+    flash_attn: bool | None = None,
     server_slots: int = N_PARALLEL,
     generation_timeout: float | None = None,
     persistent_logging_enabled: bool = False,
     prompt_cache_mib: int = DEFAULT_PROMPT_CACHE_MIB,
+    *,
+    kv_cache_type: str | None = None,
+    q8_kv_cache: bool | None = None,
+    model_file: str | None = None,
+    vision_projector: str | None = None,
+    vision_on_cpu: bool = False,
 ):
     """Load a local GGUF through the bundled llama-server."""
-    del grammar_path  # The shared OpenAI client loads GRAMMAR_FILE for constrained requests.
+    del grammar_path  # The shared OpenAI client selects the grammar for constrained requests.
+    if model_file:
+        # Split GGUF bundles are installed as a directory. llama-server opens
+        # the first shard by name and discovers the remaining shards beside it.
+        model_path = str(Path(model_path) / model_file)
+    if kv_cache_type is None:
+        if q8_kv_cache is not None:
+            kv_cache_type = "q8_0" if q8_kv_cache else "f16"
+        else:
+            kv_cache_type = DEFAULT_LOCAL_KV_CACHE_TYPE
+    if flash_attn is None:
+        flash_attn = kv_cache_type != "f16"
     return _load_local_slm(
         model_path,
         n_ctx,
@@ -551,6 +594,9 @@ def load_slm(
         generation_timeout,
         persistent_logging_enabled,
         prompt_cache_mib,
+        kv_cache_type=kv_cache_type,
+        vision_projector=vision_projector,
+        vision_on_cpu=vision_on_cpu,
     )
 
 
@@ -572,6 +618,7 @@ def generate_slm(
     diagnostics: dict | None = None,
     response_schema: dict | None = None,
     failure_capture: Callable[[dict], None] | None = None,
+    request_admission: Callable[[], float | None] | None = None,
 ) -> str:
     """Generate through the shared OpenAI-compatible LLM client."""
     if getattr(slm_model, "_fulloch_remote", False) is not True:
@@ -593,4 +640,5 @@ def generate_slm(
         diagnostics=diagnostics,
         response_schema=response_schema,
         failure_capture=failure_capture,
+        request_admission=request_admission,
     )

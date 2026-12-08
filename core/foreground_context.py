@@ -4,6 +4,7 @@ This is an input-size policy, not an intent dispatcher. Tools still run through
 the agent plan, availability checks and execution-evidence guards.
 """
 
+import json
 import re
 
 _SOCIAL_TURN = re.compile(
@@ -12,8 +13,11 @@ _SOCIAL_TURN = re.compile(
     r"(?:please )?tell me a joke)\s*[.!?]*\s*", re.I,
 )
 _RESEARCH_TURN = re.compile(
-    r"^\s*(?:(?:please|can you|could you|would you)\s+)*"
-    r"(?:research|investigate)\s+\S", re.I,
+    r"^\s*(?:yes[,\s]+)?(?:(?:please|can you|could you|would you|"
+    r"i want you to|i(?:['’]d| would) like you to)\s+)*"
+    r"(?:(?:research|investigate)\s+\S|"
+    r"(?:(?:give me|do|run|perform|conduct)\s+)?(?:a\s+)?deep (?:analysis|research)\s+\S)",
+    re.I,
 )
 _CURRENT_DISCOVERY_TURN = re.compile(
     r"^\s*(?:(?:please|can you|could you|would you)\s+)*"
@@ -22,24 +26,151 @@ _CURRENT_DISCOVERY_TURN = re.compile(
     r"(?=.*\b(?:info(?:rmation)?|models?|trends?|news|sources?)\b).+\Z",
     re.I | re.S,
 )
+_COMPARISON_DISCOVERY_TURN = re.compile(
+    r"^\s*(?:(?:please|can you|could you|would you)\s+)*"
+    r"(?:find|look up|search for)\s+(?:the\s+)?"
+    r"(?:cheapest|best|lowest[\s-]cost|least expensive)\b.+\Z", re.I | re.S,
+)
+_REPORT_CREATION = re.compile(
+    r"(?:^\s*|[,;.!?]\s*|\band\s+)"
+    r"(?:(?:yes|please|just|can you|could you|would you|i want you to|i need you to|"
+    r"i(?:['’]d| would) like you to)\s+)*"
+    r"(?:(?:create|generate|prepare|produce|draft|write|put together|give me|do|run|perform|conduct|"
+    r"i (?:want|need)|i(?:['’]d| would) like)\s+"
+    r"(?:(?:me|us)\s+)?(?:an?\s+|the\s+)?"
+    r"(?:deep\b[^.!?]{0,45}\b(?:analysis|briefing|report|investigation|research)|"
+    r"(?:(?:in-depth|detailed|background|research)\s+)+(?:analysis|briefing|report|investigation|research))\b"
+    r"|(?:create|generate|prepare|produce|draft|write|put together)\s+(?:an?\s+|the\s+)?report\b"
+    r"|(?:turn|transform|use|take|build on|expand on)\s+[^.!?]{1,120}?"
+    r"\b(?:into|as|to (?:make|create|generate|prepare|produce|write))\s+"
+    r"(?:an?\s+|the\s+)?(?:(?:deep|in-depth|detailed|background|research)\s+)*"
+    r"(?:analysis|briefing|report)\b)",
+    re.I,
+)
+_RESEARCH_REQUEST = re.compile(
+    r"(?:^\s*|[,;.!?]\s*|\band\s+)(?:(?:yes|please|can you|could you|would you)\s+)*"
+    r"(?:research\b|investigate\b|look into\b|(?:do|conduct)\s+(?:some\s+)?research\b|"
+    r"(?:fais|lance)\s+une\s+(?:recherche|analyse approfondie)\b|"
+    r"(?:haz|realiza)\s+(?:una\s+)?(?:investigación|análisis profundo)\b|"
+    r"(?:recherchiere\s+|(?:erstelle|mach)\s+(?:eine|einen)\s+(?:gründliche Analyse|Recherchebericht)\b))"
+    r"|\b(?:find|search for|look up)\b[^.!?]{0,60}\b(?:papers|studies|flights|hotels)\b"
+    r"|\b(?:plan|compare|assess|evaluate)\b[^.!?]{0,60}\b(?:itinerary|trip|flights|hotels)\b"
+    r"|^\s*can (?:this|the) itinerary work\b"
+    r"|\bshould (?:i|we)\s+(?:buy|sell|hold|invest|switch)\b",
+    re.I,
+)
+_SING_REQUEST = re.compile(
+    r"\s*(?:(?:(?:please|can you|could you|would you)\s+)*sing(?:\s+me)?\s+"
+    r"(?:a song|something)(?:\s+please)?"
+    r"|chante(?:-moi)?\s+une chanson|sing(?:e)?(?: mir)? ein lied"
+    r"|(?:cántame|canta(?: para mí)?) una canción)\s*[.!?]*\s*", re.I,
+)
 _CONTEXT_REFERENCE = re.compile(
-    r"\b(?:it|that|this|them|those|these|above|earlier|previous|same|again|"
+    r"\b(?:it|that|this|them|those|these|earlier|previous|same|again|"
     r"continue|instead|more|also)\b", re.I,
+)
+_RESEARCH_CONTEXT = re.compile(
+    r"\b(?:(?:the|as|from|discussed|said|covered|mentioned|outlined) above|"
+    r"(?:what|everything) (?:we|you|i)(?:['’](?:ve|d)| (?:have|had|were))?"
+    r"(?: just| been)? (?:said|discuss(?:ed|ing)|cover(?:ed|ing)|found|talk(?:ed|ing) about)|"
+    r"(?:our|this|the|earlier|previous|above) (?:chat|conversation|discussion|exchange|thread)|"
+    r"(?:this|that|earlier|previous|above) (?:topic|plan|idea|option|answer|report|analysis|message)|"
+    r"(?:research|investigate|look into|analy[sz]e)\s+(?:this|that|it)(?=\s*(?:[,.!?]|$)))\b",
+    re.I,
+)
+_RESEARCH_DECLINE = re.compile(
+    r"^\s*(?:no[,.!]\s*(?:just|only|instead)\s+"
+    r"(?:do (?:a )?quick|search|look it up|tell|answer|summari[sz]e)\b|"
+    r"(?:please\s+)?(?:don['’]t|do not|no need to)\s+"
+    r"(?:research|investigate|(?:do|start|queue|make|create|write)\s+(?:an?\s+|the\s+)?"
+    r"(?:(?:background|deep|research)\s+)*(?:report|research|investigation)))",
+    re.I,
 )
 _MIXED_ACTION = re.compile(
     r"\b(?:save|write|append|remember|remind|schedule|book|buy|order|delete|"
     r"send|announce|play|pause|stop|resume|turn|switch|dim|set|lock|unlock|"
     r"open|close|cancel|tell|calendar|timer|todo)\b", re.I,
 )
+_RESEARCH_FOLLOW_UP = re.compile(
+    r"(?:yes[,\s]+)?(?:(?:please|can you|could you|would you)\s+)*"
+    r"(?:(?:do\s+)?(?:deep\s+)?research|investigate|"
+    r"(?:do|write|create|generate) (?:the|a) report)"
+    r"(?: (?:as above|that|it|based on what i said))?[.!?]*",
+    re.I,
+)
+_RESEARCH_APPROVAL = re.compile(
+    r"(?:yes|yeah|yep|sure|okay|ok|please do|go ahead|do it)(?:,? what i said above)?[.!?]*",
+    re.I,
+)
 
 
 def is_standalone_research_request(user_prompt: str) -> bool:
     """Recognize an explicit research instruction without references or actions."""
     return bool(
-        (_RESEARCH_TURN.search(user_prompt) or _CURRENT_DISCOVERY_TURN.search(user_prompt))
+        not is_research_follow_up(user_prompt)
+        and (_RESEARCH_TURN.search(user_prompt) or _CURRENT_DISCOVERY_TURN.search(user_prompt)
+             or _COMPARISON_DISCOVERY_TURN.search(user_prompt) or _REPORT_CREATION.search(user_prompt))
         and not _CONTEXT_REFERENCE.search(user_prompt)
+        and not research_uses_conversation(user_prompt)
         and not _MIXED_ACTION.search(user_prompt)
     )
+
+
+def requests_research(user_prompt: str) -> bool:
+    """Recognize research requested in this turn, including in a compound request."""
+    if _RESEARCH_DECLINE.match(user_prompt):
+        return False
+    if is_research_follow_up(user_prompt):
+        return False  # A topicless command needs a topic from the same thread.
+    return any(pattern.search(user_prompt) for pattern in (
+        _REPORT_CREATION, _RESEARCH_REQUEST, _RESEARCH_TURN, _CURRENT_DISCOVERY_TURN, _COMPARISON_DISCOVERY_TURN,
+    ))
+
+
+def research_uses_conversation(user_prompt: str) -> bool:
+    """Recognize references that tell the reporter to use this thread."""
+    return bool(_RESEARCH_CONTEXT.search(user_prompt))
+
+
+def is_research_follow_up(user_prompt: str) -> bool:
+    """Recognize a request to start research using the prior topic."""
+    return _RESEARCH_FOLLOW_UP.fullmatch(user_prompt.strip()) is not None
+
+
+def is_research_approval(user_prompt: str) -> bool:
+    return _RESEARCH_APPROVAL.fullmatch(user_prompt.strip()) is not None
+
+
+def contextual_research_task(user_prompt: str, history: list[dict], clarification: str) -> str | None:
+    """Resolve explicit report follow-ups using the latest real user topic."""
+    prompt = user_prompt.strip()
+    explicit = is_research_follow_up(prompt)
+    if not explicit:
+        if not is_research_approval(prompt):
+            return None
+        last_turn = next(
+            (message for message in reversed(history) if message.get("role") in {"user", "assistant"}), {},
+        )
+        if last_turn.get("role") != "assistant" or last_turn["content"] not in (
+            clarification, json.dumps({"reply": clarification}),
+        ):
+            return None
+    for message in reversed(history):
+        if message.get("role") != "user":
+            continue
+        topic = message["content"].strip()
+        if not topic or is_research_follow_up(topic):
+            continue
+        if is_research_approval(topic) or _RESEARCH_DECLINE.match(topic):
+            break
+        if requests_research(topic) or (len(topic.split()) >= 3 and not _SOCIAL_TURN.fullmatch(topic)):
+            return topic
+        break
+    return None
+
+
+def requests_a_song_from_assistant(user_prompt: str) -> bool:
+    return _SING_REQUEST.fullmatch(user_prompt) is not None
 
 
 def select_prompt_profile(user_prompt: str, history: list[dict], *, plan_active: bool = False) -> str:

@@ -1,5 +1,6 @@
 """Lifecycle timing for wakewords found in soft-endpoint transcripts."""
 
+import time
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -80,6 +81,47 @@ def _run_transcripts(
     assistant.asr_stream_generator = stream_generator
     assistant.asr_pipe = asr_pipe
     assistant._run_transcriber_loop()
+
+
+def test_manual_listening_dispatches_without_wakeword_when_followups_disabled(assistant):
+    sat = assistant.satellites["sat-a"]
+    assistant.follow_up_seconds = 0
+    assistant._is_speaking = MagicMock(return_value=False)
+    sat.last_turn_end = 10.0
+    sat.manual_listen_deadline = 20.0
+    sat.drop_results_until = time.monotonic() + 10
+    sat.skip_followup_self_echo = True
+    _run_transcripts(assistant, ["turn on kitchen lights"], onsets=[11.0])
+    assistant._start_turn.assert_called_once()
+    assert assistant._start_turn.call_args.args[0] == "turn on kitchen lights"
+    assert sat.manual_listen_deadline == 0.0
+
+
+def test_manual_listening_rejects_speech_after_window(assistant):
+    sat = assistant.satellites["sat-a"]
+    assistant.follow_up_seconds = 0
+    assistant._is_speaking = MagicMock(return_value=False)
+    sat.last_turn_end = 10.0
+    sat.manual_listen_deadline = 20.0
+    _run_transcripts(assistant, ["turn on kitchen lights"], onsets=[21.0])
+    assistant._start_turn.assert_not_called()
+
+
+def test_manual_listening_opens_native_lifecycle_and_respects_mute(assistant):
+    assistant.audio_capture.mic_globally_enabled = True
+    assistant._schedule_satellite_follow_up = MagicMock()
+    events = []
+    assistant.register_turn_listener(events.append)
+    ok, _ = assistant.activate_satellite_listening("sat-a")
+    assert ok
+    sat = assistant.satellites["sat-a"]
+    assert sat.manual_listen_deadline > sat.last_turn_end
+    assert sat.protocol_turn_id
+    assert any(event.get("state") == "listening" for event in events)
+    assistant.audio_capture.arm_follow_up.assert_called_once()
+    sat.user_muted = True
+    ok, _ = assistant.activate_satellite_listening("sat-a")
+    assert not ok
 
 
 def test_committed_capture_drops_repeated_partials_despite_rolling_onset_drift(assistant):

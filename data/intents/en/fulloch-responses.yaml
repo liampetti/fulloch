@@ -227,6 +227,7 @@ responses:
   agent_no_progress: {success: ["I couldn't make progress after one correction; the current plan repeated without a new result."]}
   agent_failed: {success: ["Sorry, I couldn't finish that."]}
   agent_research_unavailable: {success: ["Background research is unavailable right now; I haven't queued an investigation."]}
+  research_request_clarification: {success: ["Did you want a background research report? If so, tell me what you'd like me to investigate."]}
   satellite_unavailable: {success: ["No voice satellites are available right now."]}
   satellite_target_not_found: {success: ["No connected voice satellite is named {target}."]}
   satellite_target_ambiguous: {success: ["More than one connected satellite matches {target}: {names}."]}
@@ -416,6 +417,7 @@ responses:
   calc_date_of: {success: ["That falls on {date}."]}
   calc_conversion: {success: ["{source} is {result}."]}
   spotify_playing_music: {success: ["Playing music on spotify"]}
+  sing_song_as_lyrics: {success: ["I can read you a little song: The moon is up, the streets are still. The stars are dancing on the hill. So hum along and let it be, a quiet little melody."]}
   spotify_playing_playlist: {success: ['Playing your playlist "{name}"']}
   spotify_playing_artist: {success: ["Playing {name} on Spotify"]}
   spotify_playing_track: {success: ["Playing {name} by {artist}"]}
@@ -450,6 +452,7 @@ responses:
   finance_missing_rate: {success: ["I retrieved {base}/{quote} but the provider did not supply a numeric rate."]}
   finance_empty_watchlist: {success: ["No finance watchlist is configured."]}
   finance_watchlist_failed: {success: ["I couldn't retrieve the configured watchlist."]}
+  finance_watchlist_partial: {success: ["Got quotes for {received} of {total} watchlist symbols. Unavailable: {symbols}."]}
   finance_market_failed: {success: ["I couldn't retrieve a broad market snapshot."]}
   weather_history_missing: {success: ["No weather history recorded for {target} on {date}."]}
   weather_history_unusable: {success: ["No usable weather data found for {date}."]}

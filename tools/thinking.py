@@ -1,6 +1,11 @@
 """Deliberate-work tool for bounded, background research and planning."""
 
-from core.satellite_context import current_satellite_id, get_current_assistant
+from core.research_task import prepare_research_brief
+from core.satellite_context import (
+    current_conversation_id,
+    current_satellite_id,
+    get_current_assistant,
+)
 from utils.response_language import response
 
 from .thinking_context import get_handoff
@@ -17,7 +22,7 @@ from .tool_registry import ThinkingResult, tool
     ),
     aliases=["research", "investigate", "plan_complex_task"],
 )
-def deep_think(query: str) -> str:
+def deep_think(query: str, title: str = "") -> str:
     """Queue work and return the concise acknowledgement for this turn."""
     assistant = get_current_assistant()
     if assistant is None:
@@ -25,6 +30,8 @@ def deep_think(query: str) -> str:
                               scope="The background research service is unavailable.")
     try:
         handoff = get_handoff()
+        if handoff is None and title:
+            handoff = {"research_brief": prepare_research_brief(query, query, title, [])}
         job = assistant.run_thinking_task(
             query,
             origin_satellite_id=current_satellite_id.get(),
@@ -41,7 +48,14 @@ def deep_think(query: str) -> str:
         }.get(str(exc))
         return ThinkingResult(response(key) if key else str(exc), status="unavailable",
                               scope="The background research job could not be queued.")
-    active = assistant.active_thinking_task()
+    if job.get("status") == "FAILED":
+        return ThinkingResult(
+            response("report_failed"),
+            status="unavailable",
+            scope="The background report job failed.",
+        )
+    chat_id = current_conversation_id.get()
+    active = assistant.active_thinking_task(chat_id) if chat_id else assistant.active_thinking_task()
     if job.get("status") == "QUEUED" and active and active.get("id") != job.get("id"):
         return response("research_queued")
     return response("research_started")

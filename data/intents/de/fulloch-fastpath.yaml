@@ -32,6 +32,10 @@ commands:
   - {operation: cover_close, pattern: '\s*schließe\s+(?:die\s+)?(?P<name>.+?)\s*[?.!]*\s*'}
   - {operation: toggle, pattern: '\s*schalte\s+(?:das\s+)?(?P<name>.+?)\s+um\s*[?.!]*\s*'}
   - {operation: light_color, value: red, pattern: '\s*(?:stelle|stell)\s+(?:das\s+)?(?P<name>.+?)\s+auf\s+rot\s*[?.!]*\s*'}
+  - {operation: light_color, value: blue, pattern: '\s*(?:stelle|stell)\s+(?:das\s+)?(?P<name>.+?)\s+auf\s+blau\s*[?.!]*\s*'}
+  - {operation: light_color, value: green, pattern: '\s*(?:stelle|stell)\s+(?:das\s+)?(?P<name>.+?)\s+auf\s+grün\s*[?.!]*\s*'}
+  - {operation: light_color, value: yellow, pattern: '\s*(?:stelle|stell)\s+(?:das\s+)?(?P<name>.+?)\s+auf\s+gelb\s*[?.!]*\s*'}
+  - {operation: light_color, value: white, pattern: '\s*(?:stelle|stell)\s+(?:das\s+)?(?P<name>.+?)\s+auf\s+weiß\s*[?.!]*\s*'}
   - {operation: area_lights_on, pattern: '\s*welche lichter sind (?:in|im)\s+(?P<area>.+?)\s+an\s*[?.!]*\s*'}
   - {operation: area_lights_off, pattern: '\s*welche lichter sind (?:in|im)\s+(?P<area>.+?)\s+aus\s*[?.!]*\s*'}
   - {operation: deep_think, pattern: '\s*(?:denke|denk)\s+(?:gründlich\s+)?über\s+(?P<topic>.+?)\s+nach\s*[?.!]*\s*'}

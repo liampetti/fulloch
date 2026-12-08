@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Interactive authenticated USB fallback for the Waveshare Rev 2 satellite."""
+"""Interactive authenticated USB fallback for Fulloch ESP32-S3 satellites."""
 
 import argparse
 import getpass
@@ -7,6 +7,7 @@ import hashlib
 import http.cookiejar
 import importlib.util
 import json
+import re
 import ssl
 import subprocess
 import sys
@@ -19,6 +20,20 @@ from urllib.parse import quote, urlsplit
 
 BASE = "/api/satellite-provisioning"
 RECOVERY = "USB writes cannot be undone; re-enter secrets and flash again if needed."
+BOARDS = {
+    "waveshare": ("waveshare_touch_lcd_185c_box_rev2", 0x1000000),
+    "respeaker-lite": ("respeaker_lite", 0x800000),
+}
+
+
+def check_flash_size(port, expected):
+    result = subprocess.run(
+        [sys.executable, "-m", "esptool", "--chip", "esp32s3", "--port", port, "flash_id"],
+        check=True, capture_output=True, text=True, timeout=60,
+    )
+    match = re.search(r"Detected flash size:\s*(\d+)MB", result.stdout)
+    if not match or int(match[1]) * 1024 * 1024 != expected:
+        raise ValueError("Detected flash size does not match selected hardware; no firmware written")
 
 
 def ask(label, default=""):
@@ -78,18 +93,24 @@ def logout(client):
         pass
 
 
-def run():
-    print("Waveshare ESP32-S3 Touch LCD 1.85C Box Rev 2 USB setup")
+def run(profile="waveshare"):
+    print(f"Fulloch {profile} ESP32-S3 USB setup")
     print("All existing tokenless satellites must be reprovisioned after migration.")
     print("Use a trusted HTTPS dashboard and a LAN address reachable from the satellite.")
     client, url = connect()
     try:
-        return provision(client, url)
+        return provision(client, url, profile)
     finally:
         logout(client)
 
 
-def provision(client, url):
+def provision(client, url, profile="waveshare"):
+    respeaker = profile == "respeaker-lite"
+    if respeaker:
+        print("Connect XIAO USB, not XMOS USB. Requires factory 16 kHz I2S XMOS firmware.")
+        if ask("Type FACTORY16 to confirm XMOS firmware and the XIAO USB port") != "FACTORY16":
+            print("Cancelled; no firmware written.")
+            return 1
     if ask("Type REPROVISION to enable mandatory tokens") != "REPROVISION":
         print("Cancelled; no changes made.")
         return 1
@@ -115,9 +136,9 @@ def provision(client, url):
         "Public satellite server certificate PEM file (blank for active dashboard certificate)"
     )
     certificate = Path(cert_file).read_text(encoding="utf-8") if cert_file else ""
-    volume = int(ask("Speaker volume 0–100", "50"))
-    rotation = int(ask("Display rotation 0 or 180", "0"))
-    player = ask("Music service: none, sonos, spotify", "none").lower()
+    volume = int(ask("Speaker volume 0–100", "35" if respeaker else "50"))
+    rotation = 0 if respeaker else int(ask("Display rotation 0 or 180", "0"))
+    player = "none" if respeaker else ask("Music service: none, sonos, spotify", "none").lower()
     config = {
         "schema_version": 1,
         # Firmware schema v1 retains "name" as the wire/storage key for location.
@@ -149,15 +170,19 @@ def provision(client, url):
     try:
         client.json(BASE + "/migration", data={"confirm_tokenless_reprovisioning": True})
         response = client.json(
-            BASE + "/waveshare/transactions", data={"config": config, "credentials": credentials}
+            BASE + f"/{profile}/transactions", data={"config": config, "credentials": credentials}
         )
         transaction = response["transaction_id"]
         credentials = None
-        manifest = client.json(BASE + "/waveshare/manifest")
+        manifest = client.json(BASE + f"/{profile}/manifest")
+        board, flash_size = BOARDS[profile]
+        if manifest.get("board") != board or manifest.get("flash_size") != flash_size:
+            raise ValueError("Firmware does not match selected hardware")
+        check_flash_size(port, flash_size)
         with tempfile.TemporaryDirectory(prefix="fulloch-satellite-") as directory:
             paths = []
             for image in manifest["images"]:
-                data = client.request(BASE + "/waveshare/images/" + quote(image["file"], safe=""))
+                data = client.request(BASE + f"/{profile}/images/" + quote(image["file"], safe=""))
                 if (
                     len(data) != image["size"]
                     or hashlib.sha256(data).hexdigest() != image["sha256"]
@@ -232,9 +257,10 @@ def revoke():
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--revoke", action="store_true", help="interactively revoke a device token")
+    parser.add_argument("--board", choices=tuple(BOARDS), default="waveshare", help="hardware profile")
     args = parser.parse_args(argv)
     try:
-        return revoke() if args.revoke else run()
+        return revoke() if args.revoke else run(args.board)
     except (KeyboardInterrupt, EOFError):
         print(f"\nCancelled. {RECOVERY}", file=sys.stderr)
     except urllib.error.HTTPError as error:
@@ -264,7 +290,7 @@ def main(argv=None):
                 "Cannot reach the dashboard. Check the HTTPS address and connection.",
                 file=sys.stderr,
             )
-    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(f"Setup failed ({type(error).__name__}). {RECOVERY}", file=sys.stderr)
     return 1
 

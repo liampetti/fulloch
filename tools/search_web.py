@@ -4,17 +4,17 @@ import json
 import logging
 import re
 from datetime import timezone
-from urllib.parse import parse_qsl, urlencode, urljoin, urlparse, urlunparse
+from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup
 
 import utils.local_time as _local_time
 from core.satellite_context import current_response_language
-from core.thinking_extraction import sentence_spans, table_records
-from core.thinking_scope import extract_dates
-from core.url_utils import normalize_url
+from core.url_utils import canonical_source_url, normalize_url
+from utils.local_time import extract_dates
 from utils.response_language import response as localized_response
+from utils.source_text import sentence_spans, table_records
 
 from ._config import config
 from .thinking_playbooks import thinking_playbook
@@ -94,7 +94,6 @@ _BROWSER_HEADERS = {
     "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "Accept-Language": "en-US,en;q=0.9",
 }
-_TRACKING_QUERY_KEYS = frozenset({"fbclid", "gclid", "mc_cid", "mc_eid", "ref", "ref_"})
 _BOILERPLATE_ATTR_RE = re.compile(
     r"(?:^|[-_\s])(?:ad(?:s|vert|vertisement)?|banner|breadcrumb|cookie|footer|menu|nav|"
     r"newsletter|promo|recommended|related|share|sidebar|social|sponsor)(?:$|[-_\s])",
@@ -127,28 +126,6 @@ def bounded_source_text(text: str, max_chars: int) -> str:
             break
         retained_end = end
     return text[:retained_end].strip()
-
-
-def canonical_source_url(url: str) -> str:
-    """Normalise a source URL for bounded candidate/retrieval deduplication."""
-    parsed = urlparse(str(url or "").strip())
-    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
-        return ""
-    query = [
-        (key, value)
-        for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if not key.casefold().startswith(("utm_", "ref_")) and key.casefold() not in _TRACKING_QUERY_KEYS
-    ]
-    return urlunparse(
-        (
-            parsed.scheme.casefold(),
-            parsed.netloc.casefold(),
-            parsed.path.rstrip("/"),
-            "",
-            urlencode(sorted(query)),
-            "",
-        )
-    )
 
 
 def _results_from_json(query, num_results, *, category="general", time_range=None, page: int = 1):
@@ -791,7 +768,8 @@ def _retrieval_argument_error(message: str, scope: str, parameter: str, allowed_
     name="external_information",
     description=(
         "Web search. Use the default conversation profile for quick lookups. In a "
-        "deep investigation, pass profile='research' for bounded richer source metadata. "
+        "deep investigation, pass profile='research' to locate original sources and preserve source metadata. "
+        "Optional time_range: day, week, month, year, or empty for no filter. "
         "ONLY use when the query is about time-sensitive current "
         "events (news, scores, prices, today's headlines) OR when the user "
         "explicitly asks to search/look up/google/research something. Do NOT use for "
@@ -865,7 +843,9 @@ def external_information(
             )
             search_kwargs = {"num_results": result_limit}
             if search_category != "general":
-                search_kwargs.update(category=search_category, time_range=selected_time_range)
+                search_kwargs["category"] = search_category
+            if selected_time_range or search_category != "general":
+                search_kwargs["time_range"] = selected_time_range
             if page > 1:
                 search_kwargs["page"] = page
             for result in searxng_search(scoped_query, **search_kwargs):

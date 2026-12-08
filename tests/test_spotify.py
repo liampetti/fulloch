@@ -353,13 +353,22 @@ def test_play_song_playlist_match_prefers_exact_over_partial():
         track_uris.assert_called_once_with(sp, "spotify:playlist:right")
 
 
-def test_play_song_uses_ha_dispatch_and_skips_spotify_connect(monkeypatch):
+@pytest.mark.parametrize("reported_id,track_confirmation", [
+    ("x-sonos-spotify:spotify%3atrack%3ax", ". Playing Confirmed Track by Confirmed Artist"),
+    ("x-sonos-spotify:spotify%3atrack%3aprevious", ""),
+])
+def test_play_song_uses_ha_dispatch_and_skips_spotify_connect(monkeypatch, reported_id, track_confirmation):
     import tools.spotify as spotify
 
     sp = MagicMock()
     sp.current_user_playlists.return_value = {
         "items": [{"name": "Calm Evening", "uri": "spotify:playlist:abc"}]
     }
+    monkeypatch.setattr(spotify.ha, "_get_state", lambda _: {
+        "state": "playing",
+        "attributes": {"media_content_id": reported_id, "media_title": "Confirmed Track",
+                       "media_artist": "Confirmed Artist"},
+    })
     with (
         patch.object(spotify, "_get_client", return_value=sp),
         patch.object(
@@ -371,8 +380,53 @@ def test_play_song_uses_ha_dispatch_and_skips_spotify_connect(monkeypatch):
         ),
     ):
         result = spotify.play_song("calm evening")
-        assert result == 'Playing your playlist "Calm Evening"'
+        assert result == 'Playing your playlist "Calm Evening"' + track_confirmation
         sp.start_playback.assert_not_called()
+
+
+@pytest.mark.parametrize("state,expected", [
+    ("playing", "Playing Confirmed Track by Confirmed Artist"),
+    ("paused", "Playing music on spotify"),
+])
+def test_generic_music_resumes_sonos_and_uses_verified_metadata(monkeypatch, state, expected):
+    import tools.spotify as spotify
+
+    sp = MagicMock()
+    monkeypatch.setattr(spotify, "_get_client", lambda: sp)
+    monkeypatch.setattr(spotify, "_resolve_media_targets", lambda _: ["media_player.sonos_kitchen"])
+    service = MagicMock(side_effect=lambda *_, success_message: success_message)
+    monkeypatch.setattr(spotify.ha, "_call_service", service)
+    get_state = MagicMock(return_value={
+        "state": state, "attributes": {"media_title": "Confirmed Track", "media_artist": "Confirmed Artist"},
+    })
+    monkeypatch.setattr(spotify.ha, "_get_state", get_state)
+
+    assert spotify.play_song("some music") == expected
+    assert service.call_args.args[1] == "media_play"
+    get_state.assert_called_once_with("media_player.sonos_kitchen")
+    sp.search.assert_not_called()
+    sp.current_user_playlists.assert_not_called()
+
+
+@pytest.mark.parametrize("reported_device,expected", [
+    ("selected", "Playing Confirmed Track by Confirmed Artist"),
+    ("other", "Playing music on spotify"),
+])
+def test_spotify_connect_only_announces_track_from_selected_device(monkeypatch, reported_device, expected):
+    import tools.spotify as spotify
+
+    sp = MagicMock()
+    sp.current_playback.return_value = {
+        "is_playing": True, "device": {"id": reported_device},
+        "item": {"name": "Confirmed Track", "artists": [{"name": "Confirmed Artist"}]},
+    }
+    monkeypatch.setattr(spotify, "_get_client", lambda: sp)
+    monkeypatch.setattr(spotify, "_resolve_media_targets", lambda _: None)
+    monkeypatch.setattr(spotify, "_get_active_device", lambda _: "selected")
+    monkeypatch.setattr(spotify, "_pause", MagicMock())
+
+    assert spotify.play_song("music") == expected
+    sp.start_playback.assert_called_once_with(device_id="selected")
 
 
 def test_normalize_title_strips_remaster_live_and_feat_suffixes():

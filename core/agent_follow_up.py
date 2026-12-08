@@ -5,6 +5,8 @@ from dataclasses import dataclass
 
 from utils.prompts import get_disputed_answer_note
 
+from .foreground_context import is_research_follow_up, requests_research
+
 _REPORT_FOLLOW_UP_RE = re.compile(
     r"\b(?:report|summary|findings|conclusion|recommendation|what did (?:it|the report) say|"
     r"does (?:it|the report) (?:say|show)|is (?:it|that) (?:feasible|possible|worth it|safe)|"
@@ -66,6 +68,11 @@ def route_report_follow_up(
     Services are explicit callbacks; persistence and grounded model reading stay
     with the report owner. No history is added for these early-return routes.
     """
+    if is_research_follow_up(user_prompt):
+        return ReportRoute()
+    if requests_research(user_prompt):
+        caught = catch_intent(user_prompt)
+        return ReportRoute(caught=caught if isinstance(caught, dict) else None)
     affirmation = re.fullmatch(
         r"\s*(?:yes|yeah|yep|go ahead|please do)\s*[.!]?\s*", user_prompt, re.I,
     )

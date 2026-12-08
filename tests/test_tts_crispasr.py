@@ -1,11 +1,7 @@
 """CrispASR GGUF TTS resilience helpers (no native runtime required)."""
 
-import sys
-from pathlib import Path
 
 import numpy as np
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import core.tts_crispasr as tts  # noqa: E402
 

@@ -31,20 +31,21 @@ class TurnArbiter:
         """Non-blocking: a loser must not stall its caller (the transcriber
         loop, or a dashboard request thread) waiting for the winner's turn
         to finish."""
-        acquired = self._lock.acquire(blocking=False)
-        if acquired:
+        with self._lock:
+            if self._owner is not None:
+                return False
             self._owner = owner
-        return acquired
+            return True
 
     def release(self, owner: str) -> None:
         """No-op if `owner` doesn't currently hold the arbiter — guards
         against a stray/late release (e.g. a turn that already lost and
         never acquired) accidentally freeing someone else's turn."""
-        if self._owner != owner:
-            return
-        self._owner = None
-        self._lock.release()
+        with self._lock:
+            if self._owner == owner:
+                self._owner = None
 
     @property
     def owner(self) -> Optional[str]:
-        return self._owner
+        with self._lock:
+            return self._owner

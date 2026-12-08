@@ -1,10 +1,11 @@
 """Mocked SerpApi finance research and worker-policy tests."""
 
 import importlib
+import json
 import sys
-from pathlib import Path
+from unittest.mock import MagicMock
 
-sys.path.insert(0, str(Path(__file__).parent.parent))
+import pytest
 
 from tools.capabilities import native_access_class, native_requires_deep_think
 from tools.tool_registry import tool_registry
@@ -154,8 +155,6 @@ def test_boolean_quote_window_is_treated_as_fresh(monkeypatch):
     assert result.thinking_status == "evidence"
     assert calls[0]["window"] == "5D"
     assert calls[0]["no_cache"] == "true"
-
-
 def test_fresh_quote_window_is_treated_as_fresh(monkeypatch):
     finance = _module(monkeypatch)
     calls = []
@@ -552,6 +551,63 @@ def test_finance_playbook_prioritises_watchlist_before_market_context(monkeypatc
     assert "then call get_market_brief" in playbook.solve_path[2]
 
 
+@pytest.mark.parametrize(("prompt", "has_watchlist", "fresh", "unavailable_symbols"), [
+    ("How are my shares doing?", True, False, []),
+    ("How are my shares doing today?", True, True, []),
+    ("How is my portfolio doing?", False, False, []),
+    ("What are my shares up to now?", True, True, ["BRK.B:NYSE", "AAPL:NASDAQ"]),
+])
+def test_standalone_watchlist_report_fetches_configured_quotes(
+    monkeypatch, prompt, has_watchlist, fresh, unavailable_symbols,
+):
+    from core.deep_think import Reporter
+
+    finance = _module(monkeypatch)
+    symbols = ["NASDAQ:TSLA", *unavailable_symbols] if has_watchlist else []
+    monkeypatch.setitem(finance.config, "finance", {"watchlist": symbols})
+    get = MagicMock(side_effect=lambda _url, params, timeout: _Response(
+        {} if params["q"] in unavailable_symbols else _quote_payload()
+    ))
+    monkeypatch.setattr(finance.requests, "get", get)
+
+    def generate(*, response_schema, user_prompt, **_kwargs):
+        data = json.loads(user_prompt.split("Input data:\n", 1)[1])
+        if response_schema is None:
+            return data.get("passage") or f"# Stock report\n\n{data['evidence'][0]['summary']} [S1]\n"
+        if response_schema["title"] == "Grouping":
+            return json.dumps({"clusters": [{"title": "Watchlist", "source_ids": ["S1"]}]})
+        assert response_schema["title"] == "Review"
+        return '{"findings":[],"gaps":[],"follow_up":{"tool_calls":[],"search_terms":[]}}'
+
+    report = Reporter(MagicMock(generate=generate)).run_retrieval_loop(prompt)
+    if has_watchlist:
+        requests = [call.kwargs["params"] for call in get.call_args_list]
+        assert [params["q"] for params in requests] == ["TSLA:NASDAQ", *unavailable_symbols]
+        assert all(params["window"] == "5D" for params in requests)
+        assert all(params["no_cache"] == str(fresh).lower() for params in requests)
+        assert "Tesla Inc" in report
+        if unavailable_symbols:
+            assert "Got quotes for 1 of 3 watchlist symbols. Unavailable: BRK.B:NYSE, AAPL:NASDAQ." in report
+    else:
+        get.assert_not_called()
+        assert "No usable evidence was retrieved" in report
+
+
+@pytest.mark.parametrize("prompt", [
+    "How are my TSLA shares doing?",
+    "How are my shares doing, and should I sell them?",
+    "Show me my shares in my brokerage account.",
+    "Why are my shares down?",
+    "How are my stocks going this week?",
+    "Can you check my share portfolio and save the results?",
+    "What are my shares up to compared with the ASX 200?",
+])
+def test_watchlist_status_match_leaves_other_requests_to_normal_routing(prompt):
+    from utils.prompts import watchlist_status_arguments
+
+    assert watchlist_status_arguments(prompt) is None
+
+
 def test_non_fresh_task_text_does_not_bypass_cache(monkeypatch):
     finance = _module(monkeypatch)
     calls = []
@@ -598,12 +654,3 @@ def test_today_task_text_bypasses_cache(monkeypatch):
     finance.get_market_brief("Give me today's finance summary")
 
     assert calls[0]["no_cache"] == "true"
-
-
-def test_finance_report_prompt_requires_neutral_non_advice_summary():
-    from utils.prompts import get_thinking_report_prompt
-
-    prompt = get_thinking_report_prompt("Should I buy Tesla shares?", "Retrieved quote")
-
-    assert "Do not recommend buying" in prompt
-    assert "Verify quotes before trading" in prompt

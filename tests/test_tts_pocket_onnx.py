@@ -1,10 +1,6 @@
 """Contract tests for the lightweight Pocket TTS ONNX adapter."""
 
 import queue
-import sys
-from pathlib import Path
-
-sys.path.insert(0, str(Path(__file__).parent.parent))
 
 
 def test_unsupported_speed_is_ignored_with_explicit_warning(caplog):

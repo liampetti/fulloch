@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from core.backends import DOMAINS
+from core.backends import DOMAINS, LLM
 
 logger = logging.getLogger(__name__)
 
@@ -225,6 +225,12 @@ def plan_assets(resolved: dict, models_dir: str = "./data/models") -> list:
         cfg = resolved[domain]
         spec = cfg["spec"]
         model = cfg["model"]
+        if projector := cfg.get("projector_download"):
+            repo, path = projector
+            assets.append(Asset(
+                key="llm:vision", label=f"{spec.display_name} vision projector", kind="file",
+                dest=str(path.parent), repo=repo, filename=path.name,
+            ))
         # Nothing to fetch for the no-LLM bypass or a remote endpoint (no HF
         # repo/file), so skip those domains.
         if not (spec.hf_repo or spec.hf_file or spec.hf_files or spec.hf_snapshots):
@@ -257,21 +263,28 @@ def plan_assets(resolved: dict, models_dir: str = "./data/models") -> list:
                 )
             continue
         if spec.hf_files:
-            # Compound directory models such as Qwen3-TTS need weights from
-            # multiple HF repos (talker plus codec) in one loader directory.
+            # Compound models install a bundle in one directory, retaining
+            # repository-relative paths (including subfolders for GGUF shards).
             dest = str(model)
             for index, (repo, filename) in enumerate(spec.hf_files):
+                key = f"{domain}:{spec.backend}"
+                label = spec.display_name
+                if domain == LLM:
+                    if index:
+                        key += f":{index + 1}"
+                    label += f" (shard {index + 1}/{len(spec.hf_files)})"
+                elif index:
+                    key += ":codec"
+                    label += " codec"
                 assets.append(
                     Asset(
-                        key=f"{domain}:{spec.backend}"
-                        if index == 0
-                        else f"{domain}:{spec.backend}:codec",
-                        label=spec.display_name if index == 0 else f"{spec.display_name} codec",
+                        key=key,
+                        label=label,
                         kind="file",
                         dest=dest,
                         repo=repo,
                         filename=filename,
-                        size_gb=spec.download_size_gb if index == 0 else None,
+                        size_gb=spec.download_size_gb if index == 0 and domain != LLM else None,
                     )
                 )
             continue

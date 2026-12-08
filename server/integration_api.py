@@ -25,6 +25,7 @@ _PROACTIVE_REQUEST_LIMIT = 2
 
 class _TextRequest(BaseModel):
     text: str
+    satellite_id: str | None = None
 
 
 class _MicRequest(BaseModel):
@@ -33,6 +34,10 @@ class _MicRequest(BaseModel):
 
 class _ThinkingRequest(BaseModel):
     task: str
+
+
+class _SatelliteRequest(BaseModel):
+    satellite_id: str | None = None
 
 
 def _tokens() -> list[str]:
@@ -87,13 +92,16 @@ def create_integration_app(context: AppContext) -> FastAPI:
             for subscriber in dead:
                 subscribers.remove(subscriber)
 
-    def start_proactive(text: str) -> bool:
+    def start_proactive(text: str, *, satellite_id: str | None = None, emit_event: bool = True) -> bool:
         if not proactive_slots.acquire(blocking=False):
             return False
 
         def run() -> None:
             try:
-                context.assistant.speak_proactive(text)
+                if satellite_id is None and emit_event:
+                    context.assistant.speak_proactive(text)
+                else:
+                    context.assistant.speak_proactive(text, satellite_id=satellite_id, emit_event=emit_event)
             finally:
                 proactive_slots.release()
 
@@ -112,11 +120,33 @@ def create_integration_app(context: AppContext) -> FastAPI:
             raise HTTPException(status_code=409, detail="deliberate thinking is disabled")
         return context.assistant
 
+    def targets(identifier: str | None, *, single: bool = False) -> list[str]:
+        """Accept a connection ID or the stable native device ID."""
+        sessions = {
+            sid: sat for sid, sat in list(context.assistant.satellites.items())
+            if sid != "dashboard-text"
+        }
+        if not identifier or identifier.lower() == "all":
+            if single:
+                raise HTTPException(status_code=400, detail="a single satellite is required")
+            if not sessions:
+                raise HTTPException(status_code=404, detail="no satellites connected")
+            return list(sessions)
+        matches = [sid for sid, sat in sessions.items() if sid == identifier or sat.device_id == identifier]
+        if not matches:
+            raise HTTPException(status_code=404, detail="satellite not connected")
+        if len(matches) != 1:
+            raise HTTPException(status_code=409, detail="satellite identifier is ambiguous")
+        return matches
+
     @app.get("/status")
     def status() -> JSONResponse:
         payload = context.lifecycle.snapshot()
         if context.assistant is None or not context.lifecycle.is_ready():
-            payload.update({"state": "idle", "mic_enabled": False, "last_utterance": "", "last_response": ""})
+            payload.update({
+                "state": "idle", "mic_enabled": False, "last_utterance": "", "last_response": "",
+                "conversation_owner_id": None,
+            })
         else:
             with history_lock:
                 payload.update({
@@ -125,6 +155,13 @@ def create_integration_app(context: AppContext) -> FastAPI:
                     "last_utterance": last_utterance,
                     "last_response": last_response,
                     "thinking_job": context.assistant.active_thinking_task(),
+                    "conversation_owner_id": context.assistant.conversation_owner_id,
+                    "satellites": [
+                        {"id": sid, "device_id": sat.device_id, "label": sat.label,
+                         "muted": sat.user_muted, "conversation_mode": sat.conversation_mode}
+                        for sid, sat in list(context.assistant.satellites.items())
+                        if sid != "dashboard-text"
+                    ],
                 })
         return JSONResponse(payload)
 
@@ -134,7 +171,8 @@ def create_integration_app(context: AppContext) -> FastAPI:
         text = req.text.strip()
         if not text:
             raise HTTPException(status_code=400, detail="empty text")
-        if not start_proactive(text):
+        satellite_id = targets(req.satellite_id, single=True)[0] if req.satellite_id and req.satellite_id.lower() != "all" else None
+        if not start_proactive(text, satellite_id=satellite_id):
             raise HTTPException(status_code=429, detail="too many pending speech requests")
         return {"ok": True}
 
@@ -148,6 +186,56 @@ def create_integration_app(context: AppContext) -> FastAPI:
         require_ready()
         context.assistant.audio_capture.mic_globally_enabled = req.enabled
         return {"ok": True, "mic_enabled": req.enabled}
+
+    @app.post("/satellite/{action}")
+    def satellite_action(action: str, req: _SatelliteRequest) -> dict:
+        require_ready()
+        if action not in {
+            "activate_wakeword", "interrupt", "activate_conversation", "stop_conversation",
+            "mute", "unmute", "replay",
+        }:
+            raise HTTPException(status_code=404, detail="unknown satellite action")
+        if action == "replay":
+            ids = targets(req.satellite_id)
+            with history_lock:
+                text = last_response
+            if not text:
+                raise HTTPException(status_code=409, detail="no response to replay")
+            target = ids[0] if len(ids) == 1 else None
+            if not start_proactive(text, satellite_id=target, emit_event=False):
+                raise HTTPException(status_code=429, detail="too many pending speech requests")
+            return {"ok": True}
+        ids = targets(req.satellite_id, single=action == "activate_conversation")
+        assistant = context.assistant
+        if action == "activate_wakeword":
+            if not assistant.audio_capture.mic_globally_enabled:
+                raise HTTPException(status_code=409, detail="global microphone is muted")
+            muted = [sid for sid in ids if assistant.satellites[sid].user_muted]
+            if muted:
+                raise HTTPException(status_code=409, detail=f"satellite microphone is muted: {', '.join(muted)}")
+        for sid in ids:
+            if action == "interrupt":
+                assistant.interrupt_satellite(sid)
+            elif action == "activate_wakeword":
+                ok, message = assistant.activate_satellite_listening(sid)
+                if not ok:
+                    raise HTTPException(status_code=409, detail=message)
+            elif action in ("mute", "unmute"):
+                ok, message = assistant.set_satellite_user_muted(sid, action == "mute")
+                if not ok:
+                    raise HTTPException(status_code=409, detail=message)
+            else:
+                enabled = action == "activate_conversation"
+                if not enabled and assistant.satellites[sid].conversation_mode:
+                    assistant.request_stop(sid)
+                ok, message = assistant.set_satellite_conversation_mode(sid, enabled)
+                if not ok:
+                    raise HTTPException(status_code=409, detail=message)
+                assistant.send_satellite_control(sid, {
+                    "type": "conversation_mode.changed", "enabled": enabled,
+                    "owner": enabled, "message": message,
+                })
+        return {"ok": True, "satellite_ids": ids}
 
     @app.post("/thinking/run")
     def run_thinking(req: _ThinkingRequest) -> dict:

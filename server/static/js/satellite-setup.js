@@ -1,8 +1,12 @@
-// Waveshare provisioning; the server owns credentials and transaction state.
+// Board-specific provisioning; the server owns credentials and transaction state.
 const BASE = '/api/satellite-provisioning';
 const HEADERS = { 'X-Fulloch-Provisioning': '1' };
 const RECOVERY = 'USB writes cannot be undone. Re-enter your secrets and flash again if the device does not connect.';
 const ESP32_USB = { usbVendorId: 0x303a, usbProductId: 0x1001 };
+const BOARDS = {
+  waveshare: { id: 'waveshare_touch_lcd_185c_box_rev2', flash: 0x1000000, size: '16MB' },
+  'respeaker-lite': { id: 'respeaker_lite', flash: 0x800000, size: '8MB' },
+};
 
 export function createSatelliteSetup({ root = document, serial = navigator.serial,
   secure = window.isSecureContext, request = window.fetch.bind(window),
@@ -18,6 +22,7 @@ export function createSatelliteSetup({ root = document, serial = navigator.seria
   const input = name => form.elements.namedItem(name);
   let transaction = null, artifact = null, manifest = null, transport = null;
   let cancelled = false, busy = false, finished = false, inflight = false;
+  let profile = 'waveshare';
 
   function status(text) { message.textContent = text; }
   function resetSecrets() {
@@ -48,6 +53,7 @@ export function createSatelliteSetup({ root = document, serial = navigator.seria
   function idle() {
     busy = false;
     fields.disabled = false;
+    boardControls();
     prepare.disabled = !secure || !serial;
     prepare.hidden = false;
     cancel.textContent = finished || cancelled ? 'Close' : 'Cancel';
@@ -82,6 +88,25 @@ export function createSatelliteSetup({ root = document, serial = navigator.seria
     root.getElementById('sat-setup-sonos').hidden = input('music').value !== 'sonos';
     root.getElementById('sat-setup-spotify').hidden = input('music').value !== 'spotify';
     if (input('music').value === 'sonos') discoverSonos();
+  }
+  function boardChanged() {
+    profile = input('board').value;
+    const respeaker = profile === 'respeaker-lite';
+    root.getElementById('sat-setup-board-note').textContent = respeaker
+      ? 'Experimental: factory 16 kHz XMOS I2S firmware required (not USB audio or 48 kHz ESPHome firmware). RGB status replaces the LCD; control Conversation mode from Fulloch. Music controls and display rotation are unavailable. Begin at low speaker volume.'
+      : 'Only for boards marked Rev 2.0, not Rev 1.';
+    root.getElementById('sat-setup-xmos').hidden = !respeaker;
+    input('xmos_factory').required = respeaker;
+    for (const name of ['rotation', 'music']) {
+      input(name).disabled = respeaker;
+      input(name).closest('label').hidden = respeaker;
+    }
+    if (respeaker) {
+      input('rotation').value = '0';
+      input('music').value = 'none';
+    }
+    input('volume').value = respeaker ? '35' : '80';
+    musicChanged();
   }
   function options(id, values) {
     const list = root.getElementById(id);
@@ -133,10 +158,11 @@ export function createSatelliteSetup({ root = document, serial = navigator.seria
     } catch (_) { note.textContent = 'Sonos discovery unavailable. Enter the host manually.'; }
   }
   input('music').addEventListener('change', musicChanged);
+  input('board').addEventListener('change', boardChanged);
   async function open() {
     if (busy) return;
     cancelled = false; finished = false;
-    form.reset(); musicChanged(); resetSecrets();
+    form.reset(); boardChanged(); resetSecrets();
     progress.hidden = true; status('');
     if (window.location.hostname) input('server_url').value = `wss://${window.location.host}/ws/satellite-v2`;
     idle();
@@ -165,7 +191,7 @@ export function createSatelliteSetup({ root = document, serial = navigator.seria
     const images = [];
     for (const image of manifest.images) {
       current();
-      const bytes = new Uint8Array(await (await api(`/waveshare/images/${encodeURIComponent(image.file)}`)).arrayBuffer());
+      const bytes = new Uint8Array(await (await api(`/${profile}/images/${encodeURIComponent(image.file)}`)).arrayBuffer());
       const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), b => b.toString(16).padStart(2, '0')).join('');
       if (bytes.length !== image.size || hash !== image.sha256) throw new Error('Firmware integrity check failed.');
       images.push({ data: bytes, address: image.offset });
@@ -189,11 +215,14 @@ export function createSatelliteSetup({ root = document, serial = navigator.seria
       status('Enabling authentication and validating the device bundle…');
       await api('/migration', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirm_tokenless_reprovisioning: true }) });
       current();
-      const response = await api('/waveshare/transactions', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
+      const response = await api(`/${profile}/transactions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data) });
       transaction = (await response.json()).transaction_id;
       data = null; resetSecrets();
       current();
-      manifest = await (await api('/waveshare/manifest')).json();
+      manifest = await (await api(`/${profile}/manifest`)).json();
+      if (manifest.board !== BOARDS[profile].id || manifest.flash_size !== BOARDS[profile].flash) {
+        throw new Error('Firmware does not match the selected hardware.');
+      }
       current();
       artifact = new Uint8Array(await (await api(`/transactions/${encodeURIComponent(transaction)}/nvs`)).arrayBuffer());
       current();
@@ -215,7 +244,10 @@ export function createSatelliteSetup({ root = document, serial = navigator.seria
       await loader.main();
       connecting = false;
       current();
-      if (loader.chip?.CHIP_NAME !== 'ESP32-S3') throw new Error('This is not an ESP32-S3. Use the Waveshare Rev 2 board.');
+      if (loader.chip?.CHIP_NAME !== 'ESP32-S3') throw new Error('This is not an ESP32-S3. Check the selected board.');
+      if (await loader.detectFlashSize() !== BOARDS[profile].size) {
+        throw new Error('Detected flash size does not match the selected hardware. No firmware was written.');
+      }
       progress.hidden = false;
       await loader.writeFlash({ fileArray: images, flashSize: 'keep', flashMode: 'keep', flashFreq: 'keep', eraseAll: false, compress: true,
         reportProgress(index, written, total) {
@@ -278,6 +310,12 @@ export function createSatelliteSetup({ root = document, serial = navigator.seria
       inflight = false; data = null; resetSecrets();
     }
   });
+  function boardControls() {
+    // Restoring the fieldset must not re-enable options absent on this board.
+    const respeaker = profile === 'respeaker-lite';
+    input('music').disabled = respeaker;
+    input('rotation').disabled = respeaker;
+  }
   async function stop() {
     if (finished || cancelled || (!busy && !inflight)) {
       if (dialog.open) dialog.close();

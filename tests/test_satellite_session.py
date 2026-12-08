@@ -184,7 +184,7 @@ class TestConnectSatellite:
 
         assert enabled is True
         assert a.satellites["native"].protocol_turn_id is not None
-        assert events[-1] == {
+        assert [event for event in events if event["type"] == "assistant.state"][-1] == {
             "type": "assistant.state",
             "state": "listening",
             "satellite_id": "native",

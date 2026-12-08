@@ -35,6 +35,7 @@ import re
 import threading
 import time
 from typing import Optional
+from urllib.parse import unquote
 
 import spotipy
 from spotipy.oauth2 import SpotifyOAuth
@@ -54,6 +55,7 @@ DEVICE_NAME = SPOTIFY_CONFIG.get("device_id")
 
 # Fixed phrasings that mean "every media player", not a specific room/device.
 _EVERYWHERE_PHRASES = ("everywhere", "all", "every room", "every speaker")
+_GENERIC_MUSIC = re.compile(r"\s*(?:(?:some|the)\s+)?music\s*(?:on spotify)?\s*[.!?]*", re.I)
 
 SCOPE = (
     "user-read-playback-state user-modify-playback-state user-read-currently-playing user-top-read"
@@ -506,6 +508,57 @@ def _dispatch_queue_via_ha(
     return result
 
 
+def _playing_track(sp, *, entity_ids=None, device_id=None, expected_track=None, context_uri=None) -> str | None:
+    """Read a playing track from the device we actually sent playback to."""
+    try:
+        if entity_ids:
+            if len(entity_ids) != 1:
+                return None
+            state = ha._get_state(entity_ids[0]) or {}
+            if state.get("state") != "playing":
+                return None
+            attributes = state.get("attributes") or {}
+            if expected_track:
+                content_id = unquote(str(attributes.get("media_content_id") or ""))
+                track_id = re.search(r"(?:spotify:track:|open\.spotify\.com/track/)([A-Za-z0-9]+)", content_id)
+                if not track_id or expected_track != f"spotify:track:{track_id[1]}":
+                    return None
+            name, artist = attributes.get("media_title"), attributes.get("media_artist")
+        else:
+            playback = sp.current_playback()
+            if not isinstance(playback, dict) or playback.get("is_playing") is not True:
+                return None
+            if device_id and (playback.get("device") or {}).get("id") != device_id:
+                return None
+            if context_uri and (playback.get("context") or {}).get("uri") != context_uri:
+                return None
+            track = playback.get("item") or {}
+            artists = track.get("artists") or []
+            name = track.get("name")
+            artist = artists[0].get("name") if artists else None
+    except Exception:
+        # Playback succeeded; unavailable metadata must not turn it into an error.
+        logger.debug("Could not read the current track after starting playback", exc_info=True)
+        return None
+    if isinstance(name, str) and name.strip() and isinstance(artist, str) and artist.strip():
+        return response("spotify_playing_track", name=name.strip(), artist=artist.strip())
+    return None
+
+
+def _play_context(sp, entity_ids, success_message, context_uri, track_uris) -> str:
+    result = _dispatch_queue_via_ha(entity_ids, success_message, track_uris)
+    if result is None:
+        _pause(sp)
+        device_id = _get_active_device(sp)
+        sp.start_playback(device_id=device_id, context_uri=context_uri)
+        track = _playing_track(sp, device_id=device_id, context_uri=context_uri)
+    elif result == success_message and track_uris:
+        track = _playing_track(sp, entity_ids=entity_ids, expected_track=track_uris[0])
+    else:
+        return result
+    return f"{success_message.rstrip('.')}. {track}" if track else success_message
+
+
 @tool(
     name="play_song",
     description=(
@@ -547,15 +600,17 @@ def play_song(
             if len(parts) == 2:
                 artist_query, song = parts[1].strip(), parts[0].strip()
 
-        if (re.sub(r"[^A-Za-z]+", "", str(artist_query).lower()) == "music") or (
-            artist_query is None
-        ):
-            result = _dispatch_via_ha(entity_ids, response("spotify_playing_music"))
+        if song is None and (artist_query is None or _GENERIC_MUSIC.fullmatch(artist_query)):
+            success_message = response("spotify_playing_music")
+            result = _dispatch_via_ha(entity_ids, success_message)
             if result:
+                if result == success_message:
+                    return _playing_track(sp, entity_ids=entity_ids) or result
                 return result
             _pause(sp)
-            sp.start_playback(device_id=_get_active_device(sp))
-            return response("spotify_playing_music")
+            device_id = _get_active_device(sp)
+            sp.start_playback(device_id=device_id)
+            return _playing_track(sp, device_id=device_id) or success_message
 
         playlists = sp.current_user_playlists(limit=50)["items"]
 
@@ -573,12 +628,7 @@ def play_song(
         if best_playlist is not None and best_score >= SIMILARITY_THRESHOLD:
             success_message = response("spotify_playing_playlist", name=best_playlist["name"])
             track_uris = _playlist_track_uris(sp, best_playlist["uri"])
-            result = _dispatch_queue_via_ha(entity_ids, success_message, track_uris)
-            if result:
-                return result
-            _pause(sp)
-            sp.start_playback(device_id=_get_active_device(sp), context_uri=best_playlist["uri"])
-            return success_message
+            return _play_context(sp, entity_ids, success_message, best_playlist["uri"], track_uris)
 
         _refresh_top_affinity(sp)
 
@@ -599,12 +649,7 @@ def play_song(
             if artist is not None:
                 success_message = response("spotify_playing_artist", name=artist["name"])
                 track_uris = _artist_top_track_uris(sp, artist["uri"])
-                result = _dispatch_queue_via_ha(entity_ids, success_message, track_uris)
-                if result:
-                    return result
-                _pause(sp)
-                sp.start_playback(device_id=_get_active_device(sp), context_uri=artist["uri"])
-                return success_message
+                return _play_context(sp, entity_ids, success_message, artist["uri"], track_uris)
 
             # 2b. Mood/genre request with no lexical overlap to a playlist
             # name ("something for cooking" -> "Kitchen Bangers") — tier 1
@@ -615,14 +660,7 @@ def play_song(
             if semantic_playlist is not None:
                 success_message = response("spotify_playing_playlist", name=semantic_playlist["name"])
                 track_uris = _playlist_track_uris(sp, semantic_playlist["uri"])
-                result = _dispatch_queue_via_ha(entity_ids, success_message, track_uris)
-                if result:
-                    return result
-                _pause(sp)
-                sp.start_playback(
-                    device_id=_get_active_device(sp), context_uri=semantic_playlist["uri"]
-                )
-                return success_message
+                return _play_context(sp, entity_ids, success_message, semantic_playlist["uri"], track_uris)
 
         # 3. General search, fetching a batch of candidates and reranking
         # them rather than trusting Spotify's own (personalization-weighted)

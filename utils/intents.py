@@ -209,6 +209,11 @@ LOOKUP_TOOLS = frozenset(
         "get_area_measurements",
         "get_area_capability_states",
         "get_conversation_history",
+        "get_sports_scores",
+        "lookup_place_hours",
+        "find_public_events",
+        "find_product_prices",
+        "search_hotels",
         "read_note",
         "search_notes",
     }

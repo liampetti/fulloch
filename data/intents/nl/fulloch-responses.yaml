@@ -1,0 +1,604 @@
+language: nl
+schema_version: 1
+source_revision: "2025.6.23"
+provenance: "Fulloch-specific responses; not copied from Home Assistant."
+responses:
+  stage_queued: {success: ["In de wachtrij"]}
+  stage_thinking: {success: ["Nadenken"]}
+  stage_input: {success: ["Invoer nodig"]}
+  stage_paused: {success: ["Pauze voor gesprek in de voorgrond"]}
+  stage_report_ready: {success: ["Rapport klaar"]}
+  stage_notes_ready: {success: ["Onderzoeksnotities klaar"]}
+  stage_resuming: {success: ["Blijftoken van het opgeslagen onderzoekscheckpoint hervatten"]}
+  stage_planning: {success: ["Onderzoek plannen"]}
+  stage_synthesising: {success: ["Rapport samenstellen"]}
+  stage_wait_backend: {success: ["Wachten op herstel van de onderzoeksachtergrond"]}
+  stage_recover_section: {success: ["Lege onderzoekssectie herstellen"]}
+  stage_wait_quiet: {success: ["In de wachtrij, wachten op een rustige periode"]}
+  stage_researching: {success: ["Onderzoek naar {title}"]}
+  stage_analysing: {success: ["Analyseren van {title}"]}
+  stage_writing_section: {success: ["Onderzoekssectie {index} opschrijven"]}
+  stage_checking_section: {success: ["Controle van onderzoekssectie {index}"]}
+  stage_saving_section: {success: ["Opslaan ondersteunde subsectie: {title}"]}
+  stage_reviewing: {success: ["Beoordelen behouden bronnen ({current} van {total} passages)"]}
+  report_not_produced: {success: ["Er is geen rapport opgesteld."]}
+  report_additional_facts: {success: ["Extra feiten uit de bronnen"]}
+  report_no_summary: {success: ["Er is geen samenvatting beschikbaar."]}
+  report_no_findings: {success: ["Er zijn geen bevindingen beschikbaar."]}
+  report_flight_offers_heading: {success: ["## Ontvangen vluchtvoorstellen"]}
+  report_flight_offers_intro: {success: ["Beperkte Google Flights-resultaten opgehaald voor dit onderzoek. Tarieven en roosters kunnen veranderen."]}
+  report_flight_route: {success: ["{origin} naar {destination} op {date}"]}
+  report_flight_return: {success: [", terugreis {date}"]}
+  report_flight_nonstop: {success: ["rechtstreeks"]}
+  report_flight_stops: {success: ["Tussenstops: {count}"]}
+  report_flight_stops_unknown: {success: ["aantal tussenstops niet beschikbaar"]}
+  report_flight_departure_unknown: {success: ["afgang niet beschikbaar"]}
+  report_flight_arrival_unknown: {success: ["aankomst niet beschikbaar"]}
+  report_flight_oneway: {success: ["{index}. {airlines}: {departure} naar {arrival} ({stops}{duration}{price})."]}
+  report_flight_roundtrip: {success: ["{index}. {airlines}: heen {out_departure} naar {out_arrival}; terug {back_departure} naar {back_arrival} (terugreis{price})."]}
+  report_flight_retrieved: {success: [" Opgehaald op {timestamp}."]}
+  report_flight_source: {success: ["- [Google Flights: {route}](https://www.google.com/travel/flights?q={query}) via SerpApi.{retrieved}"]}
+  report_flight_live_heading: {success: ["### Live vluchtzoekopdracht"]}
+  report_heading_summary: {success: ["Samenvatting"]}
+  report_heading_conclusions: {success: ["Conclusies"]}
+  report_heading_references: {success: ["Referenties"]}
+  report_heading_chapters: {success: ["Hoofdstukken"]}
+  report_heading_research_notes: {success: ["Onderzoeksnotities"]}
+  report_heading_under_answered: {success: ["Onvoldoende beantwoord"]}
+  report_metadata: {success: ["**Type:** Deep Think {type}\n\n**Gegenereerd:** {timestamp}\n\n**Doel:** {objective}"]}
+  report_type_report: {success: ["Verslag"]}
+  report_type_notes: {success: ["Onderzoeksnotities"]}
+  report_completed_fallback: {success: ["Ik heb het onderzoeksverslag voltooid."]}
+  report_unavailable: {success: ["Ik kan dat afgeronde verslag op dit moment niet ophalen."]}
+  report_full_prefix: {success: ["Hier is het volledige verslag. "]}
+  report_short_prefix: {success: ["Hier is de samenvatting. "]}
+  report_full_offer: {success: [" Het volledige verslag staat opgeslagen in Fulloch-verslagen. Wil je dat ik het volledige verslag voorlees?"]}
+  report_no_answer: {success: ["Het verslag beantwoordt dat niet."]}
+  web_bad_query: {success: ["Gebruik een niet-lege, taakspecifieke zoekopdracht."]}
+  web_bad_profile: {success: ["Gebruik het conversatie- of onderzoeksprofiel."]}
+  web_bad_category: {success: ["Gebruik de auto-, algemene- of nieuws-categorie."]}
+  web_bad_time_range: {success: ["Gebruik dag, week, maand, jaar of geen tijdsvak."]}
+  web_bad_page: {success: ["Gebruik een pagina tussen 1 en 3."]}
+  web_today: {success: ["Vandaag is {date}."]}
+  web_retrieved: {success: ["Een webzoekoplag heeft de volgende informatie opgehaald:"]}
+  web_source: {success: ["Van {url}{scope}: {snippet}"]}
+  web_no_results: {success: ["De webzoekopdracht leverde geen bruikbare resultaten op. Vertel de gebruiker dat je op dit moment niets over dit onderwerp hebt kunnen vinden; verzin geen antwoord en sla dit niet op als notitie."]}
+  web_scope_global: {success: [" (Wereldnieuws)"]}
+  web_scope_regional: {success: [" (Regionale nieuws)"]}
+  web_scope_local: {success: [" (Lokale nieuws)"]}
+  agent_repeat_request: {success: ["Sorry, kun je dat nog eens herhalen?"]}
+  agent_summary_failed: {success: ["De zoekresultaten konden niet worden samengevat; de originele bronnen zijn behouden."]}
+  agent_research_needs_model: {success: ["Onderzoek vereist een beschikbare taalmodel."]}
+  agent_web_needs_model: {success: ["Webresultaten vereisen een beschikbare samenvattingsmodel."]}
+  assistant_starting: {success: ["De assistent start nog. Probeer het over een moment opnieuw."]}
+  research_attempt_stopped: {success: ["De poging is gestopt tijdens {stage}."]}
+  research_match_ambiguous: {success: ["Ik vond meerdere onderzoekstaken die mogelijk overeenkomen. Identificeer de taak via het onderwerp of taak-ID."]}
+  research_match_missing: {success: ["Ik kon dat onderwerp niet koppelen aan een onderzoekstaken in dit gesprek. Geef de taakonderwerp of -ID op."]}
+  research_multiple_tasks: {success: ["Er zijn meerdere onderzoekstaken in dit gesprek. Welk onderwerp of taak-ID bedoel je?"]}
+  research_no_task: {success: ["Ik heb geen onderzoekstaken aan dit gesprek gekoppeld, dus ik kan niet bevestigen dat het werk is gestart. Welk onderwerp moet ik onderzoeken?"]}
+  research_failure_detail: {success: ["De laatste poging is gestopt tijdens {stage}: {reason}"]}
+  research_partial_link: {success: [" Opgeslagen gedeeltelijk werk: {link}."]}
+  research_waiting_input: {success: ["Het onderzoek wacht op jouw verduidelijking."]}
+  research_failed_stage: {success: ["De laatste poging is gestopt tijdens {stage}."]}
+  research_stage_status: {success: ["De taak is {status} op fase: {stage}."]}
+  research_last_stage_status: {success: ["De laatste taak is {status} op fase: {stage}."]}
+  research_task_reason: {success: ["Voor '{task}': {reason}"]}
+  research_task_status: {success: ["Ik heb '{task}' in de wachtrij gezet. De status is {status}; huidige fase: {stage}."]}
+  research_task_failed: {success: ["De laatste poging voor '{task}' is mislukt: {reason}"]}
+  research_task_ready: {success: ["De taak voor '{task}' is klaar. Ik heb hiervoor geen aparte zoekopdracht gestart."]}
+  research_task_last_status: {success: ["De laatste taak voor '{task}' is {status}."]}
+  research_status_queued: {success: ["in de wachtrij"]}
+  research_status_running: {success: ["loopt"]}
+  research_status_paused: {success: ["gepausd"]}
+  research_status_needs_input: {success: ["wacht op input"]}
+  research_status_failed: {success: ["mislukt"]}
+  research_status_ready: {success: ["klaar"]}
+  research_status_cancelled: {success: ["geannuleerd"]}
+  thinking_not_ready: {success: ["Deliberate thinking is nog niet klaar."]}
+  thinking_memory_cooldown: {success: ["De systeemgeheugenbescherming koelt af. Probeer het later opnieuw."]}
+  thinking_tasks_ambiguous: {success: ["Er zijn meerdere onderzoekstaken die kunnen passen. Specificeer het taakonderwerp of de taak-ID."]}
+  thinking_tasks_multiple: {success: ["Er zijn meerdere onderzoekstaken beschikbaar. Specificeer het onderwerp of de taak-ID."]}
+  thinking_topic_required: {success: ["Ik heb het onderwerp van het onderzoek nodig waarnaar dit verwijst voordat ik verder kan."]}
+  thinking_queue_failed: {success: ["Ik kon dat onderzoekstaken niet in de wachtrij plaatsen."]}
+  calc_million_one: {success: ["{value} miljoen"]}
+  calc_billion_one: {success: ["{value} miljard"]}
+  calc_trillion_one: {success: ["{value} biljoen"]}
+  conversation_listening: {success: ["Ik luister."]}
+  reminder_prefix: {success: ["Alleen een herinnering -"]}
+  history_transcript_intro: {success: ["Hieronder staat het eerdere gespreksverloop (de vragen van de gebruiker en je antwoorden)."]}
+  notes_none: {success: ["geen"]}
+  ha_entity_not_found: {success: ["Kon geen entiteit vinden die overeenkomt met {entity}."]}
+  ha_area_not_found: {success: ["Kon geen gebied vinden dat overeenkomt met {area}."]}
+  ha_weather_entity_not_found: {success: ["Weer-entiteit {entity} niet gevonden in Home Assistant."]}
+  ha_entity_unresolved: {success: ["Kon '{entity}' niet oplossen naar een Home Assistant-entiteit."]}
+  notes_daily_write_denied: {success: ["{title} is een gedateerd dagboek — ik schrijf niet in het logboek van een verleden dag."]}
+  notes_append_target_missing: {success: ["Ik kon geen bestaande notitie met de titel {title} vinden om aan te voegen. Bestaande notities: {existing}."]}
+  ha_invalid_service_data: {success: ["De gegevens voor de {service}-aanroep waren geen geldig JSON."]}
+  spotify_unconfigured: {success: ["Spotify is nog niet ingesteld. Voeg spotify_client_id, spotify_client_secret en spotify_refresh_token toe aan data/credentials.json."]}
+  spotify_no_match: {success: ["Geen overtuigende Spotify-match voor {query}."]}
+  busy_phrase: {success: ["Ik help nu in een andere kamer."]}
+  notes_search_result_item: {success: ["in '{title}': {snippet}"]}
+  notes_search_results: {success: ["Mogelijke resultaten in je notities voor ‘{query}’: {count}. De zoekopdracht omvat ook verwante onderwerpen, dus ‘{query}’ komt niet altijd letterlijk voor. {items}."]}
+  travel_param_date: {success: ["{field} moet in het formaat YYYY-MM-DD zijn."]}
+  travel_param_integer: {success: ["{field} moet een heel getal zijn."]}
+  travel_param_range: {success: ["{field} moet tussen 0 en {maximum} liggen."]}
+  travel_field_return_date: {success: ["terugreisdatum"]}
+  travel_field_check_in: {success: ["check-in"]}
+  travel_field_check_out: {success: ["check-out"]}
+  travel_field_adults: {success: ["volwassenen"]}
+  travel_field_children: {success: ["kinderen"]}
+  report_memory_stop: {success: ["Ik heb dat onderzoek gestopt omdat het systeemgeheugen overbelast was. Ik ga vijf minuten afkoelen; vraag me daarna om het opnieuw te proberen als je wilt."]}
+  report_partial_saved: {success: ["Gedeeltelijk verslag opgeslagen"]}
+  report_notes_unverified: {success: ["Ik heb onderzoeknotities opgeslagen, maar de gevraagde analyse is nog niet geverifieerd."]}
+  report_partial_open: {success: ["Ik heb een gedeeltelijk onderzoeksverslag opgeslagen; sommige vragen blijven open."]}
+  report_saved: {success: ["Ik heb het onderzoeksverslag opgeslagen."]}
+  report_summary_question: {success: ["Wil je een korte samenvatting?"]}
+  ha_service_failed: {error: ["Ik kon de Home Assistant-handeling voor {target} niet bevestigen."]}
+  ha_target_override: {error: ["Servedata kan de geselecteerde entiteit niet overschrijven. Er is geen commando verzonden."]}
+  ha_target_unverified: {error: ["Ik kon de Home Assistant-doel {target} niet verifiëren. Er is geen commando verzonden."]}
+  ha_target_rejected: {error: ["Er is geen entiteit gevonden die overeenkomt met {target}."]}
+  agent_confirmation_failed: {success: ["Ik kon niet bevestigen dat de gevraagde actie voltooid is."]}
+  agent_result_unconfirmed: {success: ["Ik kon het resultaat van {action} niet bevestigen."]}
+  agent_web_unconfirmed: {success: ["Ik kon niet bevestigen dat de gevraagde webcontrole voltooid is."]}
+  agent_reactive_fallback: {success: ["Sorry, dat kon ik niet doen."]}
+  calc_no_expression: {success: ["De gebruiker vroeg om een berekening, maar gaf geen uitdrukking."]}
+  calc_bad_expression: {success: ["Ik kon de uitdrukking {expression} niet uitrekenen."]}
+  calc_bad_dates: {success: ["Ik kon een van de datums niet verwerken."]}
+  calc_bad_weekday: {success: ["Dat lijkt geen weekdag."]}
+  calc_bad_amount: {success: ["Het bedrag om om te rekenen was geen getal."]}
+  calc_missing_unit: {success: ["Zeg welke eenheid je wilt omrekenen naar."]}
+  calc_incompatible_units: {success: ["{source} en {target} meten verschillende dingen, dus die kunnen niet omgerekend worden."]}
+  calc_unknown_units: {success: ["Ik kon {source} niet omrekenen naar {target} — een van de eenheden was niet herkenbaar."]}
+  calendar_reminder_unconfigured: {success: ["Er is geen herinneringskalender ingesteld in Fulloch. Zou je dit liever als notitie willen opslaan?"]}
+  todo_unconfigured_add: {success: ["Er is geen takenlijst ingesteld in Home Assistant. Zou je dit liever als notitie willen opslaan?"]}
+  todo_unconfigured_read: {success: ["Er is geen takenlijst ingesteld in Home Assistant. Zou je dat liever in je notities willen opzoegen?"]}
+  todo_unconfigured: {success: ["Er is geen takenlijst ingesteld in Home Assistant."]}
+  history_window_on: {success: ["op {window}"]}
+  history_window_last_days: {success: ["in de laatste {days} dagen"]}
+  history_window_range: {success: ["{start} tot {end}"]}
+  history_no_states: {success: ["Geen opgenomen toestandswijzigingen voor {target} {window}."]}
+  history_no_conversation: {success: ["Geen opgenomen gesprek voor {window}."]}
+  history_title: {success: ["Geschiedenis voor {target}"]}
+  history_truncated: {success: ["alleen de laatste {count} wijzigingen weergegeven"]}
+  history_when: {success: ["{day} om {time}"]}
+  history_user: {success: ["Jij"]}
+  history_parse_failed: {success: ["De start '{start}' kon niet worden geïnterpreteerd."]}
+  history_fetch_failed: {success: ["Het geschiedenis kon niet worden opgehaald voor '{target}'."]}
+  history_conversation_failed: {success: ["Het gespreksgeschiedenis kon niet worden opgehaald."]}
+  history_weather_failed: {success: ["Het wasverleden kon niet worden opgehaald voor {target}."]}
+  travel_plan_places: {success: ["Beschrijf ten minste twee plekken om een reis te plannen."]}
+  travel_home_unknown: {success: ["Noem een bestemming; een thuisklucht kon niet worden afgeleid uit de tijdzone van het huishouden."]}
+  travel_schedule_missing: {success: ["De reisprovider heeft geen roosterbewijs teruggegeven voor elke reisleg."]}
+  travel_schedule_incomplete: {success: ["De reisprovider heeft een onvolledige vluchtrooster teruggegeven."]}
+  travel_offers_missing: {success: ["De vliegbemieder gaf geen bruikbare vluchtaanbiedingen terug."]}
+  travel_plan_leg: {success: ["Traject {index}: {result}"]}
+  travel_plan_result: {success: ["Vertegenwoordigende toekomstige datum: {date}.\n{legs}\n\nRoosterbewijs opgehaald. Gebruik assess_itinerary met de teruggegeven Artifact-referentie om de opgehaalde vluchtchronologie te controleren."]}
+  travel_artifact_unavailable: {success: ["Dat trajectresultaat is niet beschikbaar."]}
+  travel_duplicate_search: {success: ["Vergelijkbare vluchtvoorwaarden zijn al opgehaald voor deze onderzoek."]}
+  travel_outbound_mismatch: {success: ["De vliegbemieder gaf een uitgaand rooster terug dat niet overeenkomt met de gevraagde route of datum."]}
+  travel_outbound_not_selectable: {success: ["De vliegbemieder gaf geen selecteerbaar uitgaand traject terug voor de gevraagde terugreis."]}
+  travel_return_mismatch: {success: ["De vliegbemieder gaf roosters terug voor de terugreis die niet overeenkomen met de gevraagde route of datum."]}
+  travel_schedule_mismatch: {success: ["De vliegbemieder gaf roosters terug die niet overeenkomen met de gevraagde route of datum."]}
+  research_paper_unknown_year: {success: ["jaar onbekend"]}
+  research_paper_citations: {success: [", {count} keer aangehaald"]}
+  research_paper_entry: {success: ["{title} ({year}{citations}). {digest} [{source}: {id}]"]}
+  research_missing_query: {success: ["Vraag wat voor papers je wilt zoeken."]}
+  research_bad_count: {success: ["Kies tussen 1 en {max} paper-resultaten."]}
+  research_unknown_source: {success: ["Onbekende bron voor paper {source}."]}
+  research_unavailable: {success: ["Het zoeken naar papers is tijdelijk niet beschikbaar."]}
+  research_not_found: {success: ["Ik kon geen papers vinden die overeenkomen met {query}."]}
+  research_paper_unavailable: {success: ["Dat paper is niet beschikbaar in het opgegeven zoekresultaat."]}
+  research_paper_invalid: {success: ["Deze papieren record is ongeldig."]}
+  research_paper_detail: {success: ["{title}. {digest} DOI: {doi}. Bron: {source} {id}. URL: {url}."]}
+  research_not_supplied: {success: ["niet verstrekt"]}
+  research_wolfram_disabled: {success: ["Wolfram is niet ingeschakeld."]}
+  research_wolfram_unavailable: {success: ["Wolfram is niet beschikbaar: {error}"]}
+  color_rgb_invalid: {success: ["Ik heb drie getallen nodig voor een RGB-kleur."]}
+  color_unreadable: {success: ["Ik kon de kleur {color} niet lezen."]}
+  color_unknown: {success: ["Ik ken de kleur {color} niet."]}
+  device_service_sent: {success: ["{service} {target}"]}
+  vacuum_start: {success: ["{target} gestart"]}
+  vacuum_resume: {success: ["{target} hervat"]}
+  vacuum_pause: {success: ["{target} gepauzeerd"]}
+  vacuum_stop: {success: ["{target} gestopt"]}
+  vacuum_dock: {success: ["{target} naar het laadstation sturen"]}
+  vacuum_locate: {success: ["{target} aan het vinden"]}
+  vacuum_invalid: {success: ["Ik weet niet hoe ik een stofzuiger '{action}' kan bedienen — probeer start, pauze, stop, laadstation of vind."]}
+  calendar_match_all_day: {success: ["{summary}: startdatum {date} (hele dag)"]}
+  calendar_match_timed: {success: ["{summary}: start {time}"]}
+  calendar_matches: {success: ["Zoeken in de agenda vond: {events}."]}
+  calendar_today: {success: ["vandaag"]}
+  calendar_tomorrow: {success: ["morgen"]}
+  calendar_yesterday: {success: ["gisteren"]}
+  calendar_this_week: {success: ["deze week"]}
+  calendar_this_weekday: {success: ["deze {day}"]}
+  calendar_next_weekday: {success: ["volgende {day}"]}
+  calendar_last_weekday: {success: ["afgelopen {day}"]}
+  calendar_search_range: {success: ["{days} dagen voor of na vandaag"]}
+  calendar_no_match: {success: ["Ik kon geen evenementen vinden die bij '{event}' passen in {range}."]}
+  agent_not_completed: {success: ["Niet voltooid: {tasks}."]}
+  agent_research_correction: {success: ["Bedankt, ik ga die onderzoekstroom met de voorgestelde correctie doorzetten."]}
+  agent_model_failed: {success: ["Ik kon niet doorgaan omdat het taalmodel mislukte."]}
+  agent_plan_failed: {success: ["Sorry, ik kon het plan niet doorzetten."]}
+  agent_steps_incomplete: {success: ["Ik kon de resterende stappen niet afmaken."]}
+  agent_compose_failed: {success: ["Ik kon het eindantwoord niet samenstellen."]}
+  agent_translation_unavailable: {success: ["Ik kon dat antwoord niet in de gevraagde taal geven."]}
+  agent_live_lookup_unavailable: {success: ["Ik kon die informatie niet verifiëren met de beschikbare tools."]}
+  agent_sports_score_unverified: {success: ["Ik kon dat score niet verifiëren. Voor het laatste resultaat, check dan het officiële scorebord van de competitie of het wedstrijdcentrum van het team."]}
+  agent_no_progress: {success: ["Ik kon na één correctie geen vooruitgang boeken; het huidige plan herhaalde zich zonder nieuw resultaat."]}
+  agent_failed: {success: ["Sorry, ik kon dat niet afmaken."]}
+  agent_research_unavailable: {success: ["Achtergrondonderzoek is op dit moment niet beschikbaar; ik heb geen onderzoek in de wachtrij gezet."]}
+  research_request_clarification: {success: ["Wilde je een achtergrondonderzoeksverslag? Zo ja, zeg me dan wat je wilt laten onderzoeken."]}
+  satellite_unavailable: {success: ["Er zijn op dit moment geen spraaksatellieten beschikbaar."]}
+  satellite_target_not_found: {success: ["Er is geen verbonden spraaksatelliet met de naam {target}."]}
+  satellite_target_ambiguous: {success: ["Meer dan één verbonden satelliet komt overeen met {target}: {names}."]}
+  satellite_message_empty: {success: ["Welke boodschap moet ik versturen?"]}
+  satellite_announcement_busy: {success: ["De assistent is al aan het doorgeven van aankondigingen. Probeer het over een moment opnieuw."]}
+  energy_no_sensors: {success: ["Ik kon geen Home Assistant-energiesensors vinden."]}
+  energy_reading: {success: ["{label} is {value} {unit}"]}
+  energy_overview: {success: ["EnergiEOVERZICHT: {readings}."]}
+  security_settled: {success: ["Veiligheidscontrole: geen openstaande ingangen of ontgrendelde sloten."]}
+  security_cameras_online: {success: [" {count} camera's online."]}
+  security_attention: {success: ["Veiligheidsmelding: {findings}."]}
+  security_open_entries: {success: ["{count} openstaande ingangen"]}
+  security_unlocked_locks: {success: ["{count} ontgrendelde sloten"]}
+  security_cameras_unavailable: {success: ["{count} camera's niet beschikbaar"]}
+  itinerary_preliminary: {success: ["Voorlopige beoordeling: {assessment} De gewenste timing kan niet worden bevestigd zonder exacte lokale vensters."]}
+  itinerary_field_window_start: {success: ["begin tussengebrek {index}"]}
+  itinerary_field_window_end: {success: ["einde tussengebrek {index}"]}
+  itinerary_field_departure: {success: ["vertrek beweging {index}"]}
+  itinerary_field_arrival: {success: ["aankomst beweging {index}"]}
+  itinerary_windows_count: {success: ["Geef één tussengebrek voor het vertrekpunt en elke bestemming van een vluchtbeweging op."]}
+  itinerary_window_object: {success: ["Venster {index} moet een object zijn."]}
+  itinerary_window_order: {success: ["Venster {index} eindigt vóór het begint."]}
+  itinerary_leg_object: {success: ["Beweging {index} moet een object zijn."]}
+  itinerary_leg_arrival_before_departure: {success: ["Beweging {index} komt aan vóór het vertrek."]}
+  itinerary_leg_departure_before_arrival: {success: ["Beweging {index} vertrekt vóór beweging {previous} aankomt."]}
+  itinerary_early_departure: {success: ["Traject {index} vertrekt om {actual} uit {place}, vóór de gevraagde begintijd van {bound}."]}
+  itinerary_late_arrival: {success: ["Beweging {index} bereikt {place} om {actual}, na het einde van het opgegeven venster om {bound}."]}
+  itinerary_not_feasible: {success: ["Het reisplan is niet haalbaar:\n- {failures}"]}
+  itinerary_feasible: {success: ["Het reisplan is haalbaar binnen de opgegeven lokale tijdvensters."]}
+  itinerary_chronology_feasible: {success: ["Het opgehaalde reisplan is chronologisch haalbaar tussen de vluchtbewegingen."]}
+  itinerary_no_combination: {success: ["Er bestaat geen chronologisch haalbaar reisplan onder de opgehaalde aanbodcombinaties."]}
+  itinerary_invalid_json: {success: ["legs_json en windows_json moeten elk geldige JSON-arrays zijn."]}
+  itinerary_not_arrays: {success: ["legs_json en windows_json moeten elk JSON-arrays zijn."]}
+  itinerary_timestamp_invalid: {success: ["{field} moet een ISO-timestamp zijn met een UTC-offset."]}
+  itinerary_offset_missing: {success: ["{field} moet een UTC-offset bevatten."]}
+  area_no_entities: {success: ["Ik zie geen {scope}entiteiten in {area}."]}
+  area_has_entities: {success: ["{area} heeft: {names}{more}"]}
+  area_among_others: {success: [", onder andere"]}
+  area_bad_filter: {success: ["De statenfilter moet 'aan' of 'uit' zijn."]}
+  area_none_in_state: {success: ["Er zijn geen {scope} in {area} die {state} zijn."]}
+  area_state_unreadable: {success: ["Ik kon de entiteitsstaten in {area} niet lezen."]}
+  domain_light: {success: ["licht"]}
+  domain_switch: {success: ["schakelaar"]}
+  domain_sensor: {success: ["sensor"]}
+  domain_climate: {success: ["klimaat"]}
+  domain_fan: {success: ["ventilator"]}
+  domain_cover: {success: ["deksel"]}
+  domain_lock: {success: ["koppeling"]}
+  domain_media_player: {success: ["media player"]}
+  domain_binary_sensor: {success: ["binair sensor"]}
+  overview_unreadable: {success: ["Ik kon de huidige toestanden van Home Assistant niet lezen."]}
+  overview_settled: {success: ["Alles lijkt rustig te zijn in huis."]}
+  overview_summary: {success: ["Overzicht van het huis: {groups}."]}
+  overview_lights: {success: ["{count} lampen aan"]}
+  overview_openings: {success: ["{count} open"]}
+  overview_locks: {success: ["{count} ongesloten"]}
+  overview_active: {success: ["{count} actief"]}
+  area_not_found: {error: ["Ik kon de geselecteerde kamer niet vinden. Er is geen commando verzonden. Selecteer de kamer opnieuw."]}
+  area_lookup_failed: {error: ["Ik kon de lampen in de geselecteerde kamer niet opzoeken. Er is geen commando verzonden."]}
+  area_lookup_invalid: {error: ["Ik kon de lampen in de geselecteerde kamer niet lezen. Er is geen commando verzonden."]}
+  area_no_lights: {error: ["Ik kon geen aanstuurbare lampen vinden in de geselecteerde kamer. Er is geen commando verzonden."]}
+  unsupported_domain: {error: ["Dat apparaattype wordt niet ondersteund. Er is geen commando verzonden."]}
+  location_not_found: {error: ["Ik kon die kamer of verdieping niet vinden. Er is geen commando verzonden."]}
+  location_no_devices: {error: ["Ik kon daar geen beschikbare apparaten vinden. Er is geen commando verzonden."]}
+  invalid_temperature: {error: ["Ik kon die temperatuur niet lezen. Er is geen commando verzonden."]}
+  unsupported_operation: {error: ["Deze actie wordt niet ondersteund. Er is geen commando verzonden."]}
+  timer_status_id: {success: ["Timer {timer_id} heeft nog {duration} over"]}
+  timer_status_list: {success: ["Timerstatus:\n{timers}"]}
+  timer_cancelled_id: {success: ["Timer {timer_id} geannuleerd"]}
+  report_failed_partial: {success: ["Ik kon dat verslag niet maken, maar ik heb de ondersteunde gedeeltelijke werk en onderzoeknotities opgeslagen."]}
+  report_failed_search_model: {success: ["Ik kreeg een fout in het model en de webzoekopdracht was niet beschikbaar, dus ik kon dat verslag niet maken."]}
+  report_failed_search: {success: ["De webzoekopdracht was niet beschikbaar, dus ik kon de benodigde bronnen voor dat verslag niet verzamelen."]}
+  report_failed_model: {success: ["Ik kreeg een fout in het model, dus ik kon dat verslag niet maken."]}
+  report_failed: {success: ["Ik kon dat verslag niet maken."]}
+  finance_auth_failed: {success: ["De inloggegevens van de financieringszoekopdracht waren ongeldig; pas serpapi_api_key in credentials.json aan."]}
+  finance_unavailable: {success: ["De financieringszoekopdracht is tijdelijk niet beschikbaar."]}
+  finance_invalid_response: {success: ["De financieringszoekopdracht gaf een ongeldige reactie."]}
+  finance_provider_rejected: {success: ["De financieringsprovider heeft de aanvraag geweigerd."]}
+  entity_state: {success: ["{target} is {state}"]}
+  entity_brightness: {success: ["helderheid: {value}%"]}
+  entity_temperature: {success: ["temperatuur: {value}°"]}
+  entity_current_temperature: {success: ["huidige temperatuur: {value}°"]}
+  entity_hvac_action: {success: ["klimaat: {value}"]}
+  entity_humidity: {success: ["vochtigheid: {value}%"]}
+  entity_position: {success: ["stand: {value}% open"]}
+  entity_battery: {success: ["accu: {value}%"]}
+  state_on: {success: ["aan"]}
+  state_off: {success: ["uit"]}
+  state_open: {success: ["open"]}
+  state_closed: {success: ["gesloten"]}
+  state_unlocked: {success: ["ontgrendeld"]}
+  state_locked: {success: ["vergrendeld"]}
+  state_unknown: {success: ["onbekend"]}
+  state_unavailable: {success: ["niet beschikbaar"]}
+  travel_not_configured: {success: ["Reisplanning is niet ingesteld; voeg serpapi_api_key toe aan credentials.json."]}
+  travel_auth_failed: {success: ["De authenticatie van de reiszoeking is mislukt; pas serpapi_api_key in credentials.json aan."]}
+  travel_provider_rejected: {success: ["De reiszoekprovider heeft de aanvraag afgewezen{detail}"]}
+  travel_unavailable: {success: ["De reiszoeking is tijdelijk niet beschikbaar."]}
+  travel_invalid_response: {success: ["De reiszoeking gaf een ongeldige reactie terug."]}
+  travel_failed: {success: ["De reiszoeking kon niet worden voltooid."]}
+  current_date_and_time: {success: ["{date}, {time}."]}
+  travel_origin_destination_dates: {success: ["Beschrijf de oorsprong, de bestemming en de reisdagen."]}
+  travel_origin_destination: {success: ["Noem zowel de oorsprongs- als de bestemmingsstad of luchthaven."]}
+  travel_departure_date: {success: ["Geef de vertrekdatum aan in een formaat zoals 17 januari 2027."]}
+  travel_endpoints_required: {success: ["Oorsprongs- en bestemmingsstad of luchthavennamen zijn vereist."]}
+  travel_invalid_endpoints: {success: ["Gebruik een echte oorsprongs- en bestemmingsstad of IATA-luchthavencode."]}
+  travel_departure_invalid: {success: ["departure_date moet in het formaat YYYY-MM-DD zijn; gebruik een toekomstige datum voor vluchtschema's."]}
+  travel_return_invalid: {success: ["De terugreisdatum moet na de vertrekdatum liggen."]}
+  travel_adult_required: {success: ["Er is minimaal één volwassene vereist."]}
+  travel_cabin_stops_invalid: {success: ["cabin_class moet economy, premium_economy, business of first zijn; max_stops moet 0, 1 of 2 zijn."]}
+  travel_flights_empty: {success: ["Er zijn geen vluchtaanbiedingen die aan deze voorwaarden voldoen."]}
+  travel_hotel_location_required: {success: ["Een stad of locatie is vereist voor de hotelsearch."]}
+  travel_hotel_dates_invalid: {success: ["De uitcheckdatum moet na de incheckdatum liggen."]}
+  travel_hotels_empty: {success: ["Er zijn geen hotelaanbiedingen die aan deze voorwaarden voldoen."]}
+  travel_past_dates: {success: ["Deze vluchtdaten liggen in het verleden. Meende je {dates}?"]}
+  travel_carrier_unavailable: {success: ["maatschappij niet beschikbaar"]}
+  travel_duration: {success: ["{duration} minuten"]}
+  travel_duration_unavailable: {success: ["duur niet beschikbaar"]}
+  travel_price_unavailable: {success: ["prijs niet beschikbaar"]}
+  travel_time_unavailable: {success: ["tijdstip niet beschikbaar"]}
+  travel_schedule: {success: ["{airport} lokaal {time}{offset}"]}
+  travel_flight_summary: {success: ["{carrier}; vertrek {departure}; aankomst {arrival}; {stops} tussenstops; {duration}; door leverancier aangegeven prijs {price}."]}
+  travel_round_trip_summary: {success: ["{carrier}; heen {out_departure} naar {out_arrival}; terug {back_departure} naar {back_arrival}; door leverancier aangegeven tarief {price}"]}
+  travel_round_trip_title: {success: ["Google Vluchten heen-en-terug resultaten (prijzen kunnen veranderen):"]}
+  travel_flights_title: {success: ["Google Vluchten resultaten (prijzen kunnen veranderen):"]}
+  travel_resolved_route: {success: ["Vertegenwoordigende toekomstige datum: {date}. Opgeloste route: {origin} ({origin_code}) naar {destination} ({destination_code}).\n{results}"]}
+  travel_hotels_title: {success: ["Google Hotels resultaten (prijzen kunnen veranderen):"]}
+  travel_hotel_summary: {success: ["{index}. {name}; totaal {total}; beoordeling {rating}; {address}; {cancellation}."]}
+  travel_no_rating: {success: ["beoordeling niet beschikbaar"]}
+  travel_no_address: {success: ["adres niet beschikbaar"]}
+  travel_free_cancellation: {success: ["gratis annuleren"]}
+  travel_cancellation_unknown: {success: ["annuleringsvoorwaarden niet beschikbaar"]}
+  travel_unnamed_property: {success: ["Onbenoemd pand"]}
+  calendar_recurrence_daily: {success: ["dagelijks"]}
+  calendar_recurrence_weekly: {success: ["wekelijks"]}
+  calendar_recurrence_monthly: {success: ["maandelijks"]}
+  calendar_no_events: {success: ["Je hebt geen geplande evenementen."]}
+  calendar_untitled: {success: ["een evenement"]}
+  calendar_event_all_day: {success: ["Hele dag op {day}, {summary}."]}
+  calendar_event_timed: {success: ["Om {time} op {day}, {summary}."]}
+  calendar_created: {success: ["Toegevoegd '{summary}'{time} op {date}{recurrence}"]}
+  calendar_created_time: {success: [" om {time}"]}
+  color_red: {success: ["rood"]}
+  color_green: {success: ["groen"]}
+  color_blue: {success: ["blauw"]}
+  color_yellow: {success: ["geel"]}
+  color_orange: {success: ["oranje"]}
+  color_purple: {success: ["paars"]}
+  color_pink: {success: ["roze"]}
+  color_white: {success: ["wit"]}
+  color_warm_white: {success: ["warm wit"]}
+  color_cool_white: {success: ["koud wit"]}
+  color_cyan: {success: ["cyan"]}
+  color_magenta: {success: ["magenta"]}
+  device_on: {success: ["{target} aan"]}
+  device_on_brightness: {success: ["{target} aan op {value} procent"]}
+  device_off: {success: ["{target} uit"]}
+  device_toggle: {success: ["{target} ingeschakeld en uitgeschakeld"]}
+  device_room_on: {success: ["Lampen aan in {area}"]}
+  device_room_on_brightness: {success: ["Lampen aan in {area} op {value} procent"]}
+  device_room_off: {success: ["Lampen uit in {area}"]}
+  device_room_toggle: {success: ["Lampen in {area} ingeschakeld en uitgeschakeld"]}
+  device_room_brightness: {success: ["Lampen in {area} op {value} procent"]}
+  device_brightness: {success: ["{target} op {value} procent"]}
+  device_color: {success: ["{target} ingesteld op {color}"]}
+  device_room_color: {success: ["Lampen in {area} ingesteld op {color}"]}
+  light_target_ambiguous: {success: ["Ik vond meer dan één match voor \"{target}\". Welke lamp, kamer of verdieping bedoelde je?"]}
+  light_target_denied: {success: ["\"{target}\" is niet beschikbaar voor spraakbediening."]}
+  device_climate: {success: ["{target} ingesteld op {value} graden"], error: ["Home Assistant heeft de opdracht geaccepteerd, maar ik kon de instelling van {value} graden voor {target} niet bevestigen."]}
+  device_invalid_brightness: {success: ["Ik kon dat helderheidspercentage niet lezen."]}
+  ack_generic: {success: ["Oké."]}
+  ack_music: {success: ["Ik zoek dat op."]}
+  ack_web: {success: ["Ik zoek het op."]}
+  daily_when_today: {success: ["vandaag"]}
+  daily_when_date: {success: ["op {date}"]}
+  daily_not_found: {success: ["Je hebt geen notities bijgeschreven {when}."]}
+  daily_read_failed: {success: ["Ik kon je notitie {when} niet voorlezen."]}
+  daily_read: {success: ["Je notitie {when}: {text}{continuation}"]}
+  calc_scientific: {success: ["{mantissa} keer tien tot de macht {exponent}"]}
+  calc_undefined: {success: ["onbepaald"]}
+  calc_infinity: {success: ["oneindig"]}
+  calc_negative_infinity: {success: ["oneindig negatief"]}
+  calc_million: {success: ["{value} miljoen"]}
+  calc_billion: {success: ["{value} miljard"]}
+  calc_trillion: {success: ["{value} biljoen"]}
+  calc_date: {success: ["Kalenderdatum: {date}."]}
+  calc_date_range: {success: ["Kalenderbereik: {start} t/m {end}."]}
+  calc_same_day: {success: ["Dat is dezelfde dag."]}
+  calc_days_between: {success: ["Er zijn {count} {unit} tussen die twee datums."]}
+  calc_date_of: {success: ["Dat valt op {date}."]}
+  calc_conversion: {success: ["{source} is {result}."]}
+  spotify_playing_music: {success: ["Muziek afspelen op Spotify"]}
+  sing_song_as_lyrics: {success: ["Ik kan je een liedje voorlezen: De maan staat hoog, de straten zijn rustig. De sterren dansen op de heuvel. Dus zing mee en laat het zijn, een rustig klein melodie."]}
+  spotify_playing_playlist: {success: ["Je afspeellijst \"{name}\" aan het afspelen"]}
+  spotify_playing_artist: {success: ["{name} aan het afspelen op Spotify"]}
+  spotify_playing_track: {success: ["{name} van {artist} aan het afspelen"]}
+  spotify_missing_query: {success: ["Geef alstublieft artiest en nummer, afspeellijstnaam of een zoekopdracht op"]}
+  spotify_play_failed: {success: ["Kan je verzoek niet afspelen op Spotify"]}
+  obsidian_insert_empty: {success: ["Wat zou je dat ik zou moeten invoegen?"]}
+  obsidian_disabled: {success: ["Obsidian-bewerking is uitgeschakeld in het dashboard om veiligheidsredenen."]}
+  obsidian_insert_disconnected: {success: ["Obsidian is niet verbonden, dus ik kan geen tekst op de cursor invoegen."]}
+  obsidian_insert_sent: {success: ["Die tekst naar de cursor in je actieve Obsidian-notitie gezonden."]}
+  obsidian_rename_empty: {success: ["Hoe zou je de actieve notitie willen noemen?"]}
+  obsidian_rename_disconnected: {success: ["Obsidian is niet verbonden, dus ik kan de actieve notitie niet omdoopen."]}
+  obsidian_rename_sent: {success: ["Verzoek om de actieve Obsidian-notitie om te dopen naar '{title}' verzonden."]}
+  obsidian_delete_disconnected: {success: ["Obsidian is niet verbonden, dus ik kan de actieve notitie niet verwijderen."]}
+  obsidian_delete_sent: {success: ["Verzoek om de actieve Obsidian-notitie te verwijderen verzonden."]}
+  obsidian_replace_empty: {success: ["Wat moet de geselecteerde tekst vervangen?"]}
+  obsidian_replace_disconnected: {success: ["Obsidian is niet verbonden, dus ik kan de geselecteerde tekst niet vervangen."]}
+  obsidian_replace_sent: {success: ["Verzoek om de geselecteerde tekst in Obsidian te vervangen verzonden."]}
+  notes_list: {success: ["Je hebt {count} notities: {titles}."]}
+  note_read: {success: ["Notitie '{title}': {text}{continuation}"]}
+  note_continues: {success: [" (de notitie gaat door)"]}
+  notes_search_empty: {success: ["Geef me iets om naar te zoeken."]}
+  notes_search_not_found: {success: ["Ik vond niets over {query} in je notities."]}
+  finance_not_configured: {success: ["Finance-onderzoek is niet ingesteld; voeg serpapi_api_key toe aan credentials.json."]}
+  finance_bad_symbol: {success: ["Vraag om een aandelennotering, zoals NASDAQ:TSLA."]}
+  finance_bad_window: {success: ["Kies een grafiekvenster van 1D, 5D, 1M, 6M, YTD, 1Y, 5Y of MAX."]}
+  finance_not_found: {success: ["Ik kon geen informatie vinden over die aandeel."]}
+  finance_unverified_symbol: {success: ["Ik kon geen instrument verifiëren voor {symbol}."]}
+  finance_wrong_symbol: {success: ["Ik kon niet verifiëren dat de teruggegeven notering overeenkomt met {symbol}."]}
+  finance_bad_currency: {success: ["Gebruik drieletterige ISO-valutacodes, zoals AUD en USD."]}
+  finance_same_currency: {success: ["Kies twee verschillende valuta's."]}
+  finance_bad_amount: {success: ["Gebruik een niet-negatief bedrag."]}
+  finance_missing_rate: {success: ["Ik haalde {base}/{quote} op, maar de provider gaf geen numeriek koerspercentage."]}
+  finance_empty_watchlist: {success: ["Er is geen finance watchlist ingesteld."]}
+  finance_watchlist_failed: {success: ["Ik kon de ingestelde watchlist niet ophalen."]}
+  finance_watchlist_partial: {success: ["Ik kreeg koersen voor {received} van {total} beursnoteringen van je watchlist. Niet beschikbaar: {symbols}."]}
+  finance_market_failed: {success: ["Ik kon een overzicht van de markt niet ophalen."]}
+  weather_history_missing: {success: ["Geen weerhistorie geregistreerd voor {target} op {date}."]}
+  weather_history_unusable: {success: ["Geen bruikbare weerdata gevonden voor {date}."]}
+  weather_history_title: {success: ["Weerhistorie voor {target}"]}
+  weather_yesterday: {success: ["Gisteren"]}
+  finance_percent: {success: ["{value} procent"]}
+  finance_no_price: {success: ["prijs niet verstrekt"]}
+  finance_quote: {success: ["{name} wordt verhandeld tegen {price}."]}
+  finance_quote_exchange: {success: ["{name} wordt verhandeld tegen {price} op {exchange}."]}
+  finance_up: {success: ["Het is {amount} gestegen"]}
+  finance_down: {success: ["Het is {amount} gedaald"]}
+  finance_movement_percent: {success: ["{detail}, of {percent}."]}
+  finance_movement: {success: ["{detail}."]}
+  finance_moved: {success: ["Het is {percent} bewogen."]}
+  finance_conversion: {success: ["{amount} {base} is ongeveer {conversion} {quote}."]}
+  finance_timestamps: {success: ["Tijdstip van koers: {quoted}; opgehaald {retrieved}; {cache}."]}
+  finance_no_timestamp: {success: ["timestamp van provider niet verstrekt"]}
+  finance_cache_bypass: {success: ["cache omzeiling aangevraagd"]}
+  finance_cache_allowed: {success: ["cache van provider toegestaan (tot een uur)"]}
+  temperature_missing: {success: ["Sorry, ik kon geen temperatuurmeting voor {target} vinden."]}
+  temperature_unreadable: {success: ["Ik kon geen temperatuur voor {target} lezen."]}
+  temperature_current: {success: ["{target} is {value} {unit}"]}
+  temperature_with_target: {success: ["{target} is {value} {unit}, ingesteld op {setpoint} {unit}"]}
+  weather_forecast: {success: ["Voorspelling voor {target}"]}
+  weather_current: {success: ["momenteel {condition}"]}
+  weather_current_temperature: {success: ["momenteel {condition} op {temperature} {unit}"]}
+  weather_day_condition: {success: ["{day} {condition}"]}
+  weather_range: {success: ["{low} tot {high} {unit}"]}
+  weather_high: {success: ["hoog {high} {unit}"]}
+  weather_rain_chance: {success: ["{value} procent kans op regen"]}
+  weather_today: {success: ["Vandaag"]}
+  weather_tomorrow: {success: ["Morgen"]}
+  weather_celsius: {success: ["graden Celsius"]}
+  weather_fahrenheit: {success: ["graden Fahrenheit"]}
+  weather_unknown: {success: ["onbekend"]}
+  weather_clear: {success: ["helder"]}
+  weather_cloudy: {success: ["bewolkt"]}
+  weather_severe: {success: ["extreme weersomstandigheden"]}
+  weather_fog: {success: ["mistig"]}
+  weather_hail: {success: ["hagel"]}
+  weather_thunder: {success: ["bliksem"]}
+  weather_partly_cloudy: {success: ["deels bewolkt"]}
+  weather_heavy_rain: {success: ["zware regen"]}
+  weather_rain: {success: ["regen"]}
+  weather_snow: {success: ["sneeuw"]}
+  weather_sleet: {success: ["matsneeuw"]}
+  weather_sunny: {success: ["zonnig"]}
+  weather_windy: {success: ["winderig"]}
+  research_queued: {success: ["Ik werk nog aan een eerdere taak. Ik zet deze erachter in de wachtrij."]}
+  research_started: {success: ["Ik kijk er naar en laat je weten als ik klaar ben."]}
+  satellite_announcement_queued: {success: ["Aankondiging in de wachtrij voor {target}."]}
+  timer_extended: {success: ["Timer {timer_id} met {duration} verlengd"]}
+  timer_not_found: {error: ["Timer {timer_id} niet gevonden"]}
+  fallback_no_ai: {success: ["Op dit moment kan ik alleen ondersteunde lokale commando's afhandelen."]}
+  fallback_ai_unreachable: {success: ["Ik kan de AI-server op dit moment niet bereiken. Basiscommando's werken nog steeds."]}
+  fallback_tool_unavailable: {success: ["Ik heb nog geen tool voor die instelling."]}
+  device_locked: {success: ["{target} vergrendeld"]}
+  device_unlocked: {success: ["{target} ontgrendeld"]}
+  device_opened: {success: ["{target} geopend"]}
+  device_closed: {success: ["{target} gesloten"]}
+  device_stopped: {success: ["{target} gestopt"]}
+  device_position: {success: ["{target} ingesteld op {value} procent open"]}
+  device_fan_speed: {success: ["Snelheid van {target} ingesteld op {value} procent"]}
+  device_scene: {success: ["Scène {target} geactiveerd"]}
+  device_script: {success: ["Uitvoering van {target}"]}
+  calendar_no_calendar: {success: ["Er is geen agenda ingesteld in Home Assistant."]}
+  calendar_unreachable: {success: ["Ik kon je agenda niet bereiken."]}
+  calendar_bad_date: {success: ["Ik kon die datum niet verwerken — geef deze op als JJJJ-MM-DD."]}
+  calendar_bad_time: {success: ["Ik kon die tijd niet verwerken — gebruik het formaat UU:MM."]}
+  calendar_bad_end_time: {success: ["Ik kon de eindtijd niet verwerken — gebruik het formaat UU:MM."]}
+  todo_added: {success: ["‘{item}’ toegevoegd aan je lijst"]}
+  todo_unreachable: {success: ["Ik kon je takenlijst niet bereiken."]}
+  todo_empty: {success: ["Je lijst is leeg."]}
+  todo_one: {success: ["Je hebt één item: {item}."]}
+  todo_multiple: {success: ["Je hebt {count} items: {items}."]}
+  todo_no_pending_match: {success: ["Er is niets op je lijst dat overeenkomt met '{item}'."]}
+  todo_not_found: {success: ["Ik kon '{item}' niet vinden op je lijst."]}
+  todo_completed: {success: ["Afgevinkt '{item}'"]}
+  media_no_speakers: {success: ["Ik weet niet welke luidsprekers ik moet aanpassen."]}
+  media_invalid_volume: {success: ["Ik kon dat volumeprocent niet lezen."]}
+  media_no_device: {success: ["Ik weet niet naar welke apparaat ik moet schakelen."]}
+  media_volume_set: {success: ["{target} volume {value}"]}
+  media_louder: {success: ["{target} luider"]}
+  media_quieter: {success: ["{target} zachter"]}
+  media_source: {success: ["{target} overgeschakeld naar {source}"]}
+  media_paused: {success: ["{target} gepauzeerd"]}
+  media_resumed: {success: ["{target} hervat"]}
+  media_skipped: {success: ["{target} overgeslagen"]}
+  media_previous: {success: ["{target} terug een track"]}
+  media_muted: {success: ["{target} gedempt"]}
+  media_unmuted: {success: ["{target} niet gedempt"]}
+  spotify_paused: {success: ["Spotify gepauzeerd"]}
+  spotify_resumed: {success: ["Spotify hervat"]}
+  spotify_skipped: {success: ["Overslagen naar de volgende track op Spotify"]}
+  spotify_previous: {success: ["Een track terug op Spotify"]}
+  spotify_no_device: {success: ["Spotify niet te bedienen — geen actief apparaat gevonden."]}
+  media_no_pause: {success: ["Ik weet niet welke afspeler ik moet pauzeren."]}
+  media_no_resume: {success: ["Ik weet niet welke afspeler ik moet hervatten."]}
+  media_no_skip: {success: ["Ik weet niet welke afspeler ik moet overslaan."]}
+  media_no_previous: {success: ["Ik weet niet welke afspeler ik terug moet gaan op."]}
+  media_no_louder: {success: ["Ik weet niet welke luidsprekers ik moet verhogen."]}
+  media_no_quieter: {success: ["Ik weet niet welke luidsprekers ik moet verlagen."]}
+  media_no_mute: {success: ["Ik weet niet welke luidsprekers ik moet dempen."]}
+  notes_empty: {success: ["Je hebt nog geen notities opgeslagen."]}
+  note_not_found: {success: ["Ik kon geen notitie over {title} vinden."]}
+  note_read_failed: {success: ["Ik kon de notitie '{title}' niet lezen."]}
+  note_already_exists: {success: ["De notitie '{title}' bestaat al; er was niets toe te voegen."]}
+  note_update_failed: {success: ["Ik kon de notitie '{title}' niet bijwerken."]}
+  note_updated: {success: ["Toegevoegd aan je bestaande notitie '{title}'."]}
+  note_save_failed: {success: ["Ik kon de notitie {title} niet opslaan."]}
+  note_saved: {success: ["Een nieuwe notitie opgeslagen met de naam '{title}'."]}
+  note_append_empty: {success: ["Er was niets om toe te voegen."]}
+  note_append_failed: {success: ["Ik kon niet aan de notitie {title} toevoegen."]}
+  note_appended: {success: ["Toegevoegd aan je notitie {title}."]}
+  daily_log_empty: {success: ["Er was niets om te loggen."]}
+  daily_log_failed: {success: ["Ik kon de notitie van vandaag niet bijwerken."]}
+  daily_log_saved: {success: ["Gelogd om {time} in de notitie van vandaag."]}
+  fact_empty: {success: ["Er was niets om te onthouden."]}
+  fact_save_failed: {success: ["Ik kon die feiten niet opslaan."]}
+  fact_saved: {success: ["Begrepen, ik onthoud dat."]}
+  calculation_result: {success: ["Dat komt uit {value}."]}
+  calculation_divide_by_zero: {success: ["Dat zou delen door nul zijn, wat geen antwoord heeft."]}
+  time: {success: ["Het is {time}."]}
+  date: {success: ["Vandaag is {date}."]}
+  timer_started: {success: ["Timer gestart voor {duration}."]}
+  timer_cancelled: {success: ["Timer geannuleerd."]}
+  timer_completed: {success: ["Je timer is om."]}
+  timer_status: {success: ["De timer heeft nog {duration} over."]}
+  timer_status_multiple: {success: ["De timers hebben nog {durations} over."]}
+  timer_none: {success: ["Er zijn geen actieve timers."], error: ["Er zijn geen actieve timers."]}
+  timer_ambiguous: {error: ["Er zijn meerdere actieve timers. Geef aan welke timer je wilt annuleren."]}
+  timer_limit: {error: ["Er zijn te veel actieve timers. Annuleer er één voordat je een nieuwe start."]}
+  timer_too_long: {error: ["Een timer kan maximaal zeven dagen duren."]}
+  timer_invalid_duration: {error: ["Ik kon de tijdsduur van de timer niet begrijpen."]}
+  light_brightness: {success: ["De helderheid van het licht is ingesteld op {value} procent."]}
+  climate_temperature: {success: ["De temperatuur is ingesteld op {value} graden."]}
+  cover_position: {success: ["De stand is ingesteld op {value} procent."]}
+  media_volume: {success: ["Het volume is ingesteld op {value} procent."]}
+  ha_unreachable: {error: ["Ik kon Home Assistant niet bereiken."]}
+  ha_timeout: {error: ["Home Assistant heeft niet tijdig gereageerd."]}
+  ha_not_configured: {error: ["Home Assistant is niet ingesteld."]}
+  voice_denied: {error: ["Dat apparaat is niet beschikbaar voor spraakbediening. Er is geen aansturing gestuurd."]}
+  light_on: {success: ["Opdracht verstuurd om de verlichting aan te zetten."]}
+  light_off: {success: ["Opdracht verstuurd om de verlichting uit te zetten."]}
+  operation_failed: {error: ["Sorry, ik kon dat niet afmaken."]}

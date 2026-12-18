@@ -179,10 +179,32 @@ class OpenAIClient:
                 model=self.model,
                 messages=[{"role": "user", "content": LLM_CONNECTION_USER_PROMPT}],
                 max_tokens=1,
+                timeout=httpx.Timeout(min(10, self._read_timeout), connect=min(2, self._connect_timeout)),
             )
             return True, ""
         except Exception as e:  # noqa: BLE001 — any failure means "not usable as configured"
-            return False, f"{type(e).__name__}: {e}"
+            return False, type(e).__name__
+
+    def health_check(self) -> tuple[bool, str]:
+        """Idle background check. Avoid generating tokens on healthy servers."""
+        try:
+            if getattr(self, "_fulloch_local_server", False):
+                response = httpx.get(self.base_url.removesuffix("/v1") + "/health", timeout=3)
+                response.raise_for_status()
+            else:
+                listing = self._client.models.list(timeout=httpx.Timeout(5, connect=min(2, self._connect_timeout)))
+                models = getattr(listing, "data", None)
+                if not models or (self.model != DEFAULT_MODEL and not any(getattr(m, "id", None) == self.model for m in models)):
+                    # Aliases and single-model servers need not advertise the
+                    # configured name. Confirm by inference before failing over.
+                    return self.ping()
+            return True, ""
+        except Exception as exc:
+            if not getattr(self, "_fulloch_local_server", False) and getattr(exc, "status_code", 0) in (
+                400, 401, 403, 404, 405, 501,
+            ):
+                return self.ping()
+            return False, type(exc).__name__
 
     def _messages(self, system_prompt, history, user_prompt):
         messages = [{"role": "system", "content": system_prompt}]
@@ -349,6 +371,16 @@ class OpenAIClient:
 
         t_call = time.monotonic()
         request_generation_timeout = generation_timeout or self._generation_timeout
+        from .model_cascade import failover_deadline
+
+        budget = failover_deadline.get()
+        if budget is not None:
+            limit, candidates = budget
+            remaining = limit - t_call
+            if remaining <= 0:
+                raise RemoteUnreachable("Failover time budget exhausted")
+            request_generation_timeout = min(request_generation_timeout, remaining)
+            read_timeout = min(read_timeout or self._read_timeout, remaining / candidates)
         deadline = t_call + request_generation_timeout
         ttft = None
         out_tokens = 0
@@ -750,6 +782,8 @@ def load_openai(
     connect_timeout=None,
     read_timeout=None,
     vision: bool = True,
+    endpoint_id: str | None = None,
+    bundled: bool = False,
     **opts,
 ):
     """Build the remote client. Returns (AGENT_JSON_SENTINEL, OpenAIClient).
@@ -763,10 +797,18 @@ def load_openai(
     # Normalise: add a scheme if missing, drop a trailing slash (which would
     # otherwise produce "…//chat/completions").
     base_url = normalize_url(base_url or DEFAULT_BASE_URL)
+    if bundled:
+        key = "not-needed"
+    elif endpoint_id:
+        from server.credentials_store import endpoint_key
+
+        key = endpoint_key(endpoint_id, base_url) or "not-needed"
+    else:
+        key = _resolve_api_key()
     client = OpenAIClient(
         model=model,
         base_url=base_url,
-        api_key=_resolve_api_key(),
+        api_key=key,
         connect_timeout=float(connect_timeout) if connect_timeout else DEFAULT_CONNECT_TIMEOUT,
         read_timeout=float(read_timeout) if read_timeout else DEFAULT_READ_TIMEOUT,
         generation_timeout=(
@@ -776,6 +818,7 @@ def load_openai(
         ),
     )
     client.image_input = vision
+    client._priority_id = endpoint_id
     logger.info("Remote LLM backend: %s @ %s", model, base_url)
     return AGENT_JSON_SENTINEL, client
 
@@ -810,7 +853,8 @@ def test_connection(
         )
         return {"ok": True, "error": None}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        # Some providers echo the invalid API key in their error message.
+        return {"ok": False, "error": f"{type(e).__name__}: {e}".replace(_resolve_api_key(api_key), "***")}
 
 
 def list_models(
@@ -836,4 +880,5 @@ def list_models(
         ids = sorted({m.id for m in resp.data if getattr(m, "id", None)})
         return {"ok": True, "models": ids, "error": None}
     except Exception as e:  # noqa: BLE001
-        return {"ok": False, "models": [], "error": f"{type(e).__name__}: {e}"}
+        error = f"{type(e).__name__}: {e}"
+        return {"ok": False, "models": [], "error": error.replace(api_key, "***") if api_key else error}

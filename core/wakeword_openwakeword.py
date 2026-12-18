@@ -30,6 +30,7 @@ class OpenWakeWordBackend:
         # supplied. Select the matching runtime from the model artifact instead.
         self.inference_framework = suffix.removeprefix(".")
         self._models: dict[str, object] = {}
+        self._needs_reset: set[str] = set()
         self._buffers: dict[str, np.ndarray] = {}
         self._gate = ScoreGate(threshold, smoothing_frames, cooldown_ms)
 
@@ -46,6 +47,9 @@ class OpenWakeWordBackend:
                 embedding_model_path=str(resources / f"embedding_model.{self.inference_framework}"),
             )
             self._models[satellite_id] = model
+        elif satellite_id in self._needs_reset:
+            model.reset()
+            self._needs_reset.discard(satellite_id)
         return model
 
     def feed_pcm(self, satellite_id: str, pcm: np.ndarray) -> WakewordResult:
@@ -68,11 +72,20 @@ class OpenWakeWordBackend:
         return result
 
     def reset(self, satellite_id: str) -> None:
-        self._models.pop(satellite_id, None)
+        # Reset stream history at the next prediction. Rebuilding native
+        # inference sessions at each speech boundary grows the process heap.
+        if satellite_id in self._models:
+            self._needs_reset.add(satellite_id)
         self._buffers.pop(satellite_id, None)
         self._gate.reset(satellite_id)
+
+    def release(self, satellite_id: str) -> None:
+        """Release the inference sessions when the recorder disconnects."""
+        self._models.pop(satellite_id, None)
+        self._needs_reset.discard(satellite_id)
+        self.reset(satellite_id)
 
     def self_test(self) -> None:
         # Exercise model construction and one valid streaming frame at startup.
         self.feed_pcm("__self_test__", np.zeros(1280, dtype=np.float32))
-        self.reset("__self_test__")
+        self.release("__self_test__")

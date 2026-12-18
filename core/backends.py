@@ -32,10 +32,13 @@ back to the default Qwen stack.
 
 import importlib
 import logging
+import math
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import urlsplit
 
 from .llm_cache_config import (
     DEFAULT_LOCAL_CONTEXT,
@@ -80,10 +83,6 @@ class BackendSpec:
     gpu_only: bool = False  # only available on the GPU image (needs CUDA/flash-attn/llama-cpp)
     deps: tuple = ()
     notes: str = ""
-    # Not a recommended default — works but isn't part of a recommended stack
-    # (e.g. Moonshine, the GPU torch ASR, the 12B LLM). The wizard tags these
-    # so users know the tier presets are the picks.
-    experimental: bool = False
     extra: dict = field(default_factory=dict)
     gated_repo: Optional[str] = None  # HF terms + approved account/token required
     projector_file: Optional[str] = None  # matching vision weights in hf_repo
@@ -123,7 +122,6 @@ _register(
         domain=TTS,
         backend="audio8",
         gpu_only=True,
-        experimental=True,
         display_name="Audio8 TTS Realistic Air 0.6B (GPU voice clone)",
         loader="core.tts_audio8:load_tts",
         default_model="Edge0/Audio8-TTS-Realistic-Air",
@@ -133,7 +131,7 @@ _register(
         download_size_gb=1.5,
         vram_gb=3.0,
         deps=("transformers",),
-        notes="Experimental 44.1 kHz Apache-2.0 zero-shot voice clone. Requires an exact "
+        notes="44.1 kHz Apache-2.0 zero-shot voice clone. Requires an exact "
         "data/voices/<name>.txt transcript beside the reference WAV; sentence-fragment PCM streaming.",
         extra={"revision": "23c305cc013fde378edb459f538317043c993a74"},
     )
@@ -144,7 +142,6 @@ _register(
         domain=TTS,
         backend="audio8-small",
         gpu_only=True,
-        experimental=True,
         display_name="Audio8 TTS Preview 0.1B (GPU; community license)",
         loader="core.tts_audio8:load_tts",
         default_model="Edge0/Audio8-TTS-Preview-0.1b",
@@ -154,10 +151,10 @@ _register(
         download_size_gb=1.7,
         vram_gb=2.0,
         deps=("transformers",),
-        notes="Experimental 44.1 kHz voice clone; exact reference transcript required. "
+        notes="44.1 kHz voice clone; exact reference transcript required. "
         "Audio8 Community License: commercial use by entities with annual revenue of "
-        "$2M or more requires a separate license. English and Chinese primary; "
-        "other languages experimental. Sentence-fragment PCM streaming.",
+        "$2M or more requires a separate license. English and Chinese are the primary languages. "
+        "Sentence-fragment PCM streaming.",
         extra={"revision": "8c837020ab800498834038363dea06757872afda"},
     )
 )
@@ -167,7 +164,6 @@ _register(
         domain=ASR,
         backend="parakeet",
         gpu_only=True,
-        experimental=True,
         display_name="NVIDIA Parakeet TDT 0.6B (GPU)",
         loader="core.asr_parakeet:load_asr_model",
         default_model="nvidia/parakeet-tdt-0.6b-v3",
@@ -184,7 +180,6 @@ _register(
         domain=ASR,
         backend="orukeet",
         gpu_only=True,
-        experimental=True,
         display_name="Orukeet 0.6B (GPU)",
         loader="core.asr_orukeet:load_asr_model",
         default_model="oruk/orukeet",
@@ -198,7 +193,7 @@ _register(
         download_size_gb=2.5,
         vram_gb=2.5,
         deps=("nemo_toolkit",),
-        notes="Experimental Parakeet TDT 0.6B derivative with improved multilingual/accent "
+        notes="Parakeet TDT 0.6B derivative with improved multilingual/accent "
         "benchmarks. Uses the same periodic full-buffer live transcripts as Parakeet; "
         "configured ASR terms use NeMo decoder phrase boosting rather than context prompting. CC BY-SA 4.0 "
         "weights require attribution and share-alike review.",
@@ -230,7 +225,6 @@ _register(
         domain=ASR,
         backend="qwen-gguf-small",
         gpu_only=True,
-        experimental=True,
         display_name="Qwen3 0.6B GGUF (GPU)",
         loader="core.asr_crispasr:load_asr_model",
         default_model="./data/models/qwen3-asr-0.6b-q4_k.gguf",
@@ -251,7 +245,6 @@ _register(
         backend="qwen-small",
         gpu_only=True,
         display_name="Qwen3 0.6B PyTorch (GPU)",
-        experimental=True,  # smaller/less accurate than the 1.7B; GPU torch
         loader="core.asr:load_asr_model",
         default_model="Qwen/Qwen3-ASR-0.6B",
         hf_repo="Qwen/Qwen3-ASR-0.6B",
@@ -325,7 +318,6 @@ _register(
         domain=ASR,
         backend="parakeet-onnx",
         cpu_ok=True,
-        experimental=True,
         display_name="NVIDIA Parakeet TDT 0.6B v3 ONNX (CPU)",
         loader="core.asr_parakeet_onnx:load_asr_model",
         default_model="./data/models/parakeet-tdt-0.6b-v3-onnx",
@@ -353,7 +345,6 @@ _register(
         backend="moonshine",
         cpu_ok=True,
         display_name="Moonshine Base (CPU)",
-        experimental=True,  # English-only, no wakeword biasing
         loader="core.asr_tiny:load_asr_model",
         default_model="UsefulSensors/moonshine-base",
         hf_repo="UsefulSensors/moonshine-base",
@@ -372,7 +363,6 @@ _register(
         backend="moonshine-tiny",
         cpu_ok=True,
         display_name="Moonshine Tiny (CPU)",
-        experimental=True,  # English-only, no wakeword biasing; edge fallback only
         loader="core.asr_tiny:load_asr_model",
         default_model="UsefulSensors/moonshine-tiny",
         hf_repo="UsefulSensors/moonshine-tiny",
@@ -407,7 +397,6 @@ _register(
         domain=TTS,
         backend="qwen-gguf-small",
         gpu_only=True,
-        experimental=True,
         display_name="Qwen3 0.6B GGUF (GPU)",
         loader="core.tts_crispasr:load_tts",
         default_model="./data/models/qwen3-tts-crispasr-0.6b-gguf",
@@ -451,7 +440,6 @@ _register(
         backend="qwen-small",
         gpu_only=True,
         display_name="Qwen3 0.6B PyTorch (GPU)",
-        experimental=True,  # smaller than the 1.7B; GPU torch
         loader="core.tts:load_tts",
         default_model="Qwen/Qwen3-TTS-12Hz-0.6B-Base",
         hf_repo="Qwen/Qwen3-TTS-12Hz-0.6B-Base",
@@ -490,7 +478,6 @@ _register(
         domain=TTS,
         backend="pocket-tts-onnx",
         cpu_ok=True,
-        experimental=True,
         display_name="Pocket TTS ONNX (CPU voice clone)",
         loader="core.tts_pocket_onnx:load_tts",
         default_model="./data/models/pocket-tts-onnx",
@@ -503,7 +490,7 @@ _register(
         vram_gb=0.0,
         ram_gb=0.7,
         deps=("onnxruntime", "sentencepiece", "scipy"),
-        notes="Experimental CPU INT8 ONNX export. One-shot voice cloning from "
+        notes="CPU INT8 ONNX export. One-shot voice cloning from "
         "data/voices/<name>.wav; the accompanying transcript is validated but "
         "Pocket TTS conditions on audio only.",
     )
@@ -515,7 +502,6 @@ _register(
         domain=TTS,
         backend="pocket-tts-pytorch",
         cpu_ok=True,
-        experimental=True,
         display_name="Pocket TTS PyTorch (CPU/GPU voice clone)",
         loader="core.tts_pocket:load_tts",
         default_model="lookbe/pocket-tts-6l",
@@ -542,7 +528,6 @@ _register(
         domain=TTS,
         backend="pocket-tts-gguf",
         gpu_only=True,
-        experimental=True,
         display_name="Pocket TTS Q8_0 GGUF (GPU voice clone)",
         loader="core.tts_crispasr:load_tts",
         default_model="./data/models/pocket-tts-gguf/pocket-tts-english-q8_0.gguf",
@@ -551,7 +536,7 @@ _register(
         download_size_gb=0.13,
         vram_gb=1.0,
         deps=(),
-        notes="Experimental CUDA CrispASR Pocket TTS. English-only one-shot voice cloning from "
+        notes="CUDA CrispASR Pocket TTS. English-only one-shot voice cloning from "
         "data/voices/<name>.wav; the GGUF embeds its tokenizer and audio codec.",
         extra={"gpu": True, "backend": "pocket-tts"},
     )
@@ -562,7 +547,6 @@ _register(
         domain=TTS,
         backend="higgs-gguf",
         gpu_only=True,
-        experimental=True,
         display_name="Higgs TTS 3 Q4_K GGUF (GPU)",
         loader="core.tts_higgs:load_tts",
         default_model="./data/models/higgs-tts-v3-q4",
@@ -573,7 +557,7 @@ _register(
         download_size_gb=2.9,
         vram_gb=6.5,
         deps=(),
-        notes="Experimental CUDA Higgs TTS 3 voice clone with emotion, style, SFX, and prosody "
+        notes="CUDA Higgs TTS 3 voice clone with emotion, style, SFX, and prosody "
         "control tokens. Research/non-commercial license; requires the GPU image's isolated native "
         "runtime, Boson AI attribution, and consent for every voice reference.",
         extra={"max_actions": 256},
@@ -585,7 +569,6 @@ _register(
         domain=TTS,
         backend="breeze-tts-2-gguf",
         gpu_only=True,
-        experimental=True,
         display_name="Breeze TTS 2 Q4_K GGUF (GPU voice clone)",
         loader="core.tts_crispasr:load_tts",
         default_model="./data/models/breeze-tts-2-q4",
@@ -596,7 +579,7 @@ _register(
         download_size_gb=2.3,
         vram_gb=5.0,
         deps=(),
-        notes="Experimental CUDA CrispASR Breeze TTS 2 voice clone with documented English "
+        notes="CUDA CrispASR Breeze TTS 2 voice clone with documented English "
         "audio tags for vocal actions and non-speech sounds. Research/non-commercial weights; "
         "requires the GPU image's CrispASR runtime and consent for every voice reference.",
         extra={"gpu": True, "backend": "bt2-tts"},
@@ -646,14 +629,14 @@ _register(
     )
 )
 # Alternative local SLM: Gemma 4 12B (QAT Q4). It uses the same bundled
-# llama-server/OpenAI-compatible path as Qwen, without MTP speculation.
+# llama-server/OpenAI-compatible path as Qwen, without MTP speculation, and
+# needs more VRAM than Qwen3.5 9B.
 _register(
     BackendSpec(
         domain=LLM,
         backend="gemma",
         gpu_only=True,
         display_name="Gemma 4 12B QAT (local)",
-        experimental=True,  # heavier than the recommended Qwen3.5 9B; tight on 16GB
         loader="core.slm:load_slm",
         default_model="./data/models/gemma-4-12B-it-qat-UD-Q4_K_XL.gguf",
         hf_repo="unsloth/gemma-4-12B-it-qat-GGUF",
@@ -776,8 +759,7 @@ _register(
         display_name="OpenAI-compatible endpoint (advanced)",
         loader="core.llm_openai:load_openai",
         deps=("openai", "httpx"),
-        notes="Remote HTTP LLM (llama.cpp server / vLLM / Ollama / hosted). An "
-        "unreachable endpoint degrades to the regex-only no-LLM bypass.",
+        notes="Remote HTTP LLM (llama.cpp server / vLLM / Ollama / hosted) with optional local fallbacks.",
     )
 )
 
@@ -912,6 +894,104 @@ def pocket_pytorch_snapshots(language: str) -> tuple:
              "eda74b8dfa99876b660e95088fbf30f8af6e1f44"),)
 
 
+def _resolve_fallbacks(backend: str, options: dict) -> dict:
+    """Resolve only the fixed, lower-priority tiers. Never inherit endpoint options."""
+    if not isinstance(options, dict) or options.keys() - {"local", "laya"}:
+        raise ValueError("models.llm.fallbacks must be an object with local and/or laya")
+    if backend in {"laya", "none"}:
+        raise ValueError("models.llm.fallbacks requires an external or local language model")
+    tiers = {}
+    if "local" in options:
+        local = options["local"]
+        if backend != "openai" or local not in ("qwen", "gemma", "ornith", "qwen27b", "qwen4"):
+            raise ValueError("models.llm.fallbacks.local requires an external primary and a local preset")
+        tiers["local"] = resolve_models({LLM: {"backend": "local", "local_model": local}})[LLM]
+    if not isinstance(options.get("laya", False), bool):
+        raise ValueError("models.llm.fallbacks.laya must be true or false")
+    if options.get("laya"):
+        tiers["laya"] = resolve_models({LLM: {"backend": "laya"}})[LLM]
+    return tiers
+
+
+def _resolve_priority(block: dict) -> dict:
+    """Keep the first enabled backend as the primary for existing consumers."""
+    entries = block["priority"]
+    if len(block) != 1 or not isinstance(entries, list) or len(entries) > 32:
+        raise ValueError("models.llm.priority must be a list of up to 32 entries, without other llm settings")
+    seen = set()
+    tiers = []
+    has_local = False
+    for index, entry in enumerate(entries):
+        if not isinstance(entry, dict) or {"priority", "fallbacks", "api_key", "endpoint_id", "bundled"} & entry.keys():
+            raise ValueError("Invalid priority entry: use separate credentials and a flat list")
+        options = entry.copy()
+        key = options.pop("id", None)
+        name = options.pop("name", "")
+        enabled = options.pop("enabled", True)
+        interval = options.pop("health_interval", 30)
+        if type(interval) is not int or not 10 <= interval <= 3600:
+            raise ValueError("Health check interval must be between 10 and 3600 seconds")
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", key) or key in seen:
+            raise ValueError("Each model needs a unique id (letters, numbers, underscores or hyphens)")
+        seen.add(key)
+        if not isinstance(name, str) or not isinstance(enabled, bool):
+            raise ValueError("Invalid priority model name or enabled flag")
+        backend = options.get("backend")
+        if not isinstance(backend, str) or backend == "none":
+            raise ValueError("Choose an AI backend, or leave priority empty for fast commands only")
+        if "model" in options and not isinstance(options["model"], str):
+            raise ValueError("Model must be a string")
+        for option in ("generation_timeout", "connect_timeout", "read_timeout", "n_context"):
+            value = options.get(option, 1)
+            if (type(value) not in (int, float) or not math.isfinite(value) or value <= 0
+                    or (option == "n_context" and not isinstance(value, int))):
+                raise ValueError(f"Invalid {option} for {key}")
+        if backend in ("external", "openai"):
+            url = options.get("base_url")
+            parsed = urlsplit(url if isinstance(url, str) else "")
+            if (parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None
+                    or parsed.query or parsed.fragment or parsed.port == 0 or any(c.isspace() for c in url)):
+                raise ValueError(f"{key} needs an HTTP(S) API address without credentials, query or fragment")
+        elif backend == "laya":
+            if index != len(entries) - 1:
+                raise ValueError("Laya must be the final priority entry")
+            threshold = options.get("confidence_threshold", 0.9)
+            if type(threshold) not in (int, float) or not 0 <= threshold <= 1:
+                raise ValueError("Laya confidence_threshold must be between 0 and 1")
+        else:
+            if has_local:
+                raise ValueError("Only one local language model can be loaded")
+            has_local = True
+            if not isinstance(options.get("local_model", ""), str):
+                raise ValueError("local_model must be a string")
+            if options.get("local_model") == "custom" and not options.get("model", "").lower().endswith(".gguf"):
+                raise ValueError("A custom local model must be a .gguf file")
+        tier = resolve_models({LLM: options})[LLM]
+        tiers.append(dict(tier, id=key, name=name.strip(), enabled=enabled, health_interval=interval))
+    primary = next((t for t in tiers if t["enabled"]), None)
+    if primary is None:
+        primary = resolve_models({LLM: {"backend": "none"}})[LLM]
+    return dict(primary, priority=tiers)
+
+
+def language_models(primary: dict):
+    if "priority" in primary:
+        yield from (t for t in primary["priority"] if t["enabled"])
+    else:
+        yield primary
+        yield from primary.get("fallbacks", {}).values()
+
+
+def selected_models(resolved: dict):
+    """Include warm fallbacks in installation, compatibility and resource checks."""
+    for domain in DOMAINS:
+        if domain == LLM:
+            for cfg in language_models(resolved[domain]):
+                yield LLM, cfg
+        else:
+            yield domain, resolved[domain]
+
+
 def resolve_models(config_models: Optional[dict], tts_language: Optional[str] = None) -> dict:
     """Resolve a `models:` config block into a fully-defaulted spec per domain.
 
@@ -926,6 +1006,9 @@ def resolve_models(config_models: Optional[dict], tts_language: Optional[str] = 
     resolved: dict = {}
     for domain in DOMAINS:
         block = dict(config_models.get(domain) or {})
+        if domain == LLM and "priority" in block:
+            resolved[domain] = _resolve_priority(block)
+            continue
         backend = block.pop("backend", None) or _DEFAULT_BACKENDS[domain]
         projector_download = None
         if domain == LLM:
@@ -1006,4 +1089,6 @@ def resolve_models(config_models: Optional[dict], tts_language: Optional[str] = 
         }
         if projector_download:
             resolved[domain]["projector_download"] = projector_download
+        if domain == LLM and "fallbacks" in opts:
+            resolved[domain]["fallbacks"] = _resolve_fallbacks(backend, opts.pop("fallbacks"))
     return resolved

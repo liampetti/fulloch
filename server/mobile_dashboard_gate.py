@@ -9,13 +9,11 @@ import asyncio
 import ipaddress
 from http.cookies import CookieError, SimpleCookie
 
+from .dashboard_discovery import DISCOVERY_PATH, PRIVATE_IPV4
 from .mobile_app_credentials import MobileAppCredentials
 
 _COOKIE_NAME = "fulloch_mobile"
 _SAFE_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-_NETWORKS = tuple(ipaddress.ip_network(value) for value in (
-    "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16",
-))
 
 
 def mobile_host_origin(host_headers: list[bytes], port: int) -> bytes | None:
@@ -35,7 +33,7 @@ def mobile_host_origin(host_headers: list[bytes], port: int) -> bytes | None:
         elif port != 80:
             return None
         ip = ipaddress.IPv4Address(address)
-        if str(ip) != address or not any(ip in network for network in _NETWORKS):
+        if str(ip) != address or not any(ip in network for network in PRIVATE_IPV4):
             return None
         authority = address if port == 80 else f"{address}:{port}"
         return f"http://{authority}".encode("ascii")
@@ -70,7 +68,7 @@ class MobileDashboardGate:
         expected_origin = mobile_host_origin(host, self.port)
         try:
             peer = ipaddress.ip_address(scope["client"][0])
-            private_peer = isinstance(peer, ipaddress.IPv4Address) and any(peer in net for net in _NETWORKS)
+            private_peer = isinstance(peer, ipaddress.IPv4Address) and any(peer in net for net in PRIVATE_IPV4)
         except (KeyError, TypeError, ValueError):
             private_peer = False
         if (
@@ -81,6 +79,13 @@ class MobileDashboardGate:
             or (kind == "http" and scope.get("method", "").upper() not in _SAFE_METHODS and not origin)
         ):
             await self._deny(kind, send)
+            return
+        if kind == "http" and scope["method"] == "HEAD" and scope["path"] == DISCOVERY_PATH:
+            await send({
+                "type": "http.response.start", "status": 204,
+                "headers": [(b"x-fulloch-listener", b"mobile-http"), (b"cache-control", b"no-store")],
+            })
+            await send({"type": "http.response.body", "body": b""})
             return
         token = self._token(headers.get(b"cookie", []))
         device_id = await asyncio.to_thread(self._credentials.authenticate, token)

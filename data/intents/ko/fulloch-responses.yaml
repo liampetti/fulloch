@@ -1,0 +1,604 @@
+language: ko
+schema_version: 1
+source_revision: "2025.6.23"
+provenance: "Fulloch-specific responses; not copied from Home Assistant."
+responses:
+  stage_queued: {success: ["대기 중"]}
+  stage_thinking: {success: ["생각 중"]}
+  stage_input: {success: ["입력 필요"]}
+  stage_paused: {success: ["현재 대화 대기 중"]}
+  stage_report_ready: {success: ["보고서 준비 완료"]}
+  stage_notes_ready: {success: ["연구 노트 준비 완료"]}
+  stage_resuming: {success: ["저장된 연구 체크포인트 재개 중"]}
+  stage_planning: {success: ["연구 계획 중"]}
+  stage_synthesising: {success: ["보고서 종합 중"]}
+  stage_wait_backend: {success: ["연구 백엔드 복구 대기 중"]}
+  stage_recover_section: {success: ["빈 연구 섹션 복구 중"]}
+  stage_wait_quiet: {success: ["줄어 있는 시기를 기다리는 대기열"]}
+  stage_researching: {success: ["{title} 연구 중"]}
+  stage_analysing: {success: ["{title} 분석 중"]}
+  stage_writing_section: {success: ["연구 섹션 작성 중 {index}"]}
+  stage_checking_section: {success: ["연구 섹션 확인 중 {index}"]}
+  stage_saving_section: {success: ["지원된 하위 섹션 저장 중: {title}"]}
+  stage_reviewing: {success: ["보존된 소스 검토 중 ({current}/{total}개 문단)"]}
+  report_not_produced: {success: ["보고서가 생성되지 않았습니다."]}
+  report_additional_facts: {success: ["추가 소스 사실"]}
+  report_no_summary: {success: ["요약이 없습니다."]}
+  report_no_findings: {success: ["검색 결과가 없습니다."]}
+  report_flight_offers_heading: {success: ["## 검색된 항공권 제안"]}
+  report_flight_offers_intro: {success: ["본 조사에 대한 Google Flights 검색 결과를 제한적으로 가져왔습니다. 요금과 스케줄은 변경될 수 있습니다."]}
+  report_flight_route: {success: ["{origin}에서 {destination}으로 {date}"]}
+  report_flight_return: {success: [", {date}에 복귀"]}
+  report_flight_nonstop: {success: ["직항"]}
+  report_flight_stops: {success: ["경유 {count}회"]}
+  report_flight_stops_unknown: {success: ["경유지 미확인"]}
+  report_flight_departure_unknown: {success: ["출발 시간 미확인"]}
+  report_flight_arrival_unknown: {success: ["도착 시간 미확인"]}
+  report_flight_oneway: {success: ["{index}. {airlines}: {departure} 출발 {arrival}({stops}{duration}{price})."]}
+  report_flight_roundtrip: {success: ["{index}. {airlines}: 왕복 {out_departure} 출발 {out_arrival}, {back_departure} 출발 {back_arrival}({price})."]}
+  report_flight_retrieved: {success: [" {timestamp}에 검색됨."]}
+  report_flight_source: {success: ["- [Google Flights: {route}](https://www.google.com/travel/flights?q={query}) via SerpApi.{retrieved}"]}
+  report_flight_live_heading: {success: ["### 실시간 항공권 검색"]}
+  report_heading_summary: {success: ["요약"]}
+  report_heading_conclusions: {success: ["결론"]}
+  report_heading_references: {success: ["참고 문헌"]}
+  report_heading_chapters: {success: ["장"]}
+  report_heading_research_notes: {success: ["연구 노트"]}
+  report_heading_under_answered: {success: ["충분히 답변되지 않음"]}
+  report_metadata: {success: ["**유형:** 딥 싱크 {type}\n\n**생성일:** {timestamp}\n\n**목적:** {objective}"]}
+  report_type_report: {success: ["보고서"]}
+  report_type_notes: {success: ["연구 노트"]}
+  report_completed_fallback: {success: ["연구 보고서를 완성했습니다."]}
+  report_unavailable: {success: ["현재 해당 완료 보고서를 가져올 수 없습니다."]}
+  report_full_prefix: {success: ["다음은 전체 보고서입니다. "]}
+  report_short_prefix: {success: ["간략한 요약입니다. "]}
+  report_full_offer: {success: [" 전체 보고서는 Fulloch Reports에 저장되어 있습니다. 전체 보고서를 읽어드릴까요?"]}
+  report_no_answer: {success: ["해당 보고서는 그 질문에 대한 답변을 제공하지 않습니다."]}
+  web_bad_query: {success: ["빈 문자열이 아닌 작업 특화 검색 쿼리를 사용하세요."]}
+  web_bad_profile: {success: ["대화 또는 연구 프로필 중 하나를 사용하세요."]}
+  web_bad_category: {success: ["auto, general 또는 news 카테고리 중 하나를 사용하세요."]}
+  web_bad_time_range: {success: ["일, 주, 월, 년 또는 시간 범위를 지정하지 마세요."]}
+  web_bad_page: {success: ["1에서 3 사이의 페이지를 사용하세요."]}
+  web_today: {success: ["오늘은 {date}입니다."]}
+  web_retrieved: {success: ["웹 검색을 통해 다음 정보가 검색되었습니다."]}
+  web_source: {success: ["출처 {url}{scope}: {snippet}"]}
+  web_no_results: {success: ["웹 검색에서 사용할 수 있는 결과를 찾을 수 없습니다. 사용자에게 지금 이 주제에 대해 아무것도 찾을 수 없다고 알려주세요. 답을 발명하지 마시고 메모로 저장하지 마세요."]}
+  web_scope_global: {success: [" (세계 뉴스)"]}
+  web_scope_regional: {success: [" (지역 뉴스)"]}
+  web_scope_local: {success: [" (지역 뉴스)"]}
+  agent_repeat_request: {success: ["죄송합니다. 다시 말씀해 주실 수 있나요?"]}
+  agent_summary_failed: {success: ["검색 결과를 요약할 수 없어 원본 자료는 그대로 유지되었습니다."]}
+  agent_research_needs_model: {success: ["조사는 사용 가능한 언어 모델을 필요합니다."]}
+  agent_web_needs_model: {success: ["웹 결과는 사용 가능한 요약기가 필요합니다."]}
+  assistant_starting: {success: ["비서가 아직 시작 중입니다. 잠시 후 다시 시도해 주세요."]}
+  research_attempt_stopped: {success: ["{stage} 단계에서 시도가 중단되었습니다."]}
+  research_match_ambiguous: {success: ["일치할 수 있는 여러 조사 작업을 찾았습니다. 주제 또는 작업 ID로 작업을 식별해 주세요."]}
+  research_match_missing: {success: ["이 주제를 이 대화의 조사 작업과 일치시킬 수 없습니다. 작업 주제 또는 ID를 알려주세요."]}
+  research_multiple_tasks: {success: ["이 대화에 여러 조사 작업이 있습니다. 어떤 주제 또는 작업 ID를 말씀하시겠습니까?"]}
+  research_no_task: {success: ["이 대화와 연결된 조사 작업이 없어서 작업이 시작되었는지 확인할 수 없습니다. 어떤 주제를 조사해야 할까요?"]}
+  research_failure_detail: {success: ["{stage} 단계에서 마지막 시도가 중단되었습니다: {reason}"]}
+  research_partial_link: {success: [" 부분 작업이 저장되었습니다: {link}."]}
+  research_waiting_input: {success: ["조사 작업이 사용자의 확인을 기다리고 있습니다."]}
+  research_failed_stage: {success: ["{stage} 단계에서 마지막 시도가 중단되었습니다."]}
+  research_stage_status: {success: ["작업의 상태는 {status}이며, 단계는 {stage}입니다."]}
+  research_last_stage_status: {success: ["마지막 작업의 상태는 {status}이며, 단계는 {stage}입니다."]}
+  research_task_reason: {success: ["'{task}': {reason}"]}
+  research_task_status: {success: ["'{task}'를 대기열에 넣었습니다. 상태는 {status}이며, 현재 단계는 {stage}입니다."]}
+  research_task_failed: {success: ["'{task}'에 대한 마지막 시도가 실패했습니다: {reason}"]}
+  research_task_ready: {success: ["'{task}'에 대한 작업이 준비되었습니다. 이 후속 작업에 대해 별도의 검색을 시작하지 않았습니다."]}
+  research_task_last_status: {success: ["'{task}'에 대한 마지막 작업의 상태는 {status}입니다."]}
+  research_status_queued: {success: ["대기 중"]}
+  research_status_running: {success: ["실행 중"]}
+  research_status_paused: {success: ["일시정지"]}
+  research_status_needs_input: {success: ["입력 필요"]}
+  research_status_failed: {success: ["실패"]}
+  research_status_ready: {success: ["준비됨"]}
+  research_status_cancelled: {success: ["취소됨"]}
+  thinking_not_ready: {success: ["의도적 사고가 아직 준비되지 않았습니다."]}
+  thinking_memory_cooldown: {success: ["시스템 메모리 보호가 종료 중입니다. 잠시 후 다시 시도해 주세요."]}
+  thinking_tasks_ambiguous: {success: ["여러 연구 작업이 일치할 수 있습니다. 작업 주제 또는 ID를 지정해 주세요."]}
+  thinking_tasks_multiple: {success: ["여러 연구 작업이 있습니다. 주제를 또는 작업 ID를 지정해 주세요."]}
+  thinking_topic_required: {success: ["계속하려면 이 작업이 가리키는 연구 주제가 필요합니다."]}
+  thinking_queue_failed: {success: ["그 연구 작업을 예약하지 못했습니다."]}
+  calc_million_one: {success: ["{value}백만"]}
+  calc_billion_one: {success: ["{value}십억"]}
+  calc_trillion_one: {success: ["{value}조"]}
+  conversation_listening: {success: ["듣고 있습니다."]}
+  reminder_prefix: {success: ["다만 알림 -"]}
+  history_transcript_intro: {success: ["아래는 이전 대화 기록입니다(사용자의 질문과 답변)."]}
+  notes_none: {success: ["없음"]}
+  ha_entity_not_found: {success: ["{entity}에 해당하는 엔티티를 찾을 수 없습니다."]}
+  ha_area_not_found: {success: ["{area}에 해당하는 영역을 찾을 수 없습니다."]}
+  ha_weather_entity_not_found: {success: ["Home Assistant에서 날씨 엔티티 {entity}를 찾을 수 없습니다."]}
+  ha_entity_unresolved: {success: ["'{entity}'를 Home Assistant 엔티티로 변환하지 못했습니다."]}
+  notes_daily_write_denied: {success: ["{title}은(는) 날짜가 지정된 일기입니다. 과거 날짜의 기록에는 작성하지 않습니다."]}
+  notes_append_target_missing: {success: ["추가할 기존 노트 {title}을(를) 찾을 수 없습니다. 기존 노트: {existing}."]}
+  ha_invalid_service_data: {success: ["{service} 호출에 대한 데이터가 유효한 JSON이 아니었습니다."]}
+  spotify_unconfigured: {success: ["Spotify가 아직 설정되지 않았습니다. data/credentials.json에 spotify_client_id, spotify_client_secret 및 spotify_refresh_token을 추가하세요."]}
+  spotify_no_match: {success: ["{query}에 대한 확신 있는 Spotify 매칭을 찾을 수 없습니다."]}
+  busy_phrase: {success: ["현재 다른 방에서 도와주고 있습니다."]}
+  notes_search_result_item: {success: ["'{title}'에서: {snippet}"]}
+  notes_search_results: {success: ["'{query}'에 대한 사용자 메모에서 {count}개의 후보를 찾았습니다(키워드 또는 주제에 따라 매칭되므로 '{query}'가 문자 그대로 포함되지 않은 항목도 있을 수 있습니다). {items}."]}
+  travel_param_date: {success: ["{field}는 YYYY-MM-DD 형식이어야 합니다."]}
+  travel_param_integer: {success: ["{field}는 정수여야 합니다."]}
+  travel_param_range: {success: ["{field}는 0에서 {maximum} 사이여야 합니다."]}
+  travel_field_return_date: {success: ["귀국일"]}
+  travel_field_check_in: {success: ["체크인"]}
+  travel_field_check_out: {success: ["체크아웃"]}
+  travel_field_adults: {success: ["성인"]}
+  travel_field_children: {success: ["어린이"]}
+  report_memory_stop: {success: ["시스템 메모리가 과부하로 인해 해당 연구를 중단했습니다. 5분간 휴식을 취한 후 다시 시도해 보겠습니다. 원하시면 그때 다시 요청해 주세요."]}
+  report_partial_saved: {success: ["일부 보고서가 저장되었습니다."]}
+  report_notes_unverified: {success: ["연구 메모를 저장했지만 요청하신 분석은 아직 확인되지 않았습니다."]}
+  report_partial_open: {success: ["일부 질문이 남아 있는 연구 보고서를 저장했습니다."]}
+  report_saved: {success: ["연구 보고서를 저장했습니다."]}
+  report_summary_question: {success: ["간략한 요약이 필요하신가요?"]}
+  ha_service_failed: {error: ["{target}에 대한 Home Assistant 작업을 확인하지 못했습니다."]}
+  ha_target_override: {error: ["서비스 데이터로 선택한 엔티티를 변경할 수 없습니다. 명령이 전송되지 않았습니다."]}
+  ha_target_unverified: {error: ["Home Assistant 대상 {target}을(를) 확인할 수 없습니다. 명령이 전송되지 않았습니다."]}
+  ha_target_rejected: {error: ["{target}에 해당하는 엔티티를 찾을 수 없습니다."]}
+  agent_confirmation_failed: {success: ["요청한 작업이 완료되었음을 확인할 수 없습니다."]}
+  agent_result_unconfirmed: {success: ["{action}의 결과를 확인할 수 없습니다."]}
+  agent_web_unconfirmed: {success: ["요청한 웹 확인이 완료되었음을 확인할 수 없습니다."]}
+  agent_reactive_fallback: {success: ["죄송합니다. 그 일을 처리할 수 없습니다."]}
+  calc_no_expression: {success: ["계산을 요청하셨지만 표현식이 주어지지 않았습니다."]}
+  calc_bad_expression: {success: ["표현식 {expression}을(를) 계산할 수 없습니다."]}
+  calc_bad_dates: {success: ["날짜 중 하나를 해석할 수 없습니다."]}
+  calc_bad_weekday: {success: ["요일을 인식할 수 없습니다."]}
+  calc_bad_amount: {success: ["변환할 금액이 숫자가 아닙니다."]}
+  calc_missing_unit: {success: ["변환할 단위를 말씀해 주세요."]}
+  calc_incompatible_units: {success: ["{source}와 {target}는 서로 다른 단위를 측정하므로 변환할 수 없습니다."]}
+  calc_unknown_units: {success: ["{source}를 {target}로 변환할 수 없습니다. 단위 중 하나를 인식하지 못했습니다."]}
+  calendar_reminder_unconfigured: {success: ["Fulloch에 알림 캘린더가 설정되어 있지 않습니다. 메모로 저장해드릴까요?"]}
+  todo_unconfigured_add: {success: ["Home Assistant에 할 일 목록이 설정되어 있지 않습니다. 메모에 추가해드릴까요?"]}
+  todo_unconfigured_read: {success: ["Home Assistant에 할 일 목록이 설정되어 있지 않습니다. 메모를 확인해드릴까요?"]}
+  todo_unconfigured: {success: ["Home Assistant에 todo 목록이 설정되어 있지 않습니다."]}
+  history_window_on: {success: ["{window}에"]}
+  history_window_last_days: {success: ["지난 {days}일"]}
+  history_window_range: {success: ["{start}에서 {end}"]}
+  history_no_states: {success: ["{target}에 대한 {window} 변경 사항이 없습니다."]}
+  history_no_conversation: {success: ["{window}에 기록된 대화가 없습니다."]}
+  history_title: {success: ["{target}의 이력"]}
+  history_truncated: {success: ["마지막 {count}개의 변경 사항만 표시합니다."]}
+  history_when: {success: ["{day} {time}"]}
+  history_user: {success: ["당신"]}
+  history_parse_failed: {success: ["'{start}'를 파싱할 수 없습니다."]}
+  history_fetch_failed: {success: ["'{target}'의 이력을 가져올 수 없습니다."]}
+  history_conversation_failed: {success: ["대화 이력을 가져올 수 없습니다."]}
+  history_weather_failed: {success: ["{target}의 날씨 이력을 가져올 수 없습니다."]}
+  travel_plan_places: {success: ["여행을 계획하려면 최소 두 곳 이상의 장소를 설명해 주세요."]}
+  travel_home_unknown: {success: ["목적지를 지정해 주세요. 집 공항은 주택 타임존에서 유추할 수 없었습니다."]}
+  travel_schedule_missing: {success: ["여행 제공업체가 모든 여정 구간에 대한 스케줄 근거를 반환하지 않았습니다."]}
+  travel_schedule_incomplete: {success: ["여행 제공업체에서 불완전한 비행 스케줄을 반환했습니다."]}
+  travel_offers_missing: {success: ["여행 제공업체에서 사용할 수 있는 항공권 제안을 반환하지 않았습니다."]}
+  travel_plan_leg: {success: ["노선 {index}: {result}"]}
+  travel_plan_result: {success: ["대표적인 미래 날짜: {date}.\n{legs}\n\n스케줄 증거가 검색되었습니다. 반환된 아티팩트 참조를 사용해 assess_itinerary를 호출하면 검색한 항공권 일정을 확인할 수 있습니다."]}
+  travel_artifact_unavailable: {success: ["그 여정 아티팩트는 이용 불가합니다."]}
+  travel_duplicate_search: {success: ["이 조사에 대한 동등한 항공권 제약 조건이 이미 검색되었습니다."]}
+  travel_outbound_mismatch: {success: ["항공사에서 요청한 노선이나 날짜와 일치하지 않는 출발 스케줄을 반환했습니다."]}
+  travel_outbound_not_selectable: {success: ["항공사에서 요청한 복귀 여정에 해당하는 선택 가능한 출발 일정을 반환하지 않았습니다."]}
+  travel_return_mismatch: {success: ["항공사에서 요청한 노선이나 날짜와 일치하지 않는 복귀 노선 스케줄을 반환했습니다."]}
+  travel_schedule_mismatch: {success: ["항공사에서 요청한 노선이나 날짜와 일치하지 않는 스케줄을 반환했습니다."]}
+  research_paper_unknown_year: {success: ["연도 미상"]}
+  research_paper_citations: {success: [", {count}회 인용됨"]}
+  research_paper_entry: {success: ["{title} ({year}{citations}). {digest} [{source}: {id}]"]}
+  research_missing_query: {success: ["검색할 논문을 지정해 주세요."]}
+  research_bad_count: {success: ["1개에서 {max}개까지의 논문 결과를 선택해 주세요."]}
+  research_unknown_source: {success: ["알 수 없는 논문 출처 {source}."]}
+  research_unavailable: {success: ["논문 검색이 일시적으로 이용 불가합니다."]}
+  research_not_found: {success: ["{query}에 해당하는 논문을 찾을 수 없습니다."]}
+  research_paper_unavailable: {success: ["제공된 검색 결과에서 해당 논문을 찾을 수 없습니다."]}
+  research_paper_invalid: {success: ["해당 논문 기록이 올바르지 않습니다."]}
+  research_paper_detail: {success: ["{title}. {digest} DOI: {doi}. 출처: {source} {id}. URL: {url}."]}
+  research_not_supplied: {success: ["제공되지 않음"]}
+  research_wolfram_disabled: {success: ["Wolfram이 활성화되어 있지 않습니다."]}
+  research_wolfram_unavailable: {success: ["Wolfram이 사용 불가능합니다: {error}"]}
+  color_rgb_invalid: {success: ["RGB 색상은 세 개 숫자가 필요합니다."]}
+  color_unreadable: {success: ["{color} 색상을 읽을 수 없습니다."]}
+  color_unknown: {success: ["{color} 색상을 모릅니다."]}
+  device_service_sent: {success: ["{service} {target}"]}
+  vacuum_start: {success: ["{target}을(를) 시작했습니다"]}
+  vacuum_resume: {success: ["{target}을(를) 재개했습니다"]}
+  vacuum_pause: {success: ["{target}을(를) 일시정지했습니다"]}
+  vacuum_stop: {success: ["{target}을(를) 종료했습니다"]}
+  vacuum_dock: {success: ["{target}을(를) 충전기로 보내는 중"]}
+  vacuum_locate: {success: ["{target} 위치 찾기 중"]}
+  vacuum_invalid: {success: ["흡입기 '{action}'하는 방법은 모릅니다 — 시작, 일시정지, 종료, 충전기, 또는 위치 찾기 시도를 해보세요."]}
+  calendar_match_all_day: {success: ["{summary}: {date} 시작 (하루 내내)"]}
+  calendar_match_timed: {success: ["{summary}: {time}부터 시작"]}
+  calendar_matches: {success: ["캘린더 검색 결과: {events}."]}
+  calendar_today: {success: ["오늘"]}
+  calendar_tomorrow: {success: ["내일"]}
+  calendar_yesterday: {success: ["어제"]}
+  calendar_this_week: {success: ["이번 주"]}
+  calendar_this_weekday: {success: ["이번 {day}"]}
+  calendar_next_weekday: {success: ["다음 {day}"]}
+  calendar_last_weekday: {success: ["지난 {day}"]}
+  calendar_search_range: {success: ["오늘로부터 {days}일 전 또는 후"]}
+  calendar_no_match: {success: ["'{event}'에 해당하는 이벤트를 {range}에서 찾을 수 없었습니다."]}
+  agent_not_completed: {success: ["미완료: {tasks}."]}
+  agent_research_correction: {success: ["감사합니다. 제안한 수정으로 해당 조사를 계속 진행하겠습니다."]}
+  agent_model_failed: {success: ["언어 모델이 실패하여 계속 진행하지 못했습니다."]}
+  agent_plan_failed: {success: ["죄송합니다, 계획을 계속 진행하지 못했습니다."]}
+  agent_steps_incomplete: {success: ["나머지 단계를 완료하지 못했습니다."]}
+  agent_compose_failed: {success: ["최종 답변을 작성하지 못했습니다."]}
+  agent_translation_unavailable: {success: ["요청한 언어로 이 응답을 드릴 수 없었습니다."]}
+  agent_live_lookup_unavailable: {success: ["사용 가능한 도구로 이 정보를 확인할 수 없었습니다."]}
+  agent_sports_score_unverified: {success: ["그 점수를 확인할 수 없습니다. 최신 결과는 리그 공식 스코어보드나 팀 경기 센터를 확인해 주세요."]}
+  agent_no_progress: {success: ["한 번의 교정 후에도 진전을 이룰 수 없었습니다. 현재 계획이 새로운 결과 없이 반복되었습니다."]}
+  agent_failed: {success: ["죄송합니다. 그 작업을 완료하지 못했습니다."]}
+  agent_research_unavailable: {success: ["현재 배경 조사가 불가능합니다. 조사를 예약하지 않았습니다."]}
+  research_request_clarification: {success: ["배경 조사 보고서를 원하셨나요? 그렇다면 조사하고 싶은 내용을 알려 주세요."]}
+  satellite_unavailable: {success: ["현재 음성 위성이 없습니다."]}
+  satellite_target_not_found: {success: ["연결된 음성 위성이 {target}이라는 이름이 없습니다."]}
+  satellite_target_ambiguous: {success: ["연결된 위성 {target}에 해당하는 것이 여러 개입니다: {names}."]}
+  satellite_message_empty: {success: ["어떤 메시지를 보내야 하나요?"]}
+  satellite_announcement_busy: {success: ["어시스턴트가 이미 발표를 전달 중입니다. 잠시 후 다시 시도해 주세요."]}
+  energy_no_sensors: {success: ["Home Assistant 에너지 센서를 찾을 수 없습니다."]}
+  energy_reading: {success: ["{label}은(는) {value} {unit}입니다."]}
+  energy_overview: {success: ["에너지 개요: {readings}."]}
+  security_settled: {success: ["보안 점검: 열린 항목이나 잠금 해제된 잠금장치가 없습니다."]}
+  security_cameras_online: {success: [" {count}개의 카메라 온라인."]}
+  security_attention: {success: ["보안 주의: {findings}."]}
+  security_open_entries: {success: ["{count}개의 열린 항목"]}
+  security_unlocked_locks: {success: ["{count}개의 잠금 해제됨"]}
+  security_cameras_unavailable: {success: ["{count}개의 카메라가 사용 불가합니다"]}
+  itinerary_preliminary: {success: ["초기 평가: {assessment} 정확한 현지 창이 없으면 요청한 활동 시점을 확인할 수 없습니다."]}
+  itinerary_field_window_start: {success: ["정차 창 {index} 시작"]}
+  itinerary_field_window_end: {success: ["정차 창 {index} 종료"]}
+  itinerary_field_departure: {success: ["구간 {index} 출발"]}
+  itinerary_field_arrival: {success: ["구간 {index} 도착"]}
+  itinerary_windows_count: {success: ["여행 시작과 각 구간 도착지마다 하나의 정차 창을 제공하세요."]}
+  itinerary_window_object: {success: ["정차 창 {index}은(는) 객체여야 합니다."]}
+  itinerary_window_order: {success: ["정차 창 {index}이(가) 시작 전에 종료됩니다."]}
+  itinerary_leg_object: {success: ["구간 {index}은(는) 객체여야 합니다."]}
+  itinerary_leg_arrival_before_departure: {success: ["구간 {index}이(가) 출발하기 전에 도착합니다."]}
+  itinerary_leg_departure_before_arrival: {success: ["구간 {index}이(가) 구간 {previous} 도착 전에 출발합니다."]}
+  itinerary_early_departure: {success: ["구간 {index}이(가) 요청한 창이 {bound}에 시작되기 전에 {place}에서 {actual}에 출발합니다."]}
+  itinerary_late_arrival: {success: ["구간 {index}이(가) {place}에 {actual}에 도착하여 요청한 창이 {bound}에 종료된 후입니다."]}
+  itinerary_not_feasible: {success: ["여정은 성립하지 않습니다:\n- {failures}"]}
+  itinerary_feasible: {success: ["여정은 제공된 현지 시간 창 내에서 성립합니다."]}
+  itinerary_chronology_feasible: {success: ["검색한 여정은 비행 구간 간 시간 순으로 성립합니다."]}
+  itinerary_no_combination: {success: ["검색한 제안 조합 중 시간 순으로 호환되는 여정 조합이 없습니다."]}
+  itinerary_invalid_json: {success: ["legs_json과 windows_json은 각각 유효한 JSON 배열이어야 합니다."]}
+  itinerary_not_arrays: {success: ["legs_json과 windows_json은 각각 JSON 배열이어야 합니다."]}
+  itinerary_timestamp_invalid: {success: ["{field}는 UTC 오프셋이 있는 ISO 타임스탬프여야 합니다."]}
+  itinerary_offset_missing: {success: ["{field}에 UTC 오프셋을 포함해야 합니다."]}
+  area_no_entities: {success: ["{area}에 {scope}엔티티를 찾지 못했습니다."]}
+  area_has_entities: {success: ["{area}에는 {names}{more}가 있습니다."]}
+  area_among_others: {success: [", 그 외"]}
+  area_bad_filter: {success: ["상태 필터는 'on' 또는 'off'여야 합니다."]}
+  area_none_in_state: {success: ["{area}에 {scope}이(가) {state}인 항목이 없습니다."]}
+  area_state_unreadable: {success: ["{area}의 엔티티 상태를 읽을 수 없습니다."]}
+  domain_light: {success: ["조명"]}
+  domain_switch: {success: ["스위치"]}
+  domain_sensor: {success: ["센서"]}
+  domain_climate: {success: ["기후"]}
+  domain_fan: {success: ["팬"]}
+  domain_cover: {success: ["커버"]}
+  domain_lock: {success: ["락"]}
+  domain_media_player: {success: ["미디어 플레이어"]}
+  domain_binary_sensor: {success: ["이진 센서"]}
+  overview_unreadable: {success: ["Home Assistant의 현재 상태를 읽을 수 없습니다."]}
+  overview_settled: {success: ["집에서는 모든 것이 안정적입니다."]}
+  overview_summary: {success: ["홈 개요: {groups}."]}
+  overview_lights: {success: ["{count}개 조명 켜짐"]}
+  overview_openings: {success: ["{count}개 열림"]}
+  overview_locks: {success: ["{count}개 잠김 해제"]}
+  overview_active: {success: ["{count}개 활성"]}
+  area_not_found: {error: ["선택한 방을 찾을 수 없습니다. 명령이 전송되지 않았습니다. 방을 다시 선택해 주세요."]}
+  area_lookup_failed: {error: ["선택한 방의 조명을 찾을 수 없습니다. 명령이 전송되지 않았습니다."]}
+  area_lookup_invalid: {error: ["선택한 방의 조명을 읽을 수 없습니다. 명령이 전송되지 않았습니다."]}
+  area_no_lights: {error: ["선택한 방에서 제어할 수 있는 조명을 찾을 수 없습니다. 명령이 전송되지 않았습니다."]}
+  unsupported_domain: {error: ["해당 기기 유형은 지원되지 않습니다. 명령이 전송되지 않았습니다."]}
+  location_not_found: {error: ["해당 방이나 층을 찾을 수 없습니다. 명령이 전송되지 않았습니다."]}
+  location_no_devices: {error: ["해당 위치에 사용할 수 있는 장치가 없습니다. 명령이 전송되지 않았습니다."]}
+  invalid_temperature: {error: ["해당 온도를 읽을 수 없습니다. 명령이 전송되지 않았습니다."]}
+  unsupported_operation: {error: ["해당 작업은 지원되지 않습니다. 명령이 전송되지 않았습니다."]}
+  timer_status_id: {success: ["타이머 {timer_id}까지 {duration} 남았습니다"]}
+  timer_status_list: {success: ["타이머 상태:\n{timers}"]}
+  timer_cancelled_id: {success: ["타이머 {timer_id} 취소됨"]}
+  report_failed_partial: {success: ["해당 보고서를 완성할 수 없지만, 지원되는 부분 작업과 연구 노트를 저장했습니다."]}
+  report_failed_search_model: {success: ["모델 오류가 발생하고 웹 검색도 사용 불가능하여 보고서를 완성할 수 없습니다."]}
+  report_failed_search: {success: ["웹 검색이 사용 불가능하여 보고서를 위한 필요한 자료를 수집할 수 없습니다."]}
+  report_failed_model: {success: ["모델 오류가 발생하여 해당 보고서를 완성할 수 없습니다."]}
+  report_failed: {success: ["해당 보고서를 완성할 수 없습니다."]}
+  finance_auth_failed: {success: ["금융 검색 인증이 실패했습니다. credentials.json의 serpapi_api_key를 업데이트하세요."]}
+  finance_unavailable: {success: ["금융 검색이 일시적으로 사용할 수 없습니다."]}
+  finance_invalid_response: {success: ["금융 검색에서 잘못된 응답을 반환했습니다."]}
+  finance_provider_rejected: {success: ["금융 검색 제공자가 요청을 거부했습니다."]}
+  entity_state: {success: ["{target}이(가) {state}입니다"]}
+  entity_brightness: {success: ["밝기: {value}%"]}
+  entity_temperature: {success: ["온도: {value}°"]}
+  entity_current_temperature: {success: ["현재 온도: {value}°"]}
+  entity_hvac_action: {success: ["에이치비이시비 동작: {value}"]}
+  entity_humidity: {success: ["습도: {value}%"]}
+  entity_position: {success: ["개방: {value}%"]}
+  entity_battery: {success: ["배터리: {value}%"]}
+  state_on: {success: ["켜짐"]}
+  state_off: {success: ["꺼짐"]}
+  state_open: {success: ["열림"]}
+  state_closed: {success: ["닫힘"]}
+  state_unlocked: {success: ["열림"]}
+  state_locked: {success: ["잠김"]}
+  state_unknown: {success: ["알 수 없음"]}
+  state_unavailable: {success: ["사용 불가"]}
+  travel_not_configured: {success: ["여행 계획이 설정되지 않았습니다. credentials.json에 serpapi_api_key를 추가하세요."]}
+  travel_auth_failed: {success: ["여행 검색 인증에 실패했습니다. credentials.json의 serpapi_api_key를 업데이트하세요."]}
+  travel_provider_rejected: {success: ["여행 검색 제공자가 요청을 거부했습니다{detail}"]}
+  travel_unavailable: {success: ["여행 검색이 일시적으로 사용할 수 없습니다."]}
+  travel_invalid_response: {success: ["여행 검색에서 잘못된 응답을 반환했습니다."]}
+  travel_failed: {success: ["여행 검색을 완료할 수 없습니다."]}
+  current_date_and_time: {success: ["{date} {time}."]}
+  travel_origin_destination_dates: {success: ["출발지, 도착지 및 여행 날짜를 설명하세요."]}
+  travel_origin_destination: {success: ["출발지와 도착지 도시 또는 공항을 모두 지정하세요."]}
+  travel_departure_date: {success: ["17 January 2027과 같은 형식으로 출발일을 알려주세요."]}
+  travel_endpoints_required: {success: ["출발지 및 도착지 공항 또는 도시 이름이 필요합니다."]}
+  travel_invalid_endpoints: {success: ["실제 출발지 및 도착지 도시 또는 IATA 공항 코드를 사용하세요."]}
+  travel_departure_invalid: {success: ["departure_date는 YYYY-MM-DD 형식으로 사용하세요. 비행기 스케줄에는 미래 날짜를 사용하세요."]}
+  travel_return_invalid: {success: ["돌아오는 날짜는 출발일보다 늦어야 합니다."]}
+  travel_adult_required: {success: ["최소 1명의 성인이 필요합니다."]}
+  travel_cabin_stops_invalid: {success: ["cabin_class는 economy, premium_economy, business 또는 first여야 하며, max_stops는 0, 1 또는 2여야 합니다."]}
+  travel_flights_empty: {success: ["해당 조건에 맞는 비행기 예약이 없습니다."]}
+  travel_hotel_location_required: {success: ["호텔 검색에는 도시 또는 위치가 필요합니다."]}
+  travel_hotel_dates_invalid: {success: ["체크아웃은 체크인 이후여야 합니다."]}
+  travel_hotels_empty: {success: ["해당 조건에 맞는 호텔이 없습니다."]}
+  travel_past_dates: {success: ["해당 비행기 날짜는 과거입니다. {dates}를 찾으셨나요?"]}
+  travel_carrier_unavailable: {success: ["운송사 미확인"]}
+  travel_duration: {success: ["{duration}분"]}
+  travel_duration_unavailable: {success: ["소요 시간 미확인"]}
+  travel_price_unavailable: {success: ["가격 미확인"]}
+  travel_time_unavailable: {success: ["시간 미확인"]}
+  travel_schedule: {success: ["{airport} 현지 {time}{offset}"]}
+  travel_flight_summary: {success: ["{carrier}; 출발 {departure}; 도착 {arrival}; {stops}개 경유; {duration}; 요금 {price}."]}
+  travel_round_trip_summary: {success: ["{carrier}; 왕복 {out_departure}에서 {out_arrival}, 복귀 {back_departure}에서 {back_arrival}; 제공사 요금 {price}"]}
+  travel_round_trip_title: {success: ["구글 항공권 왕복 결과 (가격은 변경될 수 있음):"]}
+  travel_flights_title: {success: ["구글 항공권 결과 (가격은 변경될 수 있음):"]}
+  travel_resolved_route: {success: ["대표적인 미래 날짜: {date}. 해결된 경로: {origin} ({origin_code})에서 {destination} ({destination_code})까지.\n{results}"]}
+  travel_hotels_title: {success: ["구글 호텔 결과 (가격은 변경될 수 있음):"]}
+  travel_hotel_summary: {success: ["{index}. {name}; 총 {total}; 평점 {rating}; {address}; {cancellation}."]}
+  travel_no_rating: {success: ["평점 미확인"]}
+  travel_no_address: {success: ["주소 미확인"]}
+  travel_free_cancellation: {success: ["무료 취소"]}
+  travel_cancellation_unknown: {success: ["취소 조건 미확인"]}
+  travel_unnamed_property: {success: ["이름 없는 부동산"]}
+  calendar_recurrence_daily: {success: ["일간"]}
+  calendar_recurrence_weekly: {success: ["주간"]}
+  calendar_recurrence_monthly: {success: ["월간"]}
+  calendar_no_events: {success: ["예약된 이벤트가 없습니다."]}
+  calendar_untitled: {success: ["이벤트"]}
+  calendar_event_all_day: {success: ["{day} 전체, {summary}."]}
+  calendar_event_timed: {success: ["{day} {time}에 '{summary}'."]}
+  calendar_created: {success: ["'{summary}' 추가{time} {date}{recurrence}"]}
+  calendar_created_time: {success: [" {time}에"]}
+  color_red: {success: ["빨간색"]}
+  color_green: {success: ["초록색"]}
+  color_blue: {success: ["파란색"]}
+  color_yellow: {success: ["노란색"]}
+  color_orange: {success: ["주황색"]}
+  color_purple: {success: ["보라색"]}
+  color_pink: {success: ["분홍색"]}
+  color_white: {success: ["흰색"]}
+  color_warm_white: {success: ["온백색"]}
+  color_cool_white: {success: ["냉백색"]}
+  color_cyan: {success: ["시안"]}
+  color_magenta: {success: ["자홍색"]}
+  device_on: {success: ["{target} 켜기"]}
+  device_on_brightness: {success: ["{target} {value}퍼센트로 켜기"]}
+  device_off: {success: ["{target} 끄기"]}
+  device_toggle: {success: ["{target}을 켜고 끌었습니다."]}
+  device_room_on: {success: ["{area}의 조명을 켰습니다."]}
+  device_room_on_brightness: {success: ["{area}의 조명을 {value}퍼센트로 켰습니다."]}
+  device_room_off: {success: ["{area}의 조명을 끌었습니다."]}
+  device_room_toggle: {success: ["{area}의 조명을 켜고 끌었습니다."]}
+  device_room_brightness: {success: ["{area}의 조명을 {value}퍼센트로 설정했습니다."]}
+  device_brightness: {success: ["{target}을 {value}퍼센트로 설정했습니다."]}
+  device_color: {success: ["{target}을 {color}로 설정했습니다."]}
+  device_room_color: {success: ["{area}의 조명을 {color}로 설정했습니다."]}
+  light_target_ambiguous: {success: ["\"{target}\"에 대한 결과가 여러 개입니다. 어떤 조명, 방, 층을 말씀하시는지 알려주세요."]}
+  light_target_denied: {success: ["\"{target}\"은 음성 제어를 사용할 수 없습니다."]}
+  device_climate: {success: ["{target}을 {value}도로 설정했습니다."], error: ["Home Assistant에서 요청을 수락했지만 {target}의 설정 온도가 {value}도인지 확인하지 못했습니다."]}
+  device_invalid_brightness: {success: ["밝기 백분율을 확인할 수 없습니다."]}
+  ack_generic: {success: ["알겠습니다."]}
+  ack_music: {success: ["찾는 중입니다."]}
+  ack_web: {success: ["검색 중입니다."]}
+  daily_when_today: {success: ["오늘"]}
+  daily_when_date: {success: ["{date}일"]}
+  daily_not_found: {success: ["{when}에 기록된 메모가 없습니다."]}
+  daily_read_failed: {success: ["메모 {when}을(를) 읽을 수 없습니다."]}
+  daily_read: {success: ["메모 {when}: {text}{continuation}"]}
+  calc_scientific: {success: ["{mantissa}에 10의 {exponent}제곱을 곱한 값"]}
+  calc_undefined: {success: ["정의되지 않음"]}
+  calc_infinity: {success: ["무한대"]}
+  calc_negative_infinity: {success: ["음의 무한대"]}
+  calc_million: {success: ["{value}백만"]}
+  calc_billion: {success: ["{value}십억"]}
+  calc_trillion: {success: ["{value}조"]}
+  calc_date: {success: ["캘린더 날짜: {date}."]}
+  calc_date_range: {success: ["캘린더 범위: {start}부터 {end}까지."]}
+  calc_same_day: {success: ["같은 날입니다."]}
+  calc_days_between: {success: ["두 날짜 사이에는 {count}개의 {unit}가 있습니다."]}
+  calc_date_of: {success: ["{date}입니다."]}
+  calc_conversion: {success: ["{source}는 {result}입니다."]}
+  spotify_playing_music: {success: ["spotify에서 음악을 재생 중입니다."]}
+  sing_song_as_lyrics: {success: ["조금 노래 읽어줄게: 달이 떠 있고, 거리는 고요해. 별들이 언덕 위 춤을 추네. 따라서 흥얼거리며 조용한 작은 선율을 즐겨."]}
+  spotify_playing_playlist: {success: ["재생목록 '{name}'을(를) 재생 중입니다."]}
+  spotify_playing_artist: {success: ["Spotify에서 '{name}'을(를) 재생 중입니다."]}
+  spotify_playing_track: {success: ["{artist}의 '{name}'을(를) 재생 중입니다."]}
+  spotify_missing_query: {success: ["아티스트와 곡, 재생목록 이름 또는 검색어를 입력해 주세요."]}
+  spotify_play_failed: {success: ["요청을 Spotify에서 재생할 수 없습니다."]}
+  obsidian_insert_empty: {success: ["무엇을 삽입해드릴까요?"]}
+  obsidian_disabled: {success: ["안전상 대시보드에서 Obsidian 편집이 비활성화되어 있습니다."]}
+  obsidian_insert_disconnected: {success: ["Obsidian이 연결되어 있지 않아 커서 위치에 텍스트를 삽입할 수 없습니다."]}
+  obsidian_insert_sent: {success: ["활성화된 Obsidian 메모의 커서 위치에 해당 텍스트를 보냈습니다."]}
+  obsidian_rename_empty: {success: ["활성화된 메모를 무엇으로 불러드릴까요?"]}
+  obsidian_rename_disconnected: {success: ["Obsidian이 연결되어 있지 않아 활성화된 메모를 변경할 수 없습니다."]}
+  obsidian_rename_sent: {success: ["활성화된 Obsidian 메모를 '{title}'으로 변경하는 요청을 보냈습니다."]}
+  obsidian_delete_disconnected: {success: ["Obsidian이 연결되어 있지 않아 활성화된 메모를 삭제할 수 없습니다."]}
+  obsidian_delete_sent: {success: ["활성화된 Obsidian 메모를 삭제하는 요청을 보냈습니다."]}
+  obsidian_replace_empty: {success: ["선택한 텍스트로 대체할 내용을 무엇으로 할까요?"]}
+  obsidian_replace_disconnected: {success: ["Obsidian이 연결되어 있지 않아 선택한 텍스트를 대체할 수 없습니다."]}
+  obsidian_replace_sent: {success: ["Obsidian에서 선택한 텍스트를 대체하는 요청을 보냈습니다."]}
+  notes_list: {success: ["{count}개의 메모가 있습니다: {titles}."]}
+  note_read: {success: ["노트 '{title}': {text}{continuation}"]}
+  note_continues: {success: [" (노트가 계속됩니다)"]}
+  notes_search_empty: {success: ["검색할 내용을 알려주세요."]}
+  notes_search_not_found: {success: ["노트에 {query}에 대한 내용은 찾을 수 없습니다."]}
+  finance_not_configured: {success: ["금융 연구가 설정되어 있지 않습니다. credentials.json에 serpapi_api_key를 추가하세요."]}
+  finance_bad_symbol: {success: ["NASDAQ:TSLA와 같은 주식 심볼을 요청하세요."]}
+  finance_bad_window: {success: ["1D, 5D, 1M, 6M, YTD, 1Y, 5Y 또는 MAX 차트 기간을 선택하세요."]}
+  finance_not_found: {success: ["해당 주식에 대한 정보를 찾을 수 없습니다."]}
+  finance_unverified_symbol: {success: ["{symbol}에 대한 상품을 확인할 수 없습니다."]}
+  finance_wrong_symbol: {success: ["반환된 종목이 {symbol}과 일치하는지 확인할 수 없습니다."]}
+  finance_bad_currency: {success: ["AUD, USD와 같은 3자리의 ISO 통화 코드를 사용하세요."]}
+  finance_same_currency: {success: ["다른 두 통화를 선택하세요."]}
+  finance_bad_amount: {success: ["음수가 아닌 수치를 입력하세요."]}
+  finance_missing_rate: {success: ["{base}/{quote}를 가져왔지만 제공업체가 수치 환율을 주지 않았습니다."]}
+  finance_empty_watchlist: {success: ["관심 종목이 설정되어 있지 않습니다."]}
+  finance_watchlist_failed: {success: ["설정된 관심 종목을 가져올 수 없습니다."]}
+  finance_watchlist_partial: {success: ["관심 종목 {received}개/{total}개의 시세만 가져왔습니다. 미제공: {symbols}."]}
+  finance_market_failed: {success: ["광범위한 시장 스냅샷을 가져올 수 없습니다."]}
+  weather_history_missing: {success: ["{target}의 {date} 날씨 기록이 없습니다."]}
+  weather_history_unusable: {success: ["{date}에 사용할 수 있는 날씨 데이터가 없습니다."]}
+  weather_history_title: {success: ["{target}의 날씨 기록"]}
+  weather_yesterday: {success: ["어제"]}
+  finance_percent: {success: ["{value} 퍼센트"]}
+  finance_no_price: {success: ["가격이 제공되지 않았습니다"]}
+  finance_quote: {success: ["{name}이(가) {price}에 거래되고 있습니다."]}
+  finance_quote_exchange: {success: ["{name}이(가) {exchange}에서 {price}에 거래되고 있습니다."]}
+  finance_up: {success: ["{amount}만큼 상승했습니다"]}
+  finance_down: {success: ["{amount}만큼 하락했습니다"]}
+  finance_movement_percent: {success: ["{detail}, 또는 {percent}."]}
+  finance_movement: {success: ["{detail}."]}
+  finance_moved: {success: ["{percent}만큼 움직였습니다."]}
+  finance_conversion: {success: ["{amount} {base}는 대략 {conversion} {quote}입니다."]}
+  finance_timestamps: {success: ["인용 타임스탬프: {quoted}; {retrieved}에 검색됨; {cache}."]}
+  finance_no_timestamp: {success: ["제공자 타임스탬프가 제공되지 않았습니다"]}
+  finance_cache_bypass: {success: ["캐시 우회 요청"]}
+  finance_cache_allowed: {success: ["제공자 캐시가 허용됩니다(최대 1시간)"]}
+  temperature_missing: {success: ["죄송합니다. {target}의 온도 값을 찾을 수 없었습니다."]}
+  temperature_unreadable: {success: ["{target}의 온도를 읽을 수 없었습니다."]}
+  temperature_current: {success: ["{target}은 {value} {unit}"]}
+  temperature_with_target: {success: ["{target}은 {value} {unit}이며, {setpoint} {unit}로 설정됨"]}
+  weather_forecast: {success: ["{target}의 예보"]}
+  weather_current: {success: ["현재 {condition}"]}
+  weather_current_temperature: {success: ["현재 {condition}로 {temperature} {unit}"]}
+  weather_day_condition: {success: ["{day} {condition}"]}
+  weather_range: {success: ["{low}에서 {high} {unit}"]}
+  weather_high: {success: ["최고 {high} {unit}"]}
+  weather_rain_chance: {success: ["{value}퍼센트의 비가 올 확률"]}
+  weather_today: {success: ["오늘"]}
+  weather_tomorrow: {success: ["내일"]}
+  weather_celsius: {success: ["섭씨"]}
+  weather_fahrenheit: {success: ["화씨"]}
+  weather_unknown: {success: ["알 수 없음"]}
+  weather_clear: {success: ["맑음"]}
+  weather_cloudy: {success: ["흐림"]}
+  weather_severe: {success: ["심한 기상 현상"]}
+  weather_fog: {success: ["안개가 끼었습니다"]}
+  weather_hail: {success: ["얼쑤가 옵니다"]}
+  weather_thunder: {success: ["뇌우가 옵니다"]}
+  weather_partly_cloudy: {success: ["구름이 부분적으로 끼었습니다"]}
+  weather_heavy_rain: {success: ["강한 비가 옵니다"]}
+  weather_rain: {success: ["비가 옵니다"]}
+  weather_snow: {success: ["눈이 옵니다"]}
+  weather_sleet: {success: ["얼음 비가 옵니다"]}
+  weather_sunny: {success: ["맑습니다"]}
+  weather_windy: {success: ["바람이 강합니다"]}
+  research_queued: {success: ["이전 작업을 아직 진행 중입니다. 이 작업을 다음으로 예약했습니다."]}
+  research_started: {success: ["살펴보고 완료되면 알려드리겠습니다."]}
+  satellite_announcement_queued: {success: ["공지사항이 {target}에 예약되었습니다."]}
+  timer_extended: {success: ["타이머 {timer_id}가 {duration}만큼 연장되었습니다"]}
+  timer_not_found: {error: ["타이머 {timer_id}를 찾을 수 없습니다"]}
+  fallback_no_ai: {success: ["현재는 지원되는 로컬 명령어만 처리할 수 있습니다."]}
+  fallback_ai_unreachable: {success: ["현재 AI 서버에 연결할 수 없습니다. 기본 명령어는 여전히 작동합니다."]}
+  fallback_tool_unavailable: {success: ["아직 해당 설정에 맞는 도구가 없습니다."]}
+  device_locked: {success: ["'{target}'을(를) 잠겼습니다."]}
+  device_unlocked: {success: ["'{target}'을(를) 잠금 해제했습니다."]}
+  device_opened: {success: ["'{target}'을(를) 열었습니다."]}
+  device_closed: {success: ["'{target}'을(를) 닫았습니다."]}
+  device_stopped: {success: ["'{target}'을(를) 정지했습니다."]}
+  device_position: {success: ["'{target}'을(를) {value}퍼센트 개방으로 설정했습니다."]}
+  device_fan_speed: {success: ["'{target}'의 속도를 {value}퍼센트로 설정했습니다."]}
+  device_scene: {success: ["시나리오 '{target}'가 활성화되었습니다."]}
+  device_script: {success: ["'{target}' 실행 중입니다."]}
+  calendar_no_calendar: {success: ["Home Assistant에 설정된 캘린더가 없습니다."]}
+  calendar_unreachable: {success: ["캘린더에 접속할 수 없습니다."]}
+  calendar_bad_date: {success: ["해당 날짜를 해석할 수 없습니다. YYYY-MM-DD 형식으로 입력해 주세요."]}
+  calendar_bad_time: {success: ["해당 시간을 해석할 수 없습니다. HH:MM 형식으로 입력해 주세요."]}
+  calendar_bad_end_time: {success: ["종료 시간을 해석할 수 없습니다. HH:MM 형식으로 입력해 주세요."]}
+  todo_added: {success: ["'{item}'을(를) 목록에 추가했습니다."]}
+  todo_unreachable: {success: ["투두 목록에 접속할 수 없습니다."]}
+  todo_empty: {success: ["목록이 비어 있습니다."]}
+  todo_one: {success: ["{item} 항목이 1개 있습니다."]}
+  todo_multiple: {success: ["{items} 항목이 {count}개 있습니다."]}
+  todo_no_pending_match: {success: ["'{item}'과(와) 일치하는 미완료 항목이 없습니다."]}
+  todo_not_found: {success: ["'{item}'을(를) 목록에서 찾을 수 없습니다."]}
+  todo_completed: {success: ["'{item}' 완료했습니다"]}
+  media_no_speakers: {success: ["조절할 스피커가 없습니다."]}
+  media_invalid_volume: {success: ["볼륨 백분율을 확인할 수 없습니다."]}
+  media_no_device: {success: ["변경할 장치가 없습니다."]}
+  media_volume_set: {success: ["{target} 볼륨을 {value}로 설정했습니다"]}
+  media_louder: {success: ["{target} 소리를 높였습니다"]}
+  media_quieter: {success: ["{target} 소리를 줄였습니다"]}
+  media_source: {success: ["{target} 소스를 {source}로 변경했습니다"]}
+  media_paused: {success: ["{target} 일시정지했습니다"]}
+  media_resumed: {success: ["{target} 재생을 계속했습니다"]}
+  media_skipped: {success: ["{target} 건너뛰었습니다"]}
+  media_previous: {success: ["{target} 이전 곡으로"]}
+  media_muted: {success: ["{target} 소리를 끌었습니다"]}
+  media_unmuted: {success: ["{target} 소리를 켰습니다"]}
+  spotify_paused: {success: ["Spotify를 일시정지했습니다."]}
+  spotify_resumed: {success: ["Spotify를 계속 재생합니다."]}
+  spotify_skipped: {success: ["Spotify에서 다음 곡으로 건너뛰었습니다."]}
+  spotify_previous: {success: ["Spotify에서 이전 곡으로"]}
+  spotify_no_device: {success: ["Spotify를 제어하지 못했습니다. 활성 장치가 없습니다."]}
+  media_no_pause: {success: ["어느 재생기를 일시정지하는지 알 수 없습니다."]}
+  media_no_resume: {success: ["어느 재생기를 계속 재생하는지 알 수 없습니다."]}
+  media_no_skip: {success: ["어느 재생기를 건너뛰는지 알 수 없습니다."]}
+  media_no_previous: {success: ["어느 재생기를 되감는지 알 수 없습니다."]}
+  media_no_louder: {success: ["어느 스피커를 높이는지 알 수 없습니다."]}
+  media_no_quieter: {success: ["어느 스피커를 낮추는지 알 수 없습니다."]}
+  media_no_mute: {success: ["어느 스피커를 끄는지 알 수 없습니다."]}
+  notes_empty: {success: ["저장된 메모가 없습니다."]}
+  note_not_found: {success: ["'{title}'에 대한 메모를 찾을 수 없습니다."]}
+  note_read_failed: {success: ["'{title}' 메모를 읽지 못했습니다."]}
+  note_already_exists: {success: ["'{title}' 메모가 이미 존재하여 추가할 내용이 없었습니다."]}
+  note_update_failed: {success: ["'{title}' 메모를 업데이트하지 못했습니다."]}
+  note_updated: {success: ["'{title}' 메모에 추가했습니다."]}
+  note_save_failed: {success: ["{title} 메모를 저장하지 못했습니다."]}
+  note_saved: {success: ["새로운 메모 '{title}'를 저장했습니다."]}
+  note_append_empty: {success: ["추가할 내용이 없었습니다."]}
+  note_append_failed: {success: ["{title} 메모에 추가하지 못했습니다."]}
+  note_appended: {success: ["{title} 메모에 추가했습니다."]}
+  daily_log_empty: {success: ["기록할 내용이 없었습니다."]}
+  daily_log_failed: {success: ["오늘의 메모를 업데이트하지 못했습니다."]}
+  daily_log_saved: {success: ["오늘의 메모에 {time}에 기록했습니다."]}
+  fact_empty: {success: ["기억할 내용이 없었습니다."]}
+  fact_save_failed: {success: ["그 사실을 저장하지 못했습니다."]}
+  fact_saved: {success: ["알겠습니다, 기억해둘게요."]}
+  calculation_result: {success: ["결과는 {value}입니다."]}
+  calculation_divide_by_zero: {success: ["0으로 나누는 계산은 해답이 없습니다."]}
+  time: {success: ["현재 시각은 {time}입니다."]}
+  date: {success: ["오늘은 {date}입니다."]}
+  timer_started: {success: ["{duration} 타이머를 시작했습니다."]}
+  timer_cancelled: {success: ["타이머가 취소되었습니다."]}
+  timer_completed: {success: ["타이머가 종료되었습니다."]}
+  timer_status: {success: ["타이머의 남은 시간은 {duration}입니다."]}
+  timer_status_multiple: {success: ["타이머별 남은 시간은 {durations}입니다."]}
+  timer_none: {success: ["활성 타이머가 없습니다."], error: ["활성 타이머가 없습니다."]}
+  timer_ambiguous: {error: ["여러 타이머가 활성 상태입니다. 취소할 타이머를 지정하세요."]}
+  timer_limit: {error: ["활성 타이머가 너무 많습니다. 시작하기 전에 하나를 취소하세요."]}
+  timer_too_long: {error: ["타이머는 최대 7일입니다."]}
+  timer_invalid_duration: {error: ["타이머 지속 시간을 이해하지 못했습니다."]}
+  light_brightness: {success: ["조명 밝기를 {value}퍼센트로 설정했습니다."]}
+  climate_temperature: {success: ["온도를 {value}도로 설정했습니다."]}
+  cover_position: {success: ["위치 를 {value}퍼센트로 설정했습니다."]}
+  media_volume: {success: ["볼륨을 {value}퍼센트로 설정했습니다."]}
+  ha_unreachable: {error: ["Home Assistant에 연결할 수 없습니다."]}
+  ha_timeout: {error: ["Home Assistant가 응답하지 않았습니다."]}
+  ha_not_configured: {error: ["Home Assistant가 설정되어 있지 않습니다."]}
+  voice_denied: {error: ["해당 장치는 음성 제어를 사용할 수 없습니다. 명령이 전송되지 않았습니다."]}
+  light_on: {success: ["조명을 켜는 명령을 보냈습니다."]}
+  light_off: {success: ["조명을 끄는 명령을 보냈습니다."]}
+  operation_failed: {error: ["죄송합니다. 요청을 완료하지 못했습니다."]}

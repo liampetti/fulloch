@@ -2,17 +2,16 @@
 
 import logging
 import math
-import os
 import re
 
 import requests
 
 from core.satellite_context import current_response_language
-from server.credentials_store import get_credential
 from utils.local_time import now
 from utils.response_language import response as localized_response
 
 from ._config import config
+from ._serpapi import api_key as _api_key
 from .thinking_playbooks import thinking_playbook
 from .tool_registry import ThinkingResult, tool
 
@@ -39,10 +38,6 @@ _CURRENCY_NAMES = {
 }
 
 logger = logging.getLogger(__name__)
-
-
-def _api_key() -> str:
-    return os.environ.get("SERPAPI_API_KEY") or get_credential("serpapi_api_key")
 
 
 def _available() -> bool:

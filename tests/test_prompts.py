@@ -140,13 +140,13 @@ class TestAgentPromptShape:
         assert "dry observational humor" in prompt
         assert "<|style:whispering|>" not in prompt
 
-    def test_non_balanced_personality_styles_tool_delivery(self, notes_dir):
+    def test_non_balanced_personality_styles_satellite_announcements(self, notes_dir):
         prompt = prompts.get_agent_system_prompt(personality="wry")
         assert "For `send_satellite_message`" in prompt
         assert "send_satellite_message" in prompt
         assert "kitchen's patience has been noted" in prompt
         assert '"dinner is ready"}]}' not in prompt
-        assert '"delivery": "..."' in prompt
+        assert "Omit `delivery`: the tool result supplies the confirmation." in prompt
 
     def test_balanced_personality_keeps_tool_delivery_literal(self, notes_dir):
         prompt = prompts.get_agent_system_prompt(personality="balanced")
@@ -244,7 +244,7 @@ class TestAgentPromptShape:
 
         assert "not a new user question" in prompt
         assert "Keep answering the original request" in prompt
-        assert "Never use `delivery` for a query or calculation" in prompt
+        assert "Omit `delivery`: the tool result supplies the confirmation." in prompt
 
     def test_calendar_examples_use_the_explicit_named_event_tool(self, notes_dir, monkeypatch):
         monkeypatch.setattr(

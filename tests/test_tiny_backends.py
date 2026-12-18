@@ -1,4 +1,4 @@
-"""Moonshine (experimental edge) ASR backend — verifies the v2.1.9 pipeline
+"""Moonshine ASR backend — verifies the v2.1.9 pipeline
 contract against a fake pipe (no model load). Kokoro TTS moved to ONNX
 (test_tts_onnx)."""
 

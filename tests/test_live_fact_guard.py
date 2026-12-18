@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from core.live_fact_guard import date_time_conflict, live_fact_requirement
+from core.live_fact_guard import date_time_conflict, live_fact_requirement, memory_framed
 
 
 @pytest.mark.parametrize("prompt,tools,clock_intent", [
@@ -68,3 +68,24 @@ def test_calendar_guard_checks_explicit_links_without_changing_other_dates(reply
         assert conflict is None
     else:
         assert problem in conflict
+
+
+@pytest.mark.parametrize("reply", [
+    "The Lakers lead 109 to 94, but I have no current information to verify that.",
+    "I can't verify today's score from what I remember of last season.",
+    "Based on my memory they were strong last season; the result may be outdated.",
+    "Ich habe keine aktuellen Informationen, um das zu überprüfen.",
+    "Je ne peux pas vérifier ce score; il pourrait être obsolète.",
+    "No puedo verificar el marcador de hoy.",
+])
+def test_memory_framed_accepts_explicit_caveats(reply):
+    assert memory_framed(reply)
+
+
+@pytest.mark.parametrize("reply", [
+    "",
+    "The Lakers lead 109 to 94.",
+    "Tomorrow is Saturday.",
+])
+def test_memory_framed_rejects_unframed_claims(reply):
+    assert not memory_framed(reply)

@@ -9,9 +9,9 @@ def _make_seed(tmp_path):
     (seed / "grammars").mkdir(parents=True)
     (seed / "grammars" / "agent.gbnf").write_text('root ::= "x"')
     (seed / "wakeword").mkdir()
-    (seed / "wakeword" / "hey_atticus_v0.3.onnx").write_bytes(b"wakeword model")
+    (seed / "wakeword" / "atticus_v0.9.onnx").write_bytes(b"wakeword model")
     (seed / "wakeword" / "hey_atticus_v0.7.onnx").write_bytes(b"new wakeword model")
-    (seed / "config.example.yml").write_text("general:\n  wakeword: hey atticus\n")
+    (seed / "config.example.yml").write_text("general:\n  wakeword: atticus\n")
     return seed
 
 
@@ -38,7 +38,7 @@ def test_seeds_wakeword_models_without_overwriting_a_replacement(tmp_path):
 
     ensure_scaffolding(str(data), seed_dir=str(seed))
 
-    wakeword = data / "models" / "wakeword" / "hey_atticus_v0.3.onnx"
+    wakeword = data / "models" / "wakeword" / "atticus_v0.9.onnx"
     assert wakeword.read_bytes() == b"wakeword model"
     assert (data / "models" / "wakeword" / "hey_atticus_v0.7.onnx").read_bytes() == b"new wakeword model"
 
@@ -119,6 +119,57 @@ def test_new_language_defaults_are_discovered_and_preserve_edits(tmp_path):
     assert "added: value" in content
 
 
+def test_migrate_fastpath_commands_and_preserve_existing_routes(tmp_path):
+    from ruamel.yaml import YAML
+
+    from core.bootstrap import _merge_fastpath_defaults
+
+    source = tmp_path / "seed.yaml"
+    source.write_text("routes:\n  - {operation: time, pattern: default}\n")
+    target = tmp_path / "mounted.yaml"
+    target.write_text(
+        "commands:\n  - {operation: time, pattern: custom, enabled: false}\n"
+        "routes:\n  - {extractor: stop, operation: pause}\n"
+    )
+
+    _merge_fastpath_defaults(source, target)
+
+    data = YAML(typ="safe").load(target.read_text())
+    assert data == {"routes": [
+        {"operation": "time", "pattern": "custom", "enabled": False},
+        {"extractor": "stop", "operation": "pause"},
+    ]}
+
+
+def test_upgrade_stock_english_brightness_routes(tmp_path):
+    from pathlib import Path
+
+    from ruamel.yaml import YAML
+
+    from core.bootstrap import _merge_fastpath_defaults
+
+    source = Path(__file__).resolve().parents[1] / "data/intents/en/fulloch-fastpath.yaml"
+    target = tmp_path / "mounted.yaml"
+    target.write_text(
+        "routes:\n"
+        "  - {extractor: light_brightness, operation: brightness}\n"
+        "  - {extractor: dim_brighten, operation: brightness}\n"
+        "  - {extractor: stop, operation: pause}\n"
+    )
+
+    _merge_fastpath_defaults(source, target)
+    after_upgrade = target.read_text()
+    data = YAML(typ="safe").load(after_upgrade)
+    assert data["routes"] == [
+        {"extractor": "light_brightness", "operation": "light_brightness"},
+        {"extractor": "stop", "operation": "pause"},
+    ]
+    assert "relative_light_brightness" in data["patterns"]
+
+    _merge_fastpath_defaults(source, target)
+    assert target.read_text() == after_upgrade
+
+
 def test_response_seed_race_does_not_overwrite_user_file(tmp_path, monkeypatch):
     from core import bootstrap
 
@@ -163,7 +214,7 @@ def test_generates_https_cert_and_wires_it_on_first_run(tmp_path):
     assert "dashboard_ssl_certfile" in text
     assert "dashboard_ssl_keyfile" in text
     # The seed's other keys (e.g. wakeword) must survive the ruamel round-trip.
-    assert "wakeword: hey atticus" in text
+    assert "wakeword: atticus" in text
 
 
 def test_does_not_overwrite_existing(tmp_path):

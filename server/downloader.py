@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Optional
 
-from core.backends import DOMAINS, LLM
+from core.backends import LLM, selected_models
 
 logger = logging.getLogger(__name__)
 
@@ -221,8 +221,7 @@ def plan_assets(resolved: dict, models_dir: str = "./data/models") -> list:
     grammars = str(Path(models_dir) / "grammars")
     assets: list = []
 
-    for domain in DOMAINS:
-        cfg = resolved[domain]
+    for domain, cfg in selected_models(resolved):
         spec = cfg["spec"]
         model = cfg["model"]
         if projector := cfg.get("projector_download"):

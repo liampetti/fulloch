@@ -11,10 +11,11 @@ from pathlib import Path
 from typing import Optional
 
 import uvicorn
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from .dashboard_discovery import DISCOVERY_PATH, attach_dashboard_discovery
 from .lifecycle import READY, AppContext, Lifecycle
 from .routes_auth import register_auth_routes
 from .routes_chat import (
@@ -72,7 +73,7 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 _AUTH_EXEMPT_PATHS = frozenset({
     "/login", "/auth/login", "/auth/logout",
     "/logo.png", "/parloch.png", "/fulloch_animate.png", "/favicon.ico",
-    "/ready",
+    "/ready", DISCOVERY_PATH,
 })
 
 
@@ -98,6 +99,12 @@ def create_app(
     lifecycle = context.lifecycle
     app = FastAPI(title="Fulloch Dashboard")
     context.satellite_provisioning = ProvisioningTransactions(context.config_path)
+
+    @app.head(DISCOVERY_PATH)
+    def identify_dashboard() -> Response:
+        return Response(status_code=204, headers={
+            "X-Fulloch-Listener": "dashboard", "Cache-Control": "no-store",
+        })
 
     @app.on_event("shutdown")
     def close_satellite_provisioning():
@@ -203,6 +210,8 @@ def start_dashboard(
             ssl_kwargs = {"ssl_certfile": ssl_certfile, "ssl_keyfile": ssl_keyfile}
 
     app = create_app(assistant, lifecycle=lifecycle, context=context)
+    discovery_override = None
+    mobile_http_listener = None
     if context is not None:
         from .config_store import read_config
 
@@ -213,19 +222,24 @@ def start_dashboard(
             general = {}
         if not isinstance(general, dict):
             general = {}
+        discovery_url = general.get("dashboard_discovery_url")
+        if isinstance(discovery_url, str):
+            discovery_override = discovery_url.strip() or None
         if general.get("mobile_http_enabled") is True:
             from .mobile_http_server import start_mobile_http
 
             try:
                 mobile_port = int(general.get("mobile_http_port", 8770))
+                mobile_host = general.get("mobile_http_host", "127.0.0.1")
                 if not 1 <= mobile_port <= 65535:
                     raise ValueError("invalid mobile HTTP port")
                 start_mobile_http(
                     app, Path(context.config_path).parent / "mobile-pairing",
-                    host=general.get("mobile_http_host", "127.0.0.1"),
+                    host=mobile_host,
                     port=mobile_port,
                     allow_loopback=bool(ssl_kwargs),
                 )
+                mobile_http_listener = (mobile_host, mobile_port)
             except (OSError, TypeError, ValueError) as error:
                 logger.error("Mobile HTTP disabled: %s", error)
         if ssl_kwargs and getattr(app.state, "mobile_management", None) is None:
@@ -244,6 +258,12 @@ def start_dashboard(
                     os.close(lock_fd)
             except (OSError, TypeError, ValueError) as error:
                 logger.error("Mobile HTTPS pairing disabled: %s", error)
+    if discovery_override or ssl_kwargs or mobile_http_listener:
+        attach_dashboard_discovery(
+            app, discovery_override,
+            https_listener=(host, port) if ssl_kwargs else None,
+            mobile_http_listener=mobile_http_listener,
+        )
     if ssl_kwargs:
         app.state.satellite_dashboard_certificate = Path(ssl_certfile).read_text(encoding="utf-8")
         ca_path = Path(ssl_certfile).parent / "fulloch-home-ca.crt"

@@ -55,12 +55,7 @@ thinking_playbook(
     fallback_capability="external_information",
 )
 
-# Defensive read so importing this module never crashes when no `search` config
-# is present (e.g. the test suite / CI with no data/config.yml). In production
-# the module is only loaded when the `search` key exists (see tools/__init__.py).
-SEARXNG_URL = normalize_url(
-    (config.get("search") or {}).get("searxng_url", "http://localhost:8080/search")
-)  # adds scheme if missing, drops trailing slash
+SEARXNG_URL = normalize_url((config.get("search") or {}).get("searxng_url"))
 
 # Per-snippet cap. Wide enough to give the agent rich source material to
 # triangulate from; the inline summariser (see core/assistant.py) does the
@@ -777,6 +772,7 @@ def _retrieval_argument_error(message: str, scope: str, parameter: str, allowed_
         "jokes, or anything the assistant can answer from its own training."
     ),
     aliases=["web_search", "current_events", "fact_search"],
+    available=lambda: bool(SEARXNG_URL),
     thinking_outcome=True,
 )
 def external_information(
@@ -785,6 +781,9 @@ def external_information(
 ) -> str:
     """Fetch top SearXNG snippets and wrap them with a `User question:` sentinel
     that `_handle_wakeword` routes to the chat fallback."""
+    if not SEARXNG_URL:
+        return ThinkingResult(localized_response("agent_live_lookup_unavailable"), status="unavailable",
+                              scope="SearXNG has no configured search URL.")
     # Search the TOPIC, not a meta-instruction. The model often phrases the query
     # as "summarize today's news" — but this tool does its own summarising, so
     # searching that verbatim pulls articles *about summarising news* instead of

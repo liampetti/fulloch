@@ -176,13 +176,14 @@ def test_server_failure_detail_does_not_guess_oom_for_unknown_process_exit(monke
     assert "GPU memory fault" not in detail
 
 
-def test_memory_emergency_cools_down_and_does_not_repeat_recovery(monkeypatch):
+def test_memory_emergency_recovers_via_backoff_retry_after_repeated_emergencies(monkeypatch):
     from core import llm_openai, memory_guard
 
     threads = []
     sleeps = []
     stopped = []
     cancelled = []
+    pressure = {"overloaded": False}
 
     class Process:
         pid = 42
@@ -210,7 +211,14 @@ def test_memory_emergency_cools_down_and_does_not_repeat_recovery(monkeypatch):
     monkeypatch.setattr(slm.threading, "Thread", Thread)
     monkeypatch.setattr(slm.atexit, "register", lambda _func: None)
     monkeypatch.setattr(slm.time, "sleep", sleeps.append)
-    monkeypatch.setattr(memory_guard, "snapshot", lambda: memory_guard.MemorySnapshot(None, None, None, None))
+
+    def _snapshot():
+        if pressure["overloaded"]:
+            # available < 512 MiB -> overloaded() True
+            return memory_guard.MemorySnapshot(None, None, 0, None)
+        return memory_guard.MemorySnapshot(None, None, None, None)
+
+    monkeypatch.setattr(memory_guard, "snapshot", _snapshot)
     slm._load_local_slm("model", 1024, 4, 512, False, False, 1, None, False)
     client._fulloch_on_memory_emergency = lambda: cancelled.append(True)
 
@@ -223,14 +231,94 @@ def test_memory_emergency_cools_down_and_does_not_repeat_recovery(monkeypatch):
     assert client._fulloch_backend_state == "READY"
     assert not client._fulloch_memory_cooldown
 
+    # A second emergency while memory stays under pressure: the post-cooldown
+    # re-check fails, so the backend goes FAILED — but the failed recovery now
+    # schedules a delayed retry instead of latching the cooldown forever.
+    pressure["overloaded"] = True
     client._fulloch_memory_emergency("memory pressure again")
     threads[-1]()
     assert client._fulloch_backend_state == "FAILED"
     assert client._fulloch_memory_cooldown
-    assert sleeps == [300]
+    assert sleeps == [300, 300]
     count = len(threads)
     client._fulloch_restart_local_server("request failed")
-    assert len(threads) == count
+    assert len(threads) == count  # request-triggered restarts stay blocked while cooling down
+
+    # The retry backoff expires with memory cleared: the cooldown flag drops
+    # and the server recovers on its own — no container restart needed.
+    pressure["overloaded"] = False
+    threads[-1]()
+    assert sleeps[-1] == slm.MEMORY_RETRY_BACKOFF_SECONDS
+    assert not client._fulloch_memory_cooldown
+    assert client._fulloch_backend_state == "RECOVERING"
+    threads[-1]()
+    assert client._fulloch_backend_state == "READY"
+    assert not client._fulloch_memory_cooldown
+    assert sleeps == [300, 300, slm.MEMORY_RETRY_BACKOFF_SECONDS]
+
+
+def test_memory_retry_defers_while_system_still_overloaded(monkeypatch):
+    from core import llm_openai, memory_guard
+
+    threads = []
+    sleeps = []
+    checks = {"n": 0}
+
+    class Process:
+        pid = 42
+        returncode = None
+
+        def poll(self):
+            return self.returncode
+
+    class Thread:
+        def __init__(self, *, target, **_kwargs):
+            self.target = target
+
+        def start(self):
+            threads.append(self.target)
+
+    class Client:
+        pass
+
+    client = Client()
+    monkeypatch.setattr(llm_openai, "load_openai", lambda **_kwargs: (None, client))
+    monkeypatch.setattr(slm, "_local_server_command", lambda *args, **kwargs: ["server"])
+    monkeypatch.setattr(slm, "_start_local_server", lambda *args, **kwargs: Process())
+    monkeypatch.setattr(slm, "_stop_local_server", lambda process: None)
+    monkeypatch.setattr(slm, "_capture_local_server_failure", lambda *args: None)
+    monkeypatch.setattr(slm.threading, "Thread", Thread)
+    monkeypatch.setattr(slm.atexit, "register", lambda _func: None)
+    monkeypatch.setattr(slm.time, "sleep", sleeps.append)
+
+    def _snapshot():
+        # The first three memory checks (the recovery's post-cooldown re-check
+        # plus two retry attempts) see pressure; the third retry attempt finds
+        # it cleared.
+        checks["n"] += 1
+        if checks["n"] <= 3:
+            return memory_guard.MemorySnapshot(None, None, 0, None)  # available < 512 MiB
+        return memory_guard.MemorySnapshot(None, None, None, None)
+
+    monkeypatch.setattr(memory_guard, "snapshot", _snapshot)
+    slm._load_local_slm("model", 1024, 4, 512, False, False, 1, None, False)
+
+    client._fulloch_memory_emergency("memory pressure")
+    threads[-1]()  # recovery: cooldown expires, memory still overloaded -> FAILED
+    assert client._fulloch_backend_state == "FAILED"
+    assert client._fulloch_memory_cooldown
+    retry = threads[-1]
+
+    # The retry defers on each overloaded check with a doubling backoff, then
+    # restarts the server as soon as memory clears — all within one thread.
+    retry()
+    assert sleeps == [300, slm.MEMORY_RETRY_BACKOFF_SECONDS,
+                      2 * slm.MEMORY_RETRY_BACKOFF_SECONDS,
+                      4 * slm.MEMORY_RETRY_BACKOFF_SECONDS]
+    assert not client._fulloch_memory_cooldown
+    assert client._fulloch_backend_state == "RECOVERING"
+    threads[-1]()
+    assert client._fulloch_backend_state == "READY"
 
 
 def test_failure_capture_is_timestamped_and_appended(monkeypatch, tmp_path):

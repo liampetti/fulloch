@@ -14,10 +14,11 @@ from server.mobile_app_credentials import MobileAppCredentials
 from server.mobile_dashboard_gate import MobileDashboardGate
 
 
-def test_https_mobile_grant_and_satellite_require_separate_tokens(tmp_path, monkeypatch):
+@pytest.mark.parametrize("label,platform", [("Android: Pixel 9", "android"), ("iOS: iPhone", "ios"), ("Tablet", "mobile")])
+def test_https_mobile_grant_and_satellite_require_separate_tokens(tmp_path, monkeypatch, label, platform):
     monkeypatch.setattr("server.config_store.read_config", lambda *args, **kwargs: {})
     credentials = MobileAppCredentials(tmp_path)
-    device_id, app_token = credentials.issue("Tablet")
+    device_id, app_token = credentials.issue(label)
     assistant = MagicMock()
     assistant.satellites = {}
 
@@ -45,7 +46,12 @@ def test_https_mobile_grant_and_satellite_require_separate_tokens(tmp_path, monk
     }
     with client.websocket_connect("wss://example.test/ws/satellite-v2", headers=headers) as ws:
         ws.send_json(hello)
-        assert ws.receive_json()["type"] == "satellite.welcome"
+        welcome = ws.receive_json()
+        assert welcome["type"] == "satellite.welcome"
+        info = assistant.satellites[welcome["session_id"]].device_info
+        assert info["platform"] == platform
+        assert info["secure"] and info["manual_control"]
+        assert label not in info.values()
         assert credentials.revoke_satellite(device_id)
         with pytest.raises(WebSocketDisconnect):
             ws.receive_json()

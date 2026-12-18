@@ -24,12 +24,16 @@ from .config_schema import (
 logger = logging.getLogger(__name__)
 
 DEFAULT_CONFIG_PATH = "./data/config.yml"
+_LEGACY_LEARN_PATH = "experimental.learn_enabled"
+_LEARN_PATH = "language_learning.enabled"
+
+
 def mutate_config(mutator, path: str = DEFAULT_CONFIG_PATH):
     """Atomically apply a mutation to the latest configuration document."""
     lock_path = os.path.abspath(path) + ".lock"
     os.makedirs(os.path.dirname(lock_path), exist_ok=True)
     with FileLock(lock_path):
-        doc = _load_doc(path)
+        doc = _migrate_learn_setting(_load_doc(path))
         result = mutator(doc)
         _atomic_dump(doc, path)
         return result
@@ -75,13 +79,30 @@ def _load_doc(path: str, example_path: Optional[str] = None) -> CommentedMap:
     return CommentedMap()
 
 
+def _migrate_learn_setting(doc):
+    """Keep old Learn opt-ins working and write them under the current key."""
+    old_section, old_name = _LEGACY_LEARN_PATH.split(".")
+    legacy = doc.get(old_section) if isinstance(doc, dict) else None
+    if not isinstance(legacy, dict) or old_name not in legacy:
+        return doc
+
+    section, name = _LEARN_PATH.split(".")
+    current = doc.get(section)
+    if not isinstance(current, dict):
+        current = doc[section] = CommentedMap()
+    current.setdefault(name, legacy.pop(old_name))
+    if not legacy:
+        del doc[old_section]
+    return doc
+
+
 def read_config(path: str = DEFAULT_CONFIG_PATH) -> dict:
     """Current config as a plain-ish dict (ruamel CommentedMap is dict-like)."""
     p = Path(path)
     if not p.is_file():
         return {}
     with p.open() as f:
-        return _yaml().load(f) or {}
+        return _migrate_learn_setting(_yaml().load(f) or {})
 
 
 def _coerce(field, raw: Any) -> Optional[Any]:
@@ -188,7 +209,7 @@ def validate_updates(updates: dict) -> list:
     errors: dict = {}
     coerced: list = []
     for dotted, raw in updates.items():
-        f = field_for(dotted)
+        f = field_for(_LEARN_PATH if dotted == _LEGACY_LEARN_PATH else dotted)
         if f is None:
             errors[dotted] = "unknown config key"
             continue
@@ -232,7 +253,10 @@ def write_models(models: dict, path: str = DEFAULT_CONFIG_PATH) -> None:
     if not isinstance(llm, dict):
         raise ValueError("models.llm must be an object")
     backend = llm.get("backend")
-    if backend == "local":
+    if "priority" in llm:
+        # Validated by resolve_models below, also used for config.yml at boot.
+        pass
+    elif backend == "local":
         local_model = llm.get("local_model", "qwen")
         if local_model not in {"qwen", "gemma", "ornith", "qwen27b", "qwen4", "custom"}:
             raise ValueError("models.llm.local_model must be qwen, gemma, ornith, qwen27b, qwen4, or custom")
@@ -290,11 +314,11 @@ def write_models(models: dict, path: str = DEFAULT_CONFIG_PATH) -> None:
                     raise ValueError(f"models.wakeword.{key} must be between {low} and {high}")
             if "verify_asr" in wakeword and not isinstance(wakeword["verify_asr"], bool):
                 raise ValueError("models.wakeword.verify_asr must be true or false")
-    from core.backends import DOMAINS, is_offerable, resolve_models
+    from core.backends import is_offerable, resolve_models, selected_models
 
     resolved = resolve_models(models)
-    for domain in DOMAINS:
-        if domain in models and not is_offerable(resolved[domain]["spec"]):
+    for domain, cfg in selected_models(resolved):
+        if domain in models and not is_offerable(cfg["spec"]):
             raise ValueError(f"models.{domain}: this backend is not available in the running image")
     block = CommentedMap()
     for domain in ("asr", "tts", "llm", "wakeword"):
@@ -306,7 +330,7 @@ def write_models(models: dict, path: str = DEFAULT_CONFIG_PATH) -> None:
     mutate_config(lambda doc: doc.__setitem__("models", block), path)
 
 
-def set_llm_model_name(name: str, path: str = DEFAULT_CONFIG_PATH) -> None:
+def set_llm_model_name(name: str, path: str = DEFAULT_CONFIG_PATH, *, endpoint_id: str | None = None) -> None:
     """Persist only `models.llm.model`, preserving the rest of the block.
 
     Used by the live model switch (POST /llm/model) so the chosen model survives
@@ -317,7 +341,14 @@ def set_llm_model_name(name: str, path: str = DEFAULT_CONFIG_PATH) -> None:
         models = doc.get("models")
         if models is None or "llm" not in models:
             raise KeyError("models.llm not configured")
-        models["llm"]["model"] = name
+        llm = models["llm"]
+        if "priority" in llm or endpoint_id:
+            # Settings may have been reordered on disk pending a restart.
+            target = endpoint_id or "legacy-api"
+            llm = next((entry for entry in llm.get("priority", []) if entry["id"] == target), {})
+            if llm.get("backend") not in ("external", "openai"):
+                raise KeyError("The running endpoint is no longer configured")
+        llm["model"] = name
 
     mutate_config(apply, path)
 
@@ -344,7 +375,6 @@ def _backends_view() -> dict:
                 "vram_gb": s.vram_gb,
                 "download_size_gb": s.download_size_gb,
                 "notes": s.notes,
-                "experimental": s.experimental,
                 "verify_asr_wakeword": s.backend not in ACOUSTIC_ONLY_ASR,
                 "voice_cloning": s.voice_cloning,
                 "gated_repo": s.gated_repo,
@@ -388,9 +418,8 @@ def settings_view(path: str = DEFAULT_CONFIG_PATH) -> dict:
     from utils.locale import intent_languages
 
     # Keep the settings console's unconfigured selections aligned with the
-    # runtime. Backend dropdown ordering is a presentation choice (and puts
-    # some experimental GPU backends first), so it cannot stand in for the
-    # actual defaults.
+    # runtime. Backend dropdown ordering is a presentation choice; it doesn't
+    # determine the actual defaults.
     default_backends = {
         domain: resolved["backend"]
         for domain, resolved in resolve_models(None).items()

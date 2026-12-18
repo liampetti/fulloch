@@ -8,21 +8,10 @@ and outcome, including plain-string failures that classify as NORMAL.
 import re
 from dataclasses import dataclass, field
 
+from tools.capabilities import native_access_class
 from utils.intents import StepKind, reactive_to_speech
 from utils.prompts import ACTION_EXECUTION_REPAIR_PROMPT
 
-OPERATION_TOOLS = frozenset({
-    "turn_on", "turn_off", "toggle", "ha_set_brightness", "ha_adjust_light_brightness", "ha_set_color",
-    "ha_service", "ha_set_climate", "ha_lock", "ha_unlock", "ha_open_cover",
-    "ha_close_cover", "ha_stop_cover", "ha_set_cover_position", "ha_set_fan_speed",
-    "ha_vacuum", "ha_run_script", "ha_activate_scene", "ha_volume_set",
-    "ha_volume_up", "ha_volume_down", "ha_select_source", "ha_mute", "pause",
-    "resume", "skip", "previous", "play_song", "start_countdown", "cancel_timer",
-    "extend_timer", "create_calendar_event", "add_todo_item", "complete_todo_item",
-    "write_note", "append_to_note", "append_to_today", "remember_fact",
-    "send_satellite_message", "insert_at_obsidian_cursor", "rename_active_obsidian_note",
-    "delete_active_obsidian_note", "replace_selected_obsidian_text",
-})
 RESEARCH_TOOLS = frozenset({"external_information", "search_web"})
 
 _PAST = (
@@ -40,7 +29,8 @@ _CLAIM = re.compile(
     rf"^(?:done[!,.:]\s*)?(?:{_PAST})\b|"
     r"\b(?:lamp|light|lights|blind|blinds|cover|door|lock|timer|music)\b"
     r"[^.!?\n]{0,60}\b(?:is|are)\s+(?:now|already)\s+"
-    r"(?:on|off|open|closed|locked|unlocked|set|playing|paused)\b",
+    r"(?:(?:on|off|open|closed|locked|unlocked|set|playing|paused)\b|"
+    r"at\s+(?:(?:full|maximum|minimum)\s+brightness\b|\d{1,3}\s*(?:%|percent\b)))",
     re.I,
 )
 _RESEARCH_CLAIM = re.compile(
@@ -81,7 +71,9 @@ class ActionEvidence:
         if action.get("intent") in RESEARCH_TOOLS:
             self.research_records.append((dict(action), step))
             return True
-        if action.get("intent") in OPERATION_TOOLS:
+        # Use the access policy's execute-by-default classification. A new
+        # mutation must never need a second registration to be grounded.
+        if native_access_class(action.get("intent", "")) == "execute":
             self.records.append((dict(action), step))
             return True
         return False

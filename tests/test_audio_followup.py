@@ -65,13 +65,15 @@ def test_window_auto_expires_and_clears_event():
     assert ac._follow_up_open(sess) is False
 
 
-def test_arm_includes_capture_slack():
+def test_reply_can_finish_after_window_without_admitting_new_speech(monkeypatch):
     ac = make_capture()
     sess = make_session()
-    before = time.monotonic()
-    ac.arm_follow_up(sess, 5.0)
-    # Deadline is window + slack (silence_duration + 1.5s) past now.
-    assert sess.follow_up_deadline > before + 5.0 + ac._follow_up_slack_s - 0.1
+    ac.set_wakeword_backend(object())
+    ac.arm_follow_up(sess, 5.0, start_at=100.0)
+    monkeypatch.setattr("core.audio.time.monotonic", lambda: 106.0)
+    assert not ac._follow_up_open(sess)
+    assert ac.wake_candidates.asr_capture_allowed(sess, 104.9)
+    assert not ac.wake_candidates.asr_capture_allowed(sess, 105.0)
 
 
 def test_arm_can_start_after_scheduled_playback():
@@ -81,8 +83,9 @@ def test_arm_can_start_after_scheduled_playback():
 
     ac.arm_follow_up(sess, 5.0, start_at=playback_end)
 
-    assert sess.follow_up_deadline > playback_end + 5.0 + ac._follow_up_slack_s - 0.1
-    assert ac._follow_up_open(sess) is True
+    assert sess.follow_up_deadline == playback_end + 5.0
+    assert not ac._follow_up_open(sess)
+    assert ac._follow_up_open(sess, playback_end)
 
 
 def test_follow_up_is_per_satellite():

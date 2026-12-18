@@ -52,7 +52,7 @@ class TestUnbiasedRetranscribe:
         assert assistant._verify_bare_wakeword(-20.0, -35.6) is False
 
     def test_wakeword_present_unbiased_is_accepted(self, assistant):
-        assistant.asr_pipe.return_value = [{"text": "hey atticus"}]
+        assistant.asr_pipe.return_value = [{"text": "Atticus."}]
         assert assistant._verify_bare_wakeword(-20.0, -35.6) is True
 
     def test_generator_result_is_consumed_for_verification(self, assistant):

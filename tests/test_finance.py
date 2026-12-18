@@ -404,7 +404,9 @@ def test_quote_provider_no_result_has_a_clear_stock_not_found_message(monkeypatc
 
 def test_environment_key_takes_precedence_over_credentials(monkeypatch):
     finance = _module(monkeypatch)
-    monkeypatch.setattr(finance, "get_credential", lambda _key: "stored-key")
+    from tools import _serpapi
+
+    monkeypatch.setattr(_serpapi, "get_credential", lambda _key: "stored-key")
 
     assert finance._api_key() == "test-key"
     monkeypatch.delenv("SERPAPI_API_KEY")

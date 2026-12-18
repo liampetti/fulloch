@@ -1,5 +1,7 @@
 """Schema-validated config-store reads and writes."""
 
+import hashlib
+import re
 from pathlib import Path
 
 import pytest
@@ -335,20 +337,24 @@ def test_write_models_validates_and_preserves_openwakeword_config(tmp_path):
         cs.write_models(models, path)
 
 
-def test_wakeword_presets_offer_all_bundled_atticus_models(tmp_path, monkeypatch):
-    wakeword_dir = tmp_path / "data" / "models" / "wakeword"
-    wakeword_dir.mkdir(parents=True)
-    (wakeword_dir / "hey_atticus_v0.3.onnx").touch()
-    (wakeword_dir / "hey_atticus_v0.7.onnx").touch()
-    monkeypatch.chdir(tmp_path)
-
-    assert [preset.wakeword for preset in WAKEWORD_PRESETS] == ["hey atticus", "alexa", "hey jarvis"]
-    preset = wakeword_presets_as_dicts()[0]
-    assert preset["model"] == "data/models/wakeword/hey_atticus_v0.7.onnx"
-    assert preset["model_options"] == [
-        {"path": "data/models/wakeword/hey_atticus_v0.7.onnx", "label": "Hey Atticus v0.7 (Recommended)"},
-        {"path": "data/models/wakeword/hey_atticus_v0.3.onnx", "label": "Hey Atticus v0.3"},
-    ]
+def test_atticus_default_matches_seed_and_bundled_model():
+    root = Path(__file__).resolve().parents[1]
+    config = cs.read_config(str(root / "data/config.example.yml"))
+    assert [p.wakeword for p in WAKEWORD_PRESETS] == ["atticus", "alexa", "hey jarvis"]
+    preset, = [p for p in wakeword_presets_as_dicts() if p["recommended"]]
+    assert preset["wakeword"] == config["general"]["wakeword"] == field_for("general.wakeword").default == "atticus"
+    assert preset["pattern"] == config["general"]["wakeword_pattern"]
+    pattern = re.compile(preset["pattern"], re.IGNORECASE)
+    assert pattern.fullmatch("Atticus")
+    assert pattern.match("Atticus turn on the lights")
+    assert not pattern.search("atticuses")
+    assert config["models"]["wakeword"] == {
+        "backend": "openwakeword",
+        **{key: preset[key] for key in ("model", "threshold", "smoothing_frames", "cooldown_ms")},
+    }
+    assert hashlib.sha256((root / preset["model"]).read_bytes()).hexdigest() == (
+        "56bc0b316c2680beac253f99d76c169686834c3e2d8ea5caff4096f48f3ee78c"
+    )
 
 
 def test_set_llm_model_name_preserves_rest_of_block(tmp_path):
@@ -378,17 +384,22 @@ def test_settings_view_merges_values(tmp_path):
     # an unset key reports its default + set=False
     assert by_path["search.searxng_url"]["set"] is False
     assert view["wakeword_presets"] and view["tier_presets"]
-    # Backend options carry the experimental flag for the wizard tag.
     asr = {x["backend"]: x for x in view["backends"]["asr"]}
-    assert asr["qwen-onnx"]["experimental"] is False
-    assert asr["qwen-onnx-small"]["experimental"] is False
-    assert asr["parakeet-onnx"]["experimental"] is True
     assert asr["qwen"]["display_name"] == "Qwen3 1.7B PyTorch (default GPU)"
-    assert asr["moonshine"]["experimental"] is True
-    # Dropdown order is not the runtime default: on GPU it starts with
-    # experimental Parakeet/Higgs options, while an absent models block runs
-    # the Qwen stack.
+    # An absent models block uses the Qwen stack regardless of dropdown order.
     assert view["default_backends"] == {"asr": "qwen", "tts": "qwen", "llm": "llama"}
+
+
+def test_legacy_learn_opt_in_is_migrated_on_save(tmp_path):
+    legacy = "experimental:\n  learn_enabled: true\n"
+    path = _write(tmp_path, legacy)
+    by_path = {f["path"]: f for f in cs.settings_view(path)["fields"]}
+    learn = by_path["language_learning.enabled"]
+    assert (learn["group"], learn["value"], learn["set"]) == ("Language Learning", True, True)
+    assert Path(path).read_text() == legacy
+
+    cs.update_config({"experimental.learn_enabled": False}, path)
+    assert Path(path).read_text() == "language_learning:\n  enabled: false\n"
 
 
 def test_settings_view_reads_legacy_higgs_personality(tmp_path):

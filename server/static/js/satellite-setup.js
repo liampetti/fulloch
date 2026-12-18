@@ -93,7 +93,7 @@ export function createSatelliteSetup({ root = document, serial = navigator.seria
     profile = input('board').value;
     const respeaker = profile === 'respeaker-lite';
     root.getElementById('sat-setup-board-note').textContent = respeaker
-      ? 'Experimental: factory 16 kHz XMOS I2S firmware required (not USB audio or 48 kHz ESPHome firmware). RGB status replaces the LCD; control Conversation mode from Fulloch. Music controls and display rotation are unavailable. Begin at low speaker volume.'
+      ? 'Requires factory 16 kHz XMOS I2S firmware (not USB audio or 48 kHz ESPHome firmware). RGB status replaces the LCD; control Conversation mode from Fulloch. Music controls and display rotation are unavailable. Begin at low speaker volume.'
       : 'Only for boards marked Rev 2.0, not Rev 1.';
     root.getElementById('sat-setup-xmos').hidden = !respeaker;
     input('xmos_factory').required = respeaker;

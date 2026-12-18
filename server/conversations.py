@@ -1,6 +1,7 @@
 """Durable dashboard transcript and saved conversations."""
 
 import json
+import math
 import os
 import sqlite3
 import threading
@@ -12,6 +13,8 @@ from pathlib import Path
 import numpy as np
 
 from core.embeddings import embed
+
+from . import learning_progress
 
 NEW_CHAT_TITLE = "New chat"
 
@@ -32,6 +35,18 @@ def conversation_title(events):
     return str(title or "Conversation")[:100]
 
 
+def _last_query_at(events, fallback):
+    latest = None
+    for event in events:
+        if event.get("role") != "user" or event.get("busy"):
+            continue
+        stamp = event.get("ts")
+        if not isinstance(stamp, (int, float)) or not math.isfinite(stamp):
+            stamp = fallback
+        latest = stamp if latest is None else max(latest, stamp)
+    return latest
+
+
 class ConversationStore:
     def __init__(self, path):
         self.path = Path(path)
@@ -49,7 +64,7 @@ class ConversationStore:
                 CREATE TABLE IF NOT EXISTS active_context (id INTEGER PRIMARY KEY CHECK (id = 1), context TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS snapshots (
                     id TEXT PRIMARY KEY, created REAL NOT NULL, events TEXT NOT NULL, context TEXT NOT NULL,
-                    title TEXT, title_chars INTEGER NOT NULL DEFAULT 0
+                    title TEXT, title_chars INTEGER NOT NULL DEFAULT 0, last_query_at REAL
                 );
                 CREATE TABLE IF NOT EXISTS search_chunks (snapshot_id TEXT NOT NULL, ordinal INTEGER NOT NULL, text TEXT NOT NULL, embedding TEXT, PRIMARY KEY(snapshot_id, ordinal), FOREIGN KEY(snapshot_id) REFERENCES snapshots(id) ON DELETE CASCADE);
                 CREATE TABLE IF NOT EXISTS active_selection (id INTEGER PRIMARY KEY CHECK (id = 1), snapshot_id TEXT NOT NULL REFERENCES snapshots(id) ON DELETE CASCADE);
@@ -59,6 +74,7 @@ class ConversationStore:
                     state TEXT NOT NULL
                 );
             """)
+            db.executescript(learning_progress.SCHEMA)
             columns = {column[1] for column in db.execute("PRAGMA table_info(snapshots)")}
             if "title" not in columns:
                 db.execute("ALTER TABLE snapshots ADD COLUMN title TEXT")
@@ -66,6 +82,18 @@ class ConversationStore:
                 db.execute("ALTER TABLE snapshots ADD COLUMN title_chars INTEGER NOT NULL DEFAULT 0")
             db.execute("INSERT OR IGNORE INTO active_chat VALUES (1, ?)",
                        (self._active_identifier(db) or str(uuid.uuid4()),))
+            if "last_query_at" not in columns:
+                db.execute("ALTER TABLE snapshots ADD COLUMN last_query_at REAL")
+                rows = db.execute("SELECT id, created, events FROM snapshots")
+                db.executemany(
+                    "UPDATE snapshots SET last_query_at = ? WHERE id = ?",
+                    ((_last_query_at(json.loads(events), created), identifier)
+                     for identifier, created, events in rows),
+                )
+                active = (json.loads(row[0]) for row in db.execute("SELECT event FROM active_events"))
+                self._record_active_query(db, _last_query_at(active, time.time()))
+            db.execute("CREATE INDEX IF NOT EXISTS snapshots_recency "
+                       "ON snapshots(last_query_at DESC, created DESC, id DESC)")
 
     @contextmanager
     def _connect(self):
@@ -126,6 +154,23 @@ class ConversationStore:
             if context is not None:
                 db.execute("INSERT OR REPLACE INTO active_context(id, context) VALUES (1, ?)",
                            (json.dumps(context),))
+            return self._record_active_query(db, _last_query_at((event,), time.time()))
+
+    @staticmethod
+    def _record_saved_query(db, chat_id, stamp):
+        return db.execute(
+            "UPDATE snapshots SET last_query_at = MAX(COALESCE(last_query_at, ?), ?) WHERE id = ?",
+            (stamp, stamp, chat_id),
+        ).rowcount > 0
+
+    def _record_active_query(self, db, stamp):
+        if stamp is None:
+            return False
+        if not self._record_saved_query(db, self._chat_id(db), stamp):
+            # The very first query can precede any snapshot or title creation.
+            row = db.execute("SELECT context FROM active_context WHERE id = 1").fetchone()
+            self._save(db, json.loads(row[0]) if row else [], last_query_at=stamp)
+        return True
 
     def append_archived(self, chat_id, event):
         """Deliver late events only to an existing, saved conversation."""
@@ -138,6 +183,8 @@ class ConversationStore:
             db.execute("UPDATE snapshots SET events = ? WHERE id = ?", (json.dumps(events), chat_id))
             if event.get("role") in {"user", "assistant"}:
                 self._index(db, chat_id, events)
+            stamp = _last_query_at((event,), time.time())
+            return stamp is not None and self._record_saved_query(db, chat_id, stamp)
 
     def events_for_chat(self, chat_id):
         with self._lock, self._connect() as db:
@@ -157,7 +204,7 @@ class ConversationStore:
         db.execute("DELETE FROM active_selection")
         db.execute("UPDATE active_chat SET chat_id = ? WHERE id = 1", (str(uuid.uuid4()),))
 
-    def _save(self, db, context, *, archive=False):
+    def _save(self, db, context, *, archive=False, last_query_at=None):
         events = [json.loads(row[0]) for row in db.execute("SELECT event FROM active_events ORDER BY id")]
         if not any(e.get("role") in {"user", "thinking"} for e in events):
             if archive:
@@ -168,8 +215,9 @@ class ConversationStore:
         previous = db.execute("SELECT created, events FROM snapshots WHERE id = ?", (identifier,)).fetchone()
         if previous is None:
             created = time.time()
-            db.execute("INSERT INTO snapshots (id, created, events, context, title) VALUES (?, ?, ?, ?, ?)",
-                       (identifier, created, encoded, json.dumps(context), NEW_CHAT_TITLE))
+            db.execute("INSERT INTO snapshots (id, created, events, context, title, last_query_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?)",
+                       (identifier, created, encoded, json.dumps(context), NEW_CHAT_TITLE, last_query_at))
         else:
             created, old_events = previous
             db.execute("UPDATE snapshots SET events = ?, context = ? WHERE id = ?",
@@ -197,6 +245,7 @@ class ConversationStore:
             db.execute("INSERT INTO snapshots (id, created, events, context, title) VALUES (?, ?, '[]', '[]', ?)",
                        (identifier, time.time(), title))
             if learning is not None:
+                learning_progress.prepare_review(db, learning, time.time())
                 db.execute("INSERT INTO learning VALUES (?, ?)", (identifier, json.dumps(learning)))
             db.execute("INSERT INTO active_selection VALUES (1, ?)", (identifier,))
 
@@ -205,9 +254,41 @@ class ConversationStore:
             row = db.execute("SELECT state FROM learning WHERE chat_id = ?", (chat_id,)).fetchone()
             return json.loads(row[0]) if row else None
 
-    def append_learning(self, chat_id, events, state):
-        """Commit the visible exchange and task state together."""
+    def lessons(self, offset, limit=20):
+        """Page through saved lessons without reading entire transcripts."""
         with self._lock, self._connect() as db:
+            rows = db.execute(
+                "SELECT id, COALESCE(NULLIF(last_query_at, 0), created) AS recent, state "
+                "FROM snapshots JOIN learning ON id = chat_id ORDER BY recent DESC, id DESC LIMIT ? OFFSET ?",
+                (limit + 1, offset),
+            ).fetchall()
+        items = []
+        for identifier, recent, raw in rows[:limit]:
+            state = json.loads(raw)
+            items.append({"id": identifier, "updated": recent, "settings": state["settings"],
+                          "completed": state["completed"]})
+        return {"lessons": items, "next_offset": offset + limit if len(rows) > limit else None}
+
+    def stickers(self, target, **options):
+        with self._lock, self._connect() as db:
+            return learning_progress.stickers(db, target, **options)
+
+    def set_sticker_goal(self, target, sticker):
+        with self._lock, self._connect() as db:
+            learning_progress.set_goal(db, target, sticker)
+
+    def append_learning(self, chat_id, events, state, *, outcome=None):
+        """Commit transcript, task, review schedule and earned awards together."""
+        with self._lock, self._connect() as db:
+            awards = []
+            if outcome is not None:
+                db.execute("BEGIN IMMEDIATE")
+                row = db.execute("SELECT state FROM learning WHERE chat_id=?", (chat_id,)).fetchone()
+                before = json.loads(row[0]) if row else None
+                # The pair (chat_id, turn_number) identifies a single saved exchange.
+                if not before or state["turn_number"] != before.get("turn_number", 0) + 1:
+                    raise ValueError("This practice turn is no longer current")
+                awards = learning_progress.record_turn(db, before, state, outcome, events[0])
             if self._chat_id(db) != chat_id or db.execute(
                 "UPDATE learning SET state = ? WHERE chat_id = ?", (json.dumps(state), chat_id),
             ).rowcount != 1:
@@ -219,6 +300,9 @@ class ConversationStore:
             )]
             db.execute("UPDATE snapshots SET events = ? WHERE id = ?", (json.dumps(full_history), chat_id))
             self._index(db, chat_id, full_history)
+            stamp = _last_query_at(events, time.time())
+            changed = stamp is not None and self._record_saved_query(db, chat_id, stamp)
+            return changed, awards
 
     def list(self, offset=0, limit=20, query=""):
         if query:
@@ -235,22 +319,25 @@ class ConversationStore:
                                    [(json.dumps(vector.tolist()), *row) for row, vector in zip(batch, vectors, strict=True)])
             vector = embed([query], query=True)[0]
         with self._lock, self._connect() as db:
+            recent = ("SELECT id, created, events, title, last_query_at FROM snapshots "
+                      "ORDER BY last_query_at DESC, created DESC, id DESC")
             if query:
-                rows = db.execute("SELECT id, created, events, title FROM snapshots ORDER BY created DESC, id DESC").fetchall()
+                rows = db.execute(recent).fetchall()
                 scores = {}
                 for identifier, encoded in db.execute("SELECT snapshot_id, embedding FROM search_chunks WHERE embedding IS NOT NULL"):
                     score = float(np.dot(np.asarray(json.loads(encoded), dtype=np.float32), vector))
                     scores[identifier] = max(score, scores.get(identifier, -1.0))
                 rows = sorted((row for row in rows if scores.get(row[0], -1) >= 0.25),
-                              key=lambda row: (-scores[row[0]], -row[1]))
+                              key=lambda row: -scores[row[0]])
                 page = rows[offset:offset + limit + 1]
             else:
-                page = db.execute("SELECT id, created, events, title FROM snapshots ORDER BY created DESC, id DESC LIMIT ? OFFSET ?",
+                page = db.execute(recent + " LIMIT ? OFFSET ?",
                                   (limit + 1, min(offset, 2**63 - 1))).fetchall()
             learning_ids = {row[0] for row in db.execute("SELECT chat_id FROM learning")}
             items = [{"id": identifier, "created_at": created, "title": title or conversation_title(json.loads(raw)),
+                      "last_query_at": last_query_at,
                       **({"learning": True} if identifier in learning_ids else {})}
-                     for identifier, created, raw, title in page[:limit]]
+                     for identifier, created, raw, title, last_query_at in page[:limit]]
             return {"conversations": items, "next_offset": offset + limit if len(page) > limit else None}
 
     def load(self, identifier, save_context=None, *, archive=False):

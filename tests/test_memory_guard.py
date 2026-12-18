@@ -1,4 +1,4 @@
-from core.memory_guard import GIB, MemorySnapshot, snapshot
+from core.memory_guard import GIB, MemorySnapshot, process_rss, snapshot
 
 
 def write(path, text):
@@ -46,3 +46,9 @@ def test_nested_limit_and_absent_data(tmp_path):
     assert result.limit == 10 * GIB
     assert result.overloaded()
     assert snapshot(tmp_path / "missing", tmp_path / "missingproc") == MemorySnapshot(None, None, None, None)
+
+
+def test_process_rss_reports_resident_bytes(tmp_path):
+    assert process_rss(tmp_path) is None
+    write(tmp_path / "self/status", "VmSize: 9000 kB\nVmRSS: 2048 kB\n")
+    assert process_rss(tmp_path) == 2048 * 1024

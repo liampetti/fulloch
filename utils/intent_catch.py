@@ -9,6 +9,8 @@ import logging
 import re
 from typing import Optional
 
+from utils.light_routes import ENGLISH_LIGHT_OPERATIONS, light_action, resolve_light_target
+from utils.value_parsing import parse_percentage
 from utils.voice_fastpath import fastpath_pattern as _pattern
 
 logger = logging.getLogger(__name__)
@@ -201,39 +203,6 @@ _VAGUE_ENTITIES = frozenset(
 # already caught by _VAGUE_ENTITIES above.)
 _ANAPHORA_DETERMINERS = frozenset({"it", "that", "this", "them", "those", "these"})
 
-_PERCENT_ONES = {
-    "one": 1,
-    "two": 2,
-    "three": 3,
-    "four": 4,
-    "five": 5,
-    "six": 6,
-    "seven": 7,
-    "eight": 8,
-    "nine": 9,
-    "ten": 10,
-    "eleven": 11,
-    "twelve": 12,
-    "thirteen": 13,
-    "fourteen": 14,
-    "fifteen": 15,
-    "sixteen": 16,
-    "seventeen": 17,
-    "eighteen": 18,
-    "nineteen": 19,
-}
-_PERCENT_TENS = {
-    "twenty": 20,
-    "thirty": 30,
-    "forty": 40,
-    "fifty": 50,
-    "sixty": 60,
-    "seventy": 70,
-    "eighty": 80,
-    "ninety": 90,
-}
-
-
 def _has_compound(command: str) -> bool:
     return bool(_COMPOUND_RE.search(command))
 
@@ -248,39 +217,27 @@ def _is_vague_entity(entity: str) -> bool:
 
 
 def _parse_percent(text: str) -> Optional[int]:
-    """Parse a spoken or digit brightness ('a hundred', 'fifty', '75') to 0-100.
-
-    Returns None if no number is recognised, so the caller falls through to the
-    SLM rather than guessing.
-    """
-    text = text.strip().lower()
-    m = _pattern("percentage_digits").search(text)
-    if m:
-        return max(0, min(100, int(m.group())))
-
-    text = text.replace("-", " ")
-    if "hundred" in text or text in ("full", "max", "maximum", "all the way"):
-        return 100
+    text = " ".join(text.lower().split())
+    if not _pattern("brightness_percent_value").fullmatch(text):
+        return None
+    if text.isdecimal():
+        value = int(text)
+        return value if value <= 100 else None
     if text == "half":
         return 50
-    if text in ("zero", "none"):
+    if text == "none":
         return 0
-
-    total = None
-    for tok in text.split():
-        if tok in _PERCENT_TENS:
-            total = (total or 0) + _PERCENT_TENS[tok]
-        elif tok in _PERCENT_ONES:
-            total = (total or 0) + _PERCENT_ONES[tok]
-    if total is None:
+    try:
+        return parse_percentage(text)
+    except ValueError:
         return None
-    return max(0, min(100, total))
 
 
 # "set the lights to 50 percent" / "dim downstairs office to a hundred percent".
 # Trailing "percent"/"%" is required so the rule stays scoped to brightness and
 # doesn't swallow unrelated "set X to Y" phrasing.
 _LIGHT_BRIGHTNESS_RE = _pattern("light_brightness")
+_RELATIVE_BRIGHTNESS_RE = _pattern("relative_light_brightness")
 
 # "turn on the kitchen lights" and the reversed "turn the kitchen lights on".
 _TURN_ONOFF_RE = _pattern("turn_onoff")
@@ -363,6 +320,89 @@ def extract_dim_brighten(command: str) -> Optional[tuple]:
     if _is_vague_entity(entity):
         return None
     return (entity, _DIM_LEVELS[action])
+
+
+def _extract_brightness_change(command):
+    command = command.strip().rstrip(".!").strip()
+    if _has_compound(command):
+        return None
+    if match := _RELATIVE_BRIGHTNESS_RE.fullmatch(command):
+        verb, target, spoken_value = match.groups()
+        if value := _parse_percent(spoken_value):
+            step = value if verb.casefold() in {"brighten", "increase", "raise"} else -value
+            return target, "brightness_step", step
+        return None
+    absolute = extract_light_brightness(command)
+    if not absolute and re.search(r"\bper\s+cent$", command, re.IGNORECASE):
+        # Mounted packs may still use the older absolute regex with "percent".
+        absolute = extract_light_brightness(re.sub(r"\bper\s+cent$", "percent", command, flags=re.IGNORECASE))
+    if absolute:
+        return absolute[0], "brightness", absolute[1]
+    if match := _DIM_RE.fullmatch(command):
+        verb, target = match.groups()
+        target = target.strip().rstrip(".!").strip()
+        if not re.search(r"\b(?:to|at|by)\s", target, re.IGNORECASE):
+            return target or "lights", "brightness", _DIM_LEVELS[verb.casefold()]
+    return None
+
+
+def _english_light_action(request, area=None, *, regex_only=False):
+    """Resolve the target independently of what is changing on the light."""
+    from tools import ha_client
+
+    target, operation, value = request
+    target = re.sub(r"^the\s+", "", target.strip(), flags=re.IGNORECASE)
+    attribute = "colou?r" if operation == "color" else "brightness"
+    scoped_shorthand = bool(re.search(rf"\s+{attribute}$", target, re.IGNORECASE))
+    target = re.sub(rf"^{attribute}\s+of\s+(?:the\s+)?|\s+{attribute}$", "",
+                    target, flags=re.IGNORECASE).strip()
+    location = re.fullmatch(rf"(?:(?:lights?|lamps?)\s+(?:in|on)|{attribute}\s+in)\s+(?:the\s+)?(.+)",
+                            target, re.IGNORECASE)
+    qualifier = re.fullmatch(r"(.+?)\s+(room|floor)", location[1] if location else target, re.IGNORECASE)
+    if qualifier:
+        label, kind = qualifier.groups()
+        resolved = resolve_light_target(label, scope="area" if kind.casefold() == "room" else "floor")
+        if resolved is None and not location:
+            resolved = resolve_light_target(target, scope="entity")
+    elif location:
+        label = location[1]
+        resolved = resolve_light_target(label, scope="location")
+    else:
+        label = target
+        if not label or _is_vague_entity(label) or _pattern("volume_or_sound").search(label):
+            return None
+        if area and label.casefold() in {"light", "lights", "lamp", "lamps", "brightness"}:
+            return light_action("entity", "lights", operation, value)
+        resolved = resolve_light_target(label)
+        if resolved is None and (place := re.fullmatch(r"(.+?)\s+lights?", label, re.IGNORECASE)):
+            resolved = resolve_light_target(place[1], scope="location")
+    if isinstance(resolved, str):
+        return {"reply": resolved}
+    if resolved:
+        scope, identifier = resolved
+        if scope != "entity" or identifier.startswith("light."):
+            return light_action(scope, identifier, operation, value)
+    if ha_client._loaded and (location or qualifier):
+        from utils.response_language import response
+
+        return {"reply": response("location_not_found", "error")}
+    # Retain the legacy single-device fallback while discovery is unavailable.
+    if (regex_only and not ha_client._loaded and operation != "brightness_step" and not qualifier
+            and not scoped_shorthand and (not location or not ha_client.HA_TOKEN)):
+        if not _is_vague_entity(label):
+            return light_action("entity", label, operation, value)
+    return None
+
+
+def match_english_light_operation(text, area, operations):
+    for operation, extract in _ENGLISH_LIGHT_EXTRACTORS.items():
+        if operation not in operations:
+            continue
+        if request := extract(text):
+            result = _english_light_action(request, area)
+            if result:
+                return {"actions": [result]} if "intent" in result else result
+    return None
 
 
 def extract_toggle(command: str) -> Optional[str]:
@@ -494,6 +534,13 @@ def extract_color(command: str) -> Optional[tuple]:
     if not entity or _is_vague_entity(entity):
         return None
     return (entity, color)
+
+
+def _extract_light_color(command):
+    if value := extract_color(command.strip().rstrip(".!")):
+        target, color = value
+        return target, "color", color
+    return None
 
 
 # "louder" / "volume up" / "turn the volume up" → ha_volume_up (and the
@@ -628,21 +675,57 @@ _ROUTE_ADAPTERS = {
 }
 
 
+_HA_DEVICE_EXTRACTORS = frozenset({
+    extract_light_brightness, extract_dim_brighten, extract_color,
+    extract_lock, extract_cover, extract_turn_onoff, extract_toggle,
+})
+_ENGLISH_LIGHT_EXTRACTORS = {
+    "light_brightness": _extract_brightness_change,
+    "light_color": _extract_light_color,
+}
+
+
 def _configured_routes():
     from utils.voice_fastpath import fastpath_section
 
-    routes = fastpath_section("routes") or []
-    result = []
-    for route in routes:
-        adapter = _ROUTE_ADAPTERS.get(route.get("extractor")) if isinstance(route, dict) else None
+    fallback = []
+    local = []
+    for route in fastpath_section("routes") or []:
+        if not isinstance(route, dict) or "extractor" not in route or not route.get("enabled", True):
+            continue
+        name = route["extractor"]
+        operation = route.get("operation")
+        if isinstance(name, str) and operation and ENGLISH_LIGHT_OPERATIONS.get(name) == operation:
+            fallback.append((_ENGLISH_LIGHT_EXTRACTORS[operation], _regex_only_light_action))
+            continue
+        adapter = _ROUTE_ADAPTERS.get(name) if isinstance(name, str) else None
         if adapter is None or route.get("operation") != adapter[1]:
             logger.warning("Ignoring invalid fast-path route: %r", route)
             continue
-        result.append((adapter[0], adapter[2]))
-    return result
+        rule = (adapter[0], adapter[2])
+        fallback.append(rule)
+        # Older packs did not annotate these device extractors. Their fuzzy
+        # targets must still defer to the exact HassIL routes when available.
+        if not route.get("fallback_only") and adapter[0] not in _HA_DEVICE_EXTRACTORS:
+            local.append(rule)
+    return fallback, local
 
 
-_INTENT_RULES = _configured_routes()
+def _regex_only_light_action(request):
+    from core.satellite_context import current_satellite_ha_area
+
+    return _english_light_action(request, current_satellite_ha_area.get(), regex_only=True)
+
+
+_INTENT_RULES, _LOCAL_RULES = _configured_routes()
+
+
+def _extract_action(text, rules):
+    for extract, build in rules:
+        value = extract(text)
+        if value is not None and (action := build(value)) is not None:
+            return action
+    return None
 
 
 def extract_compound_actions(command: str, rules=None) -> Optional[list[dict]]:
@@ -661,46 +744,39 @@ def extract_compound_actions(command: str, rules=None) -> Optional[list[dict]]:
     clauses[0] = _LEADING_DISCOURSE_RE.sub("", clauses[0]).strip()
     actions = []
     for clause in clauses:
-        for extract, build in _INTENT_RULES if rules is None else rules:
-            value = extract(clause)
-            if value is not None:
-                actions.append(build(value))
-                break
-        else:
+        action = _extract_action(clause, _INTENT_RULES if rules is None else rules)
+        if action is None or "intent" not in action:
             return None
+        actions.append(action)
     return actions
-
-
-# Preserve local/system and media rules while replacing HA device regexes in
-# the live router. The legacy public catchAll remains for isolated callers.
-_HA_DEVICE_EXTRACTORS = frozenset({
-    extract_light_brightness, extract_dim_brighten, extract_color,
-    extract_lock, extract_cover, extract_turn_onoff, extract_toggle,
-})
-_LOCAL_RULES = [(extract, build) for extract, build in _INTENT_RULES if extract not in _HA_DEVICE_EXTRACTORS]
 
 
 def catch_with_hassil(user_message: str, matcher, *, voice=False, context=None, ha_area=None):
     """Prefer local rules, then try the multilingual device matcher."""
+    return _catch_routes(user_message, matcher, voice=voice, context=context, ha_area=ha_area)
+
+
+def _catch_routes(user_message: str, matcher=None, *, voice=False, context=None, ha_area=None):
     if extract_note_delete(user_message) and not _obsidian_edit_enabled():
         return {"reply": _NOTE_DELETE_REPLY}
     if requests_translation(user_message):
         return user_message
+    extractors = _LOCAL_RULES if matcher is not None else _INTENT_RULES
     voice_rules = getattr(matcher, "voice_fastpath", None) if voice else None
     if voice_rules and (followup := voice_rules.followup(user_message, context, ha_area)):
         return followup
     if voice_rules and (command := voice_rules.command(user_message, ha_area, matcher)):
         return command
-    if actions := extract_compound_actions(user_message, _LOCAL_RULES):
+    if actions := extract_compound_actions(user_message, extractors):
         return {"actions": actions}
     if emission := _english_clock_emission(user_message):
         return emission
-    for extract, build in _LOCAL_RULES:
-        value = extract(user_message)
-        if value is not None:
-            return {"actions": [build(value)]}
-    exact = matcher.match(user_message)
-    if exact:
+    if action := _extract_action(user_message, extractors):
+        return {"actions": [action]} if "intent" in action else action
+    if not voice and (light_route := getattr(getattr(matcher, "voice_fastpath", None), "light_route", None)):
+        if result := light_route(user_message, ha_area):
+            return result
+    if matcher is not None and (exact := matcher.match(user_message)):
         return exact
     if voice_rules:
         return voice_rules.corrected_match(user_message, matcher, area=ha_area) or user_message
@@ -712,19 +788,4 @@ def catchAll(user_message: str):
     `{"actions": [{"intent": ..., "args": ...}]}`; otherwise return the
     original message string unchanged for the SLM to handle.
     """
-    # Keep the deterministic refusal unless the user explicitly enabled the
-    # active-note editor controls in the dashboard.
-    if extract_note_delete(user_message) and not _obsidian_edit_enabled():
-        logger.debug("Caught note delete/edit request; refusing")
-        return {"reply": _NOTE_DELETE_REPLY}
-    if requests_translation(user_message):
-        return user_message
-    if actions := extract_compound_actions(user_message):
-        return {"actions": actions}
-    if emission := _english_clock_emission(user_message):
-        return emission
-    for extract, build in _INTENT_RULES:
-        value = extract(user_message)
-        if value is not None:
-            return {"actions": [build(value)]}
-    return user_message
+    return _catch_routes(user_message)

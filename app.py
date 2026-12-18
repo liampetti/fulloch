@@ -244,6 +244,7 @@ _ASSISTANT_OPTION_KEYS = (
 
 from core.assistant import Assistant
 from core.bootstrap import ensure_scaffolding
+from core.memory_guard import start_process_memory_monitor
 from core.setup import detect_setup_state
 from server.lifecycle import ERROR, LOADING, NEEDS_SETUP, AppContext, Lifecycle
 
@@ -409,7 +410,11 @@ def main():
     except Exception:  # noqa: BLE001 — retain the existing router if packs are unavailable
         logger.exception("Could not initialize Home Assistant intent matcher")
     context.set_assistant(assistant)
-    assistant.run()
+    stop_memory_monitor = start_process_memory_monitor()
+    try:
+        assistant.run()
+    finally:
+        stop_memory_monitor.set()
 
 
 if __name__ == "__main__":

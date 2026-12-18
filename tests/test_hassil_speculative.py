@@ -73,6 +73,8 @@ def voice_route(tmp_path, monkeypatch):
     monkeypatch.setattr(ha_client, "_FLOOR_MAP", {})
     monkeypatch.setattr(ha_client, "_DENIED_ENTITIES", frozenset())
     monkeypatch.setattr(ha_client, "_area_entities", lambda *_: ["light.kitchen_lights"])
+    states = {"climate.thermostat": {"state": "cool", "attributes": {"temperature": 21}}}
+    monkeypatch.setattr(ha_client, "_get_state", states.get)
     http = Mock(return_value=Mock())
     monkeypatch.setattr(ha_client, "_post", http)
 

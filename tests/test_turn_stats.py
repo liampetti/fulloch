@@ -133,7 +133,7 @@ class TestToPayloadAdaptive:
         payload = s.to_payload()
 
         assert payload["route"] == "laya"
-        assert payload["laya"] == {"seconds": 0.42, "model": LLM_MODEL}
+        assert payload["laya"] == {"seconds": 0.42, "model": "Laya (semantic commands)"}
         assert "llm" not in payload
 
 

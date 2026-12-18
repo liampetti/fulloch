@@ -8,6 +8,7 @@ import re
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
 
+from tools.sports import is_sports_score_request, requested_score_window
 from utils import local_time
 from utils.intent_catch import (
     _OUTPUT_LANGUAGE_RE,
@@ -21,6 +22,8 @@ class LiveFactRequirement:
     tools: tuple[str, ...]
     guidance: str
     clock_intent: str | None = None
+    sports_window: str | None = None
+    sports_score: bool = False
 
 
 _NEWS = re.compile(r"\b(?:news|headlines|nachrichten|schlagzeilen|actualités|nouvelles)\b", re.I)
@@ -33,6 +36,11 @@ _QUESTION = re.compile(
     r"was|welche[nmrs]?|wie|zeig|zeige|quel(?:le)?s?|quoi|donne|montre)\b", re.I,
 )
 _WEATHER = re.compile(r"\b(?:weather|forecast|wetter|wettervorhersage|météo)\b", re.I)
+_SPORTS_ASK = re.compile(
+    r"^\s*(?:(?:please|can you|could you|would you)\s+)*"
+    r"(?:what|which|how|who|did|tell|show|give|find|check|look up|"
+    r"was|wer|wie|zeig|zeige|quel(?:le)?s?|qui|donne|montre|qué|cuál|quién|dime)\b", re.I,
+)
 _MATH_REQUEST = re.compile(r"\b(?:what(?:'s| is)|how much is|calculate|compute|evaluate)\b", re.I)
 _ARITHMETIC = re.compile(
     r"(?<![\w./:-])\d+(?:\.\d+)?\s*(?:\+|\*|/|\s-\s|\bplus\b|\bminus\b|\btimes\b|\bdivided by\b)"
@@ -50,9 +58,30 @@ _CURRENT_CLOCK_CLAIM = re.compile(
     r"\b(?:your (?:current |local )?time is|the local time here is)\s+"
     r"(\d{1,2}):([0-5]\d)(?:\s*([ap])\.?\s*m\.?)?(?![\w:])", re.I,
 )
+# An unverifiable draft is only deliverable when it explicitly disclaims its
+# currency, in the response language or another supported one.
+_MEMORY_CAVEAT = re.compile(
+    r"(?:no current information|not (?:necessarily )?current|may be (?:outdated|out of date|old)|"
+    r"(?:can['’]?t|cannot|could ?n['’]?t|couldn['’]?t) (?:verify|confirm)|"
+    r"(?:unable|wasn['’]?t able) to (?:verify|confirm)|"
+    r"unverified|"
+    r"keine aktuellen (?:information|angaben)|nicht (?:überprüf\w+|bestätig\w+|aktuell)|veraltet|"
+    r"ne (?:peux|sait|peut) pas (?:vérifier|confirmer)|aucune (?:information|donnée) (?:actuelle|fiable)|"
+    r"non vérifi[ée]|peut être obsolète|pas à jour|"
+    r"no puedo (?:verificar|confirmar)|no (?:verificad[oa]|confirmad[oa]|actualizad[oa])|"
+    r"sin información actual|podría estar desactualizado)",
+    re.IGNORECASE,
+)
 
 
-def live_fact_requirement(prompt: str, matcher=None) -> LiveFactRequirement | None:
+def memory_framed(reply: str) -> bool:
+    """True when an unverified draft carries an explicit caveat about its currency."""
+    return bool(reply.strip()) and bool(_MEMORY_CAVEAT.search(reply))
+
+
+def live_fact_requirement(
+    prompt: str, matcher=None, *, sports_tool: str | None = "external_information", sports_follow_up: bool = False,
+) -> LiveFactRequirement | None:
     """Identify narrow, explicit live requests without guessing a tool action."""
     clock_prompt = prompt
     if requested_output_language(prompt):
@@ -87,6 +116,14 @@ def live_fact_requirement(prompt: str, matcher=None) -> LiveFactRequirement | No
     ):
         return LiveFactRequirement(
             ("date_of",), "Use date_of to verify the requested calendar date and weekday before answering.",
+        )
+    if (sports_tool and (sports_follow_up or _SPORTS_ASK.match(prompt))
+            and is_sports_score_request(prompt, follow_up=sports_follow_up)):
+        return LiveFactRequirement(
+            (sports_tool,),
+            f"Use {sports_tool} to verify the requested match date and score.",
+            sports_window=requested_score_window(prompt),
+            sports_score=True,
         )
     if _QUESTION.search(prompt) and _NEWS.search(prompt) and _CURRENT.search(prompt):
         return LiveFactRequirement(

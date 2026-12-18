@@ -2,10 +2,12 @@
 
 import queue
 import threading
+import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Optional
 
 from .noise_baseline import BackgroundNoiseBaseline
+from .query_firewall import RepeatGate
 from .tts_session import TtsSession
 
 if TYPE_CHECKING:
@@ -57,17 +59,21 @@ class SatelliteSession:
     last_spoken_text: str = ""  # self-echo suppression compares against this
     higgs_delivery: str = ""  # explicit active/follow-up delivery control (Higgs or Breeze syntax)
     tts_gain: float = 1.0  # per-turn output gain for explicit quiet/whisper requests
-    skip_followup_self_echo: bool = False
     drop_results_until: float = 0.0
     # Conversation mode waits briefly for competing speech to settle before
     # dispatching. Each new transcript replaces the pending request.
     pending_conversation_turn: Optional[threading.Timer] = None
     conversation_turn_generation: int = 0
     conversation_turn_lock: threading.Lock = field(default_factory=threading.Lock)
-    follow_up_deadline: float = 0.0  # monotonic; 0.0 = window closed
+    follow_up_start: float = 0.0  # monotonic playback end
+    follow_up_deadline: float = 0.0  # latest speech onset; 0.0 = window closed
     # A manual activation accepts one wakeword-free utterance even when normal
     # follow-ups are disabled. Judged against speech onset, not ASR completion.
     manual_listen_deadline: float = 0.0
+    # Query-firewall repetition tracker (core/query_firewall.py RepeatGate).
+    # Per-satellite on purpose: one room's repeated chatter must not suppress
+    # another room's identical command. Created lazily by the Assistant.
+    query_repeat_gate: Optional[RepeatGate] = None
     # Native satellite-v2 lifecycle. The ID remains stable through a
     # wake-word-free continuation and is cleared only when the window closes.
     protocol_turn_id: Optional[str] = None
@@ -156,3 +162,5 @@ class SatelliteSession:
     server_vad: bool = True  # False => client pre-endpoints audio; #12
     auth_token: Optional[str] = None  # satellite-v2 identity token; #12
     device_id: Optional[str] = None  # stable satellite-v2 device identity
+    connected_at: float = field(default_factory=time.time)
+    device_info: dict[str, str | int | bool] = field(default_factory=dict)  # public display metadata only

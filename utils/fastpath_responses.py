@@ -241,6 +241,9 @@ RESPONSE_FIELDS = {
     "device_room_brightness": frozenset({"area", "value"}),
     "device_brightness": frozenset({"target", "value"}),
     "device_color": frozenset({"target", "color"}),
+    "device_room_color": frozenset({"area", "color"}),
+    "light_target_ambiguous": frozenset({"target"}),
+    "light_target_denied": frozenset({"target"}),
     "device_climate": frozenset({"target", "value"}),
     "device_invalid_brightness": frozenset(),
     "color_red": frozenset(), "color_green": frozenset(), "color_blue": frozenset(),
@@ -385,6 +388,7 @@ RESPONSE_FIELDS = {
     "agent_compose_failed": frozenset(),
     "agent_translation_unavailable": frozenset(),
     "agent_live_lookup_unavailable": frozenset(),
+    "agent_sports_score_unverified": frozenset(),
     "agent_no_progress": frozenset(),
     "agent_failed": frozenset(),
     "agent_research_unavailable": frozenset(),
@@ -541,10 +545,15 @@ def _valid_template(text: object, fields: frozenset[str]) -> bool:
 
 
 def load_responses(intents_dir: str | Path, language: str) -> dict:
-    """Load and validate one file; never execute templates or read other packs."""
+    """Load one validated resource, preferring exact local language codes."""
     if not isinstance(language, str) or not _LANGUAGE.fullmatch(language):
         return {}
     path = Path(intents_dir) / language / "fulloch-responses.yaml"
+    # langid returns zh, while the upstream Simplified Chinese sentences
+    # and the dashboard's intent picker use zh-CN.
+    if language == "zh" and not path.is_file():
+        language = "zh-CN"
+        path = Path(intents_dir) / language / "fulloch-responses.yaml"
     try:
         if path.stat().st_size > 65536:
             raise ValueError("response file exceeds 64 KiB")
@@ -603,13 +612,21 @@ def format_local_duration(seconds: int, language: str) -> str:
     """Format every nonzero duration component using CLDR plurals and lists."""
     if isinstance(seconds, bool) or not isinstance(seconds, int) or seconds < 0:
         raise ValueError("duration must be a non-negative integer number of seconds")
+    locale = language.replace("-", "_")
+    base = locale.split("_", 1)[0]
+
+    def component(value, unit):
+        # Babel returns the literal English unit ID when CLDR omits a long
+        # form. These locales keep the native spelling in the short form.
+        short = base in {"zh", "ja", "ko"} or (base == "nl" and unit == "hour")
+        return format_unit(value, unit, length="short" if short else "long", locale=locale)
+
     parts = []
     for unit, size in (("hour", 3600), ("minute", 60), ("second", 1)):
         value, seconds = divmod(seconds, size)
         if value:
-            parts.append(format_unit(value, unit, length="long", locale=language.replace("-", "_")))
-    locale = language.replace("-", "_")
-    return format_list(parts, locale=locale) if parts else format_unit(0, "second", length="long", locale=locale)
+            parts.append(component(value, unit))
+    return format_list(parts, locale=locale) if parts else component(0, "second")
 
 
 def _render_with_bundled_fallback(responses, language, key, outcome, values):

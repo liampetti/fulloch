@@ -2,12 +2,12 @@
 
 import json
 import logging
-import os
 import re
 from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from itertools import islice, product
 from typing import Any
+from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import airportsdata
@@ -15,11 +15,12 @@ import requests
 from dateutil.easter import easter
 
 import utils.local_time as local_time
-from server.credentials_store import get_credential
 from utils.local_time import today as local_today
 from utils.locale import household_locale
 from utils.response_language import response as localized_response
 
+from ._serpapi import api_key as _api_key
+from ._serpapi import failure, public_url, sourced_result, text
 from .thinking_context import get_artifact, get_artifacts
 from .thinking_playbooks import thinking_playbook
 from .tool_registry import ThinkingResult, tool
@@ -54,11 +55,6 @@ _NAMED_DATE_RE = re.compile(
 )
 
 logger = logging.getLogger(__name__)
-
-def _api_key() -> str:
-    """Prefer explicit runtime configuration, falling back to credentials.json."""
-    return os.environ.get("SERPAPI_API_KEY") or get_credential("serpapi_api_key")
-
 
 def _available() -> bool:
     return bool(_api_key())
@@ -1153,11 +1149,98 @@ def evaluate_itinerary(legs_json: str, windows_json: str) -> str:
     return _evaluate_itinerary(legs, windows)
 
 
+def is_travel_exploration(request: str) -> bool:
+    return bool(re.search(
+        r"\b(?:where (?:can|could|should) (?:i|we) (?:fly|travel)|"
+        r"(?:explore|suggest|find|compare) .{0,60}\b(?:destinations|weekend getaways)|"
+        r"(?:cheap|affordable|flexible) (?:destinations|weekend trips|getaways))\b",
+        request, re.I,
+    ))
+
+
+@tool(
+    description="Google Travel Explore destinations, flexible or fixed ISO trip dates. max_fare caps airfare only.",
+    available=_available, deep_think_only=True, thinking_outcome=True,
+)
+def explore_destinations(
+    origin: str, month: int = 0, duration: str = "weekend", max_fare: float | None = None,
+    adults: int = 1, nonstop: bool = False, outbound_date: str = "", return_date: str = "",
+) -> str:
+    departure = _resolve_airport(origin, "origin")
+    durations = {"weekend": 1, "week": 2, "two weeks": 3}
+    today = local_time.today()
+    fixed_dates = None
+    try:
+        adults = _positive(adults, "adults")
+        if (departure is None or type(month) is not int or not (month == 0 or
+                1 <= month <= 12 and (month - today.month) % 12 < 6)):
+            raise ValueError
+        if not (adults and isinstance(duration, str) and duration in durations and isinstance(nonstop, bool)):
+            raise ValueError
+        if max_fare is not None and (type(max_fare) not in (int, float) or not 0 < max_fare <= 100000):
+            raise ValueError
+        if outbound_date or return_date:
+            start, end = date.fromisoformat(outbound_date), date.fromisoformat(return_date)
+            if month or start < today or end <= start:
+                raise ValueError
+            fixed_dates = (start, end)
+    except (TypeError, ValueError):
+        return failure("needs_input", "Supply a departure airport or city, a month within six months, "
+                       "or a fixed pair of ISO trip dates; the airfare limit is optional.")
+
+    locale = household_locale()
+    params = {
+        "engine": "google_travel_explore", "departure_id": departure[0],
+        "travel_mode": 1, "type": 1, "adults": adults,
+        "stops": 0 if nonstop else 2, "hl": "en", "gl": (locale.territory or "US").lower(),
+        "currency": locale.currency,
+    }
+    if fixed_dates:
+        params.update(outbound_date=fixed_dates[0].isoformat(), return_date=fixed_dates[1].isoformat())
+    else:
+        params.update(month=month, travel_duration=durations[duration])
+    if max_fare is not None:
+        params["max_price"] = max_fare
+    data = _search(params)
+    if data.get("error"):
+        return failure("unavailable", "Google Travel Explore did not return usable estimates.")
+    sources = []
+    destinations = data.get("destinations")
+    for item in destinations if isinstance(destinations, list) else []:
+        if not isinstance(item, dict):
+            continue
+        name = text(item.get("name"))
+        airport = item.get("destination_airport")
+        airport = text(airport.get("code")) if isinstance(airport, dict) else ""
+        fare, stops = item.get("flight_price"), item.get("number_of_stops")
+        try:
+            start, end = date.fromisoformat(item.get("start_date")), date.fromisoformat(item.get("end_date"))
+        except (TypeError, ValueError):
+            continue
+        if (not name or not re.fullmatch(r"[A-Z]{3}", airport) or start < today or end <= start
+                or fixed_dates and (start, end) != fixed_dates or month and start.month != month
+                or type(fare) not in (int, float) or not 0 < fare <= 100000
+                or max_fare is not None and fare > max_fare or nonstop and (type(stops) is not int or stops != 0)):
+            continue
+        url = public_url(item.get("link"))
+        evidence = (f"{name} ({airport}), {start} to {end}: estimated airfare {fare:g} {locale.currency} "
+                    f"as displayed for the search of {adults} adult(s).")
+        sources.append({
+            "title": f"Explore: {name}, {start}–{end}", "url": url, "evidence": evidence,
+            "origin": departure[0], "destination": name, "destination_airport": airport, "adults": adults,
+            "start_date": str(start), "end_date": str(end), "currency": locale.currency,
+            "estimated_airfare": fare, "nonstop": nonstop,
+        })
+        if len(sources) == 3:
+            break
+    return sourced_result("Google Travel Explore", f"Flexible flights from {departure[0]}", sources,
+                          note="Airfare estimates only. Confirm flights and hotels for the suggested dates.")
+
+
 @tool(
     name="search_hotels",
-    description="Search up to five read-only Google Hotels offers via SerpApi for fixed dates and guests. Results are not bookings.",
+    description="Google Hotels offers. Confirm location, ISO check-in/out dates and guest counts first.",
     available=_available,
-    deep_think_only=True,
     thinking_outcome=True,
 )
 def search_hotels(
@@ -1194,25 +1277,41 @@ def search_hotels(
         return ThinkingResult(localized_response("travel_hotels_empty"), status="rejected", scope="No retrieved hotel offer matched the requested location and dates.", next_actions=("search_hotels",))
     lines = []
     offers = []
+    sources = []
     for index, item in enumerate(properties, 1):
         if not isinstance(item, dict):
             continue
-        total = (item.get("total_rate") or {}).get("lowest") or "price unavailable"
+        rate = item.get("total_rate")
+        total = (text(rate.get("lowest")) if isinstance(rate, dict) else "") or "price unavailable"
         rating = item.get("overall_rating", "rating unavailable")
         address = item.get("address") or "address unavailable"
-        lines.append(localized_response(
+        name = text(item.get("name"))
+        if not name:
+            continue
+        line = localized_response(
             "travel_hotel_summary", index=index,
-            name=item.get('name', localized_response("travel_unnamed_property")),
+            name=name,
             total=localized_response("travel_price_unavailable") if total == "price unavailable" else total,
             rating=localized_response("travel_no_rating") if rating == "rating unavailable" else rating,
             address=localized_response("travel_no_address") if address == "address unavailable" else address,
             cancellation=localized_response("travel_free_cancellation" if item.get("free_cancellation") else "travel_cancellation_unknown"),
-        ))
-        offers.append({"name": str(item.get("name") or "Unnamed property"), "total": total, "rating": rating, "address": str(address), "free_cancellation": bool(item.get("free_cancellation"))})
+        )
+        lines.append(line)
+        offers.append({"name": name, "total": total, "rating": rating, "address": str(address), "free_cancellation": bool(item.get("free_cancellation"))})
+        url = public_url(item.get("link")) or "https://www.google.com/travel/hotels?" + urlencode({
+            "q": f"{name}, {location.strip()}", "checkin": check_in, "checkout": check_out,
+        })
+        sources.append({"title": name, "url": url, "host": "Google Hotels", "evidence": (
+            f"{check_in} to {check_out}, {adults} adults and {children} children. {line}"
+        ), "retrieved_at": local_time.now().isoformat(timespec="seconds")})
+    if not offers:
+        return failure("rejected", "Google Hotels returned no identified properties.")
     return ThinkingResult(
         localized_response("travel_hotels_title") + "\n" + "\n".join(lines),
-        evidence={"location": location.strip(), "check_in": check_in, "check_out": check_out, "offers": offers},
+        evidence={"location": location.strip(), "check_in": check_in, "check_out": check_out,
+                  "offers": offers, "sources": sources},
         scope=f"Up to {len(offers)} retrieved hotel offers in {location.strip()} for {check_in} to {check_out}.",
         next_actions=("search_hotels",),
-        artifact={"type": "hotel_search", "location": location.strip(), "check_in": check_in, "check_out": check_out, "offers": offers},
+        artifact={"type": "hotel_search", "location": location.strip(), "check_in": check_in,
+                  "check_out": check_out, "offers": offers, "sources": sources[:3]},
     )

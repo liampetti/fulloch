@@ -1,4 +1,4 @@
-## llama.cpp experimental options
+## llama.cpp decoding options
 
 Native MTP speculative decoding is on by default for models that ship an MTP
 draft head (Qwen3.5-9B, Ornith, Qwen3.8-27B, Qwen4), with decode speedups measured on 12 GB
@@ -32,19 +32,24 @@ security policies can also prevent the repair.
 
 ## Docker memory limits and recovery
 
-The GPU quick-start command gives the container 16 GiB of system RAM and
-disables swap by setting `--memory-swap` equal to `--memory`. Change those
-limits in Docker and leave enough RAM for the host and other services.
-`--gpus all` makes the GPUs available without imposing a VRAM limit.
+The GPU quick-start example caps the container at 16 GiB of system RAM and
+disables container swap by setting `--memory-swap` equal to `--memory`. On a
+smaller VM, size `--memory` for the models you use and leave headroom for the
+guest OS and other services. A cap equal to the VM's RAM leaves no room for
+those services to recover under pressure. If you provision host swap and want
+Docker to let Fulloch use some of it, set `--memory-swap` higher than `--memory`;
+Docker treats that value as the combined RAM and swap limit. `--gpus all`
+doesn't limit VRAM.
 
 Fulloch monitors system memory headroom and Linux cgroup limits. On a memory
 emergency it stops the local language-model server, cancels active research,
 and waits 300 seconds before attempting to restore the backend without
-replaying research. If pressure persists or a second emergency occurs, it
-leaves the backend stopped. Memory checks are best effort, especially without
-a container limit. They cannot catch every allocation spike or driver hang.
-If the container itself is killed, Docker may restart it immediately; the
-in-process cooldown does not survive a container restart.
+replaying research. If memory is still under pressure, it retries with backoff.
+The app also returns unused glibc heap pages where possible and logs `App RAM`
+every two minutes, with Python RSS before and after trimming, container usage
+and limit, host availability, and the cgroup OOM counter. The images cap glibc
+allocator arenas by default. If the container itself is killed, Docker may
+restart it; the in-process cooldown does not survive a restart.
 
 ## SearXNG sidecar (optional, for live web answers)
 
@@ -94,7 +99,7 @@ nothing in the timeline surprises you:
    network. You can type text or click to activate voice mode. Selecting
    **Always Listen** starts exclusive Conversation mode: it skips the wakeword,
    keeps the mic live during replies, and disconnects other voice satellites
-   until you turn it off (the default wakeword is “Hey Atticus”).
+   until you turn it off (the default wakeword is “Atticus”).
 
 ## Trusted LAN HTTPS
 
@@ -132,9 +137,9 @@ still needs the old CA until it is reissued. For Home Assistant, point
 
 ## Configuration
 
-The **setup wizard** configures Fulloch on first boot. Use **Settings → Models**
-for individual models, a custom GGUF path on the GPU image, or an
-OpenAI-compatible endpoint on either image. Model changes require a restart.
+The **setup wizard** configures Fulloch on first boot. Use **Settings → Audio Models**
+for speech models and **Settings → AI & Model Priority** for local models
+or OpenAI-compatible endpoints. Model changes require a restart.
 Fulloch downloads missing weights for an existing installation or reopens setup
 when needed.
 
@@ -181,6 +186,13 @@ responses. Automatic switching is available only on the PyTorch backend.
 
 The web dashboard is **unauthenticated and bound to `127.0.0.1` by default**. To reach it from another device, set `dashboard_host: "0.0.0.0"` and a password in **Settings → Dashboard**.
 
+The Android app can find a LAN-accessible HTTPS dashboard through mDNS.
+Fulloch announces the listener's IP address and port automatically, or
+announces the opt-in mobile HTTP listener when HTTPS is unavailable on the
+LAN. Set `general.dashboard_discovery_url` only to override the announced
+URL, for example when the certificate requires a hostname or a reverse proxy
+uses a different port. This doesn't change where the dashboard listens.
+
 ## Paired mobile app HTTP listener
 
 Fulloch mobile apps are planned for Android and iOS. Follow the pairing
@@ -211,7 +223,7 @@ Fulloch server over WebSocket. Expose the dashboard with
 `general.dashboard_host: "0.0.0.0"`, use the server's HTTPS URL, and set a
 dashboard password before using it from another device.
 
-For Waveshare ESP32-S3 Touch LCD 1.85C Box Rev 2 and experimental ReSpeaker Lite
+For Waveshare ESP32-S3 Touch LCD 1.85C Box Rev 2 and ReSpeaker Lite
 with XIAO ESP32-S3 (factory 16 kHz I2S XMOS firmware), use the USB wizard on
 the dashboard's **Satellites** tab or the
 [satellite USB setup and CLI guide](server/static/satellite-usb-cli.txt).
@@ -254,7 +266,12 @@ confirms either request with `conversation_mode.changed`.
 
 ### Wakeword verification
 
-When the optional openWakeWord gate is enabled, it gives a native satellite
+The default **Atticus** preset uses v0.9 with a threshold of `0.875`, a
+moving average of three 80 ms scores and a 1,500 ms cooldown. The name alone
+can open the follow-up window. A command can also follow it immediately.
+To switch an existing installation, select **Atticus** in Settings and restart.
+
+The openWakeWord gate gives a native satellite
 immediate wake feedback. ASR normally verifies the final endpointed utterance;
 Moonshine Base/Tiny and Parakeet ONNX instead trust the acoustic gate by default.
 This avoids rejecting unusual names such as Atticus, at the cost of possible
@@ -266,6 +283,72 @@ oldest ordinary queued request rather than wait behind stale speech. A candidate
 that cannot be retained, or is not verified within ten seconds, returns its
 satellite to idle. This preserves real-time capture and prevents an optimistic
 listening indicator from becoming stuck during ASR overload.
+
+## Model cascade
+
+**Settings → AI & Model Priority** and the setup wizard use the same list.
+Fast Commands always run first. For requests needing a model, Fulloch uses
+the first enabled, available entry that supports the request. Drag the handle
+or use the arrows to reorder. Save and restart to apply the list.
+
+For example, this `config.yml` block tries two servers before the local model:
+
+```yaml
+models:
+  llm:
+    priority:
+      - id: main
+        name: Strata
+        backend: external
+        base_url: http://192.168.1.20:8080/v1
+        model: strata
+      - id: office
+        backend: external
+        base_url: http://192.168.1.30:11434/v1
+        model: gemma
+        vision: false
+      - id: gpu
+        backend: local
+        local_model: ornith
+      - id: commands
+        backend: laya
+```
+
+The GPU image supports one local preset or custom GGUF anywhere in the list.
+On-device standbys load at startup and keep using memory. Omit the GPU entry
+on the CPU image. Laya is optional and always last: it handles supported
+commands but cannot generate answers. Set `enabled: false` to skip a row
+without losing its settings. Use `priority: []` for Fast Commands only.
+
+Existing single-model and `fallbacks` configurations still work. Editing the
+list converts them to `priority`. Keys are saved separately in
+`data/credentials.json`, under `llm_endpoints` by ID, for example
+`{"llm_endpoints":{"main":{"url":"http://192.168.1.20:8080/v1","key":"..."}}}`.
+The old `LLM_API_KEY` is retained only for the original endpoint on migration.
+Changing an address requires entering a key for the new destination.
+
+Independent background workers check each enabled model. A remote startup
+or recovery check uses a one-token completion. Idle checks use `/models`
+when supported and fall back to a completion for unlisted models. The bundled
+server has a local `/health` check and process watcher. The default interval
+is 30 seconds (`health_interval`, 10–3600 seconds). Checks may count towards
+provider quotas. Requests use cached health and never wait for probes.
+If inference fails, the next compatible model can answer the same request.
+When several models are available, a 30-second inference budget is shared
+across attempts. The dashboard's status dot names the active model; clicking
+it shows every entry's health (green connected, red offline). Turn stats show
+the route.
+
+Fulloch does not replay completed actions, restart an ongoing research job
+on another model, or send images to a text-only fallback. New research jobs
+use the available language model. A standby that fails to load at startup
+is shown as offline; fix the load error and restart to enable it.
+
+Branding uses the endpoint address, without DNS lookups. Loopback, private
+IPv4, IPv6 unique-local, link-local, single-label hosts, `host.docker.internal`
+and `.localhost`, `.local`, `.lan` and `.home.arpa` names keep Fulloch.
+Other hostnames and public addresses use Parloch while active. A LAN endpoint
+still receives conversation prompts and tool observations.
 
 ## OpenAI Endpoint Grammar
 Docker images use the `agent.gbnf` from the image, so an upgrade uses the new

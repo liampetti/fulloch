@@ -62,10 +62,13 @@ def test_late_attachment_and_chat_state_are_isolated_per_app(tmp_path, monkeypat
         ]
         try:
             for index in range(2):
+                assert await asyncio.wait_for(anext(streams[index].body_iterator), timeout=1) == ": connected\n\n"
                 event = {"role": "user", "content": f"turn {index}", "ts": index}
                 listeners[index][0](event)
                 frame = await asyncio.wait_for(anext(streams[index].body_iterator), timeout=1)
-                assert json.loads(frame.removeprefix("data: ")) == {**event, "conversation_id": chat_ids[index]}
+                assert json.loads(frame.removeprefix("data: ")) == {
+                    **event, "conversation_id": chat_ids[index], "conversation_history_changed": True,
+                }
         finally:
             for stream in streams:
                 await stream.body_iterator.aclose()
@@ -100,6 +103,7 @@ def test_satellite_lifecycle_events_are_not_dashboard_messages(tmp_path, monkeyp
         )
         message = {"role": "assistant", "content": "Reminder", "source": "proactive", "ts": 1}
         try:
+            assert await asyncio.wait_for(anext(stream.body_iterator), timeout=1) == ": connected\n\n"
             listeners[0]({"type": "assistant.state", "state": "thinking"})
             listeners[0]({"type": "assistant.stand_down_after_tts", "satellite_id": "kitchen"})
             listeners[0](message)

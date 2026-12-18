@@ -24,7 +24,9 @@ def test_local_language_detection(query, expected):
     ("fr", "Cela fait 4."),
     ("de", "Das ergibt 4."),
     ("es", "El resultado es 4."),
-    ("it", "That comes to 4."),
+    ("it", "Il risultato è 4."),
+    ("zh", "结果是 4。"),
+    ("sv", "That comes to 4."),
 ])
 def test_calculator_uses_turn_language_with_english_fallback(language, expected):
     language_token = current_response_language.set(language)
@@ -34,6 +36,21 @@ def test_calculator_uses_turn_language_with_english_fallback(language, expected)
     finally:
         current_response_intents_dir.reset(dir_token)
         current_response_language.reset(language_token)
+
+
+@pytest.mark.parametrize("language,expected", [
+    ("it", "1,2 volte dieci elevato a meno 4"),
+    ("ru", "1,2 умножить на десять в степени минус 4"),
+    ("zh", "1.2 乘以十的 负4 次方"),
+])
+def test_small_numbers_keep_the_turn_language(language, expected):
+    from tools.calculator import _fmt_number
+
+    token = current_response_language.set(language)
+    try:
+        assert _fmt_number(0.00012) == expected
+    finally:
+        current_response_language.reset(token)
 
 
 def test_turn_context_is_scoped_to_agent_run(monkeypatch):

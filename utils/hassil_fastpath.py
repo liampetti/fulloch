@@ -15,6 +15,7 @@ from pathlib import Path
 from hassil import Intents, recognize, recognize_all
 from hassil.intents import TextSlotList, WildcardSlotList
 
+from utils.light_routes import light_action
 from utils.voice_fastpath import fastpath_pattern as _pattern
 
 logger = logging.getLogger(__name__)
@@ -64,13 +65,20 @@ _MEDIA_ACTIONS = {
 }
 _GENERIC_MUSIC = frozenset({
     "music", "musik", "musique", "la musique", "música", "la música", "musica", "muziek",
+    "la musica", "音乐", "音楽", "음악", "музыку",
 })
 _QUERY_LOCATION = _pattern("hassil_location_guard")
+
+
 def _supplemental_intents(language, skip_words, supplements, names):
     return Intents.from_dict({
         "language": language,
         "skip_words": skip_words,
-        "lists": {"search_query": {"wildcard": True}},
+        "lists": {
+            "search_query": {"wildcard": True},
+            **({unit: {"range": {"from": 1, "to": 999, "words": False}}
+                for unit in ("hours", "minutes", "seconds")} if "HassStartTimer" in names else {}),
+        },
         "intents": {name: {"data": [{"sentences": supplements[name]}]} for name in names},
     })
 
@@ -105,8 +113,16 @@ class HassilFastPath:
         # conversation context. Use a separate table so that synthetic default
         # context cannot broaden Home Assistant device-control matches.
         local_tables = []
+        self.media_location_guards = {}
         for language, table in tables:
-            supplements = supplements_by_language[language].get("local", {})
+            pack = supplements_by_language[language]
+            if guard := pack.get("media_location_guard"):
+                try:
+                    self.media_location_guards[language] = re.compile(guard, re.IGNORECASE)
+                except (TypeError, re.error):
+                    logger.warning("Disabling wildcard media search: invalid location guard for %s", language)
+                    self.media_location_guards[language] = re.compile(".*")
+            supplements = pack.get("local", {})
             specific = [name for name in supplements if name != "HassMediaSearchAndPlay"]
             if specific:
                 local_tables.append((language, _supplemental_intents(language, table.skip_words, supplements, specific)))
@@ -321,7 +337,9 @@ class HassilFastPath:
                                 return FastPathEmission(action, language, result.intent.name, values)
                             # If a location-like phrase was swallowed by the
                             # wildcard, don't play it on the wrong default player.
-                            if _QUERY_LOCATION.search(values.get("search_query", "")):
+                            query = values.get("search_query", "")
+                            guard = self.media_location_guards.get(language)
+                            if _QUERY_LOCATION.search(query) or (guard and guard.search(query)):
                                 continue
                             first = first or FastPathEmission(action, language, result.intent.name, values)
                             continue
@@ -478,11 +496,15 @@ class HassilFastPath:
         if area or floor:
             domain = slots.get("domain")
             if intent in {"HassTurnOn", "HassTurnOff"} and domain in {"light", "switch", "fan"}:
+                if domain == "light":
+                    return light_action("area" if area else "floor", area or floor,
+                                        "on" if intent == "HassTurnOn" else "off")
                 return {"intent": "ha_hassil_area", "args": ["area" if area else "floor", area or floor, domain, "on" if intent == "HassTurnOn" else "off", None]}
-            if intent == "HassLightSet" and "brightness" in slots and "color" not in slots:
-                if domain not in (None, "light"):
-                    return None
-                return {"intent": "ha_hassil_area", "args": ["area" if area else "floor", area or floor, "light", "brightness", slots["brightness"]]}
+            if intent == "HassLightSet" and domain in (None, "light"):
+                operations = {"brightness", "color"} & slots.keys()
+                if len(operations) == 1:
+                    operation = operations.pop()
+                    return light_action("area" if area else "floor", area or floor, operation, slots[operation])
             if intent == "HassClimateSetTemperature" and "temperature" in slots:
                 if domain not in (None, "climate"):
                     return None

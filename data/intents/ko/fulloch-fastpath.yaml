@@ -1,0 +1,50 @@
+# Full-utterance candidates. Device targets still require normal resolution.
+light_clarification:
+  bare: '\s*(?:불|조명)\s*[.!?。！？]*\s*'
+  on: '\s*켜 ?줘\s*[.!?。！？]*\s*'
+  off: '\s*꺼 ?줘\s*[.!?。！？]*\s*'
+  room: '\s*(?P<room>[\w -]+?)\s*[.!?。！？]*\s*'
+  question: "조명을 켤까요, 끌까요?"
+  missing_room: "어느 방인가요?"
+routes:
+  - {operation: time, pattern: '\s*(?:지금 )?몇 시(?:야|예요|인가요)\s*[.!?。！？]*\s*'}
+  - {operation: date, pattern: '\s*오늘(?:은)? 며칠(?:이야|이에요|인가요)\s*[.!?。！？]*\s*'}
+  - {operation: weather, pattern: '\s*오늘 날씨 어때\s*[.!?。！？]*\s*'}
+  - {operation: pause, pattern: '\s*음악 일시 정지\s*[.!?。！？]*\s*'}
+  - {operation: resume, pattern: '\s*음악 다시 재생\s*[.!?。！？]*\s*'}
+  - {operation: skip, pattern: '\s*다음 곡\s*[.!?。！？]*\s*'}
+  - {operation: volume_up, pattern: '\s*볼륨 올려 줘\s*[.!?。！？]*\s*'}
+  - {operation: volume_down, pattern: '\s*볼륨 내려 줘\s*[.!?。！？]*\s*'}
+  - {operation: timer_cancel, pattern: '\s*타이머 취소해 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: timer_status, pattern: '\s*타이머 얼마나 남았어\s*[.!?。！？]*\s*'}
+  - {operation: light_on, pattern: '\s*(?:불|조명)(?:을)? 켜 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_off, pattern: '\s*(?:불|조명)(?:을)? 꺼 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_dim, pattern: '\s*조명을 어둡게 해 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_brighten, pattern: '\s*조명을 밝게 해 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_on, pattern: '\s*(?P<area>[\w -]+?) (?:불|조명)(?:을)? 켜 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_off, pattern: '\s*(?P<area>[\w -]+?) (?:불|조명)(?:을)? 꺼 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_brightness, pattern: '\s*밝기를 (?P<value>\d{1,3})\s*(?:퍼센트|%)로 설정해 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: lock, pattern: '\s*(?P<name>[\w -]+?)[을를] 잠가 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: unlock, pattern: '\s*(?P<name>[\w -]+?)[을를] 잠금 해제해 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: cover_open, pattern: '\s*(?P<name>[\w -]+?)[을를] 열어 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: cover_close, pattern: '\s*(?P<name>[\w -]+?)[을를] 닫아 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: deep_think, pattern: '\s*(?P<topic>.+?)에 대해 깊이 생각해 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: satellite_message, pattern: '\s*(?P<target>[\w -]+?)에게 (?P<message>.+?)라고 전해 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: red, pattern: '\s*(?P<name>[\w -]+?)[을를] 빨간색으로 바꿔 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: blue, pattern: '\s*(?P<name>[\w -]+?)[을를] 파란색으로 바꿔 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: green, pattern: '\s*(?P<name>[\w -]+?)[을를] 초록색으로 바꿔 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: yellow, pattern: '\s*(?P<name>[\w -]+?)[을를] 노란색으로 바꿔 ?줘\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: white, pattern: '\s*(?P<name>[\w -]+?)[을를] 흰색으로 바꿔 ?줘\s*[.!?。！？]*\s*'}
+hassil:
+  media_location_guard: '에서|스피커로|스피커에'
+  local:
+    HassStartTimer: ["{minutes}분 타이머 설정해 줘", "{seconds}초 타이머 설정해 줘", "{hours}시간 타이머 설정해 줘"]
+    HassMediaSearchAndPlay: ["{search_query} 재생해 줘"]
+    FullochVolumeUp: ["볼륨 올려 줘"]
+    FullochVolumeDown: ["볼륨 내려 줘"]
+followups:
+  - {operation: brightness, value: capture, pattern: '\s*(?P<value>\d{1,3})\s*(?:퍼센트|%)\s*[.!?。！？]*\s*'}
+  - {operation: brightness_step, value: 20, pattern: '\s*더 밝게\s*[.!?。！？]*\s*'}
+  - {operation: brightness_step, value: -20, pattern: '\s*더 어둡게\s*[.!?。！？]*\s*'}
+  - {operation: on, pattern: '\s*그거 켜 줘\s*[.!?。！？]*\s*'}
+  - {operation: off, pattern: '\s*그거 꺼 줘\s*[.!?。！？]*\s*'}

@@ -70,6 +70,8 @@ def register_browser_satellite_route(
             return
         context.assistant.set_satellite_sink(satellite_id, tts_q)
         session = context.assistant.satellites.get(satellite_id)
+        if session is not None:
+            session.device_info = {"secure": ws.url.scheme == "wss", "uplink_channels": 1}
         in_conversation_mode = bool(getattr(session, "conversation_mode", False))
         await ws.send_json({
             "type": "session",

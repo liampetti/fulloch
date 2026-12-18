@@ -124,6 +124,7 @@ responses:
   agent_compose_failed: {success: ["No pude redactar la respuesta final."]}
   agent_translation_unavailable: {success: ["No pude responder en el idioma solicitado."]}
   agent_live_lookup_unavailable: {success: ["No pude verificar esa información con las herramientas disponibles."]}
+  agent_sports_score_unverified: {success: ["No pude verificar ese marcador. Consulta los resultados oficiales de la liga o el seguimiento del partido en la web del equipo."]}
   agent_no_progress: {success: ["No pude avanzar después de una corrección; el plan se repitió sin nuevos resultados."]}
   agent_failed: {success: ["Lo siento, no pude terminar."]}
   agent_research_unavailable: {success: ["La investigación en segundo plano no está disponible; no he iniciado ninguna tarea."]}
@@ -230,7 +231,12 @@ responses:
   device_room_brightness: {success: ["Luces de {area} al {value} por ciento."]}
   device_brightness: {success: ["Brillo de {target} al {value} por ciento."]}
   device_color: {success: ["Color de {target} ajustado a {color}."]}
-  device_climate: {success: ["Temperatura de {target} ajustada a {value} grados."]}
+  device_room_color: {success: ["Color de las luces de {area} ajustado a {color}."]}
+  light_target_ambiguous: {success: ['Hay varias coincidencias para «{target}». ¿A qué luz, habitación o planta te refieres?']}
+  light_target_denied: {success: ['«{target}» no está disponible para el control por voz.']}
+  device_climate:
+    success: ["Temperatura de {target} ajustada a {value} grados."]
+    error: ["Home Assistant aceptó la solicitud, pero no pude confirmar la temperatura objetivo de {value} grados para {target}."]
   device_invalid_brightness: {success: ["No entendí ese porcentaje de brillo."]}
   ack_generic: {success: ["De acuerdo."]}
   ack_music: {success: ["Buscándolo."]}
@@ -389,3 +395,212 @@ responses:
   light_on: {success: ["Se envió la orden de encender las luces."]}
   light_off: {success: ["Se envió la orden de apagar las luces."]}
   operation_failed: {error: ["Lo siento, no pude completar esa acción."]}
+  report_flight_offers_heading: {success: ["## Ofertas de vuelos obtenidas"]}
+  report_flight_offers_intro: {success: ["Se obtuvieron resultados de Google Flights para esta investigación. Las tarifas y horarios pueden cambiar."]}
+  report_flight_route: {success: ["{origin} a {destination} el {date}"]}
+  report_flight_return: {success: [", con regreso {date}"]}
+  report_flight_nonstop: {success: ["sin escalas"]}
+  report_flight_stops: {success: ["{count} escala{plural}"]}
+  report_flight_stops_unknown: {success: ["escalas no disponibles"]}
+  report_flight_departure_unknown: {success: ["salida no disponible"]}
+  report_flight_arrival_unknown: {success: ["llegada no disponible"]}
+  report_flight_oneway: {success: ["{index}. {airlines}: {departure} a {arrival} ({stops}{duration}{price})."]}
+  report_flight_roundtrip: {success: ["{index}. {airlines}: ida {out_departure} a {out_arrival}; vuelta {back_departure} a {back_arrival} (ida y vuelta{price})."]}
+  report_flight_retrieved: {success: [" Obtenido el {timestamp}."]}
+  report_flight_source: {success: ["- [Google Flights: {route}](https://www.google.com/travel/flights?q={query}) a través de SerpApi.{retrieved}"]}
+  report_flight_live_heading: {success: ["### Búsqueda de viajes en directo"]}
+  report_metadata: {success: ["**Tipo:** Deep Think {type}\n\n**Generado:** {timestamp}\n\n**Objetivo:** {objective}"]}
+  web_bad_query: {success: ["Usa una consulta de búsqueda específica de la tarea y no vacía."]}
+  web_bad_profile: {success: ["Usa el perfil de conversación o de investigación."]}
+  web_bad_category: {success: ["Usa la categoría auto, general o noticias."]}
+  web_bad_time_range: {success: ["Usa día, semana, mes, año o sin rango de tiempo."]}
+  web_bad_page: {success: ["Usa una página entre 1 y 3."]}
+  history_transcript_intro: {success: ["A continuación aparece el transcripción de la conversación anterior (las preguntas del usuario y tus respuestas)."]}
+  notes_daily_write_denied: {success: ["{title} es un diario diario con fecha, así que no escribiré en el registro de un día pasado."]}
+  notes_append_target_missing: {success: ["No pude encontrar una nota existente titulada {title} a la que añadir. Notas existentes: {existing}."]}
+  notes_search_result_item: {success: ["en '{title}': {snippet}"]}
+  notes_search_results: {success: ["Encontré {count} posible{plural} para '{query}' en las notas del usuario (coincidencias por palabra clave o por tema, así que algunas pueden no contener '{query}' literalmente). {items}."]}
+  travel_param_date: {success: ["{field} debe usar el formato YYYY-MM-DD."]}
+  travel_param_integer: {success: ["{field} debe ser un número entero."]}
+  travel_param_range: {success: ["{field} debe estar entre 0 y {maximum}."]}
+  travel_field_return_date: {success: ["fecha de regreso"]}
+  travel_field_check_in: {success: ["llegada"]}
+  travel_field_check_out: {success: ["salida"]}
+  travel_field_adults: {success: ["adultos"]}
+  travel_field_children: {success: ["niños"]}
+  calc_no_expression: {success: ["El usuario pidió un cálculo pero no se proporcionó ninguna expresión."]}
+  history_window_on: {success: ["el {window}"]}
+  history_window_last_days: {success: ["en los últimos {days} días"]}
+  history_window_range: {success: ["de {start} a {end}"]}
+  history_no_states: {success: ["No hay cambios de estado grabados para {target} {window}."]}
+  history_no_conversation: {success: ["No hay conversación grabada para {window}."]}
+  history_title: {success: ["Historial para {target}"]}
+  history_truncated: {success: ["mostrando solo los últimos {count} cambios"]}
+  history_when: {success: ["{day} a las {time}"]}
+  history_user: {success: ["Tú"]}
+  history_parse_failed: {success: ["No se pudo analizar el inicio '{start}'."]}
+  history_fetch_failed: {success: ["No se pudo obtener el historial para '{target}'."]}
+  history_conversation_failed: {success: ["No se pudo obtener el historial de la conversación."]}
+  history_weather_failed: {success: ["No se pudo obtener el historial del clima para {target}."]}
+  travel_plan_places: {success: ["Describe al menos dos lugares para planificar un viaje."]}
+  travel_home_unknown: {success: ["Nombra un destino; no se pudo inferir un aeropuerto de origen a partir de la zona horaria del hogar."]}
+  travel_schedule_missing: {success: ["El proveedor de viajes no devolvió pruebas de horario para cada tramo del itinerario."]}
+  travel_schedule_incomplete: {success: ["El proveedor de viajes devolvió un horario de vuelo incompleto."]}
+  travel_offers_missing: {success: ["El proveedor de viajes no devolvió ofertas de vuelo utilizables."]}
+  travel_plan_leg: {success: ["Tramo {index}: {result}"]}
+  travel_plan_result: {success: ["Fecha representativa del futuro: {date}.\n{legs}\n\nSe obtuvieron pruebas de horario. Usa assess_itinerary con la referencia de Artifact devuelta para comprobar la cronología de vuelos obtenida."]}
+  travel_artifact_unavailable: {success: ["Ese artifact de itinerario no está disponible."]}
+  travel_duplicate_search: {success: ["Ya se obtuvieron restricciones de vuelo equivalentes para esta investigación."]}
+  travel_outbound_mismatch: {success: ["El proveedor de vuelos devolvió un horario de ida que no coincide con la ruta o fecha solicitadas."]}
+  travel_outbound_not_selectable: {success: ["El proveedor de vuelos no devolvió un itinerario de ida seleccionable para el tramo de regreso solicitado."]}
+  travel_return_mismatch: {success: ["El proveedor de vuelos devolvió horarios del tramo de regreso que no coinciden con la ruta o fecha solicitadas."]}
+  travel_schedule_mismatch: {success: ["El proveedor de vuelos devolvió horarios que no coinciden con la ruta o fecha solicitadas."]}
+  research_paper_unknown_year: {success: ["año desconocido"]}
+  research_paper_citations: {success: [", citado {count} veces"]}
+  research_paper_entry: {success: ["{title} ({year}{citations}). {digest} [{source}: {id}]"]}
+  research_missing_query: {success: ["Pregunta por qué artículos buscar."]}
+  research_bad_count: {success: ["Elige entre 1 y {max} resultados de artículos."]}
+  research_unknown_source: {success: ["Fuente de artículo desconocida {source}."]}
+  research_unavailable: {success: ["La búsqueda de artículos está temporalmente no disponible."]}
+  research_not_found: {success: ["No pude encontrar artículos que coincidan con {query}."]}
+  research_paper_unavailable: {success: ["Ese artículo no está disponible en el artefacto de búsqueda suministrado."]}
+  research_paper_invalid: {success: ["Ese registro de artículo es inválido."]}
+  research_paper_detail: {success: ["{title}. {digest} DOI: {doi}. Fuente: {source} {id}. URL: {url}."]}
+  research_not_supplied: {success: ["no suministrado"]}
+  research_wolfram_disabled: {success: ["Wolfram no está habilitado."]}
+  research_wolfram_unavailable: {success: ["Wolfram no está disponible: {error}"]}
+  color_rgb_invalid: {success: ["Necesito tres números para un color RGB."]}
+  color_unreadable: {success: ["No pude leer el color {color}."]}
+  color_unknown: {success: ["No sé qué color es {color}."]}
+  device_service_sent: {success: ["{service} {target}"]}
+  vacuum_start: {success: ["Iniciado {target}"]}
+  vacuum_resume: {success: ["Reanudado {target}"]}
+  vacuum_pause: {success: ["En pausa {target}"]}
+  vacuum_stop: {success: ["Detenido {target}"]}
+  vacuum_dock: {success: ["Enviar {target} al dock"]}
+  vacuum_locate: {success: ["Localizando {target}"]}
+  vacuum_invalid: {success: ["No sé cómo realizar la acción «{action}» con una aspiradora. Prueba a iniciar, pausar, detener, volver a la base o localizar."]}
+  calendar_match_all_day: {success: ["{summary}: fecha de inicio {date} (todo el día)"]}
+  calendar_match_timed: {success: ["{summary}: comienza el {time}"]}
+  calendar_matches: {success: ["La búsqueda en el calendario encontró: {events}."]}
+  calendar_this_weekday: {success: ["el {day} de esta semana"]}
+  calendar_next_weekday: {success: ["el próximo {day}"]}
+  calendar_last_weekday: {success: ["el último {day}"]}
+  calendar_search_range: {success: ["{days} días antes o después de hoy"]}
+  calendar_no_match: {success: ["No he encontrado eventos que coincidan con '{event}' en {range}."]}
+  security_cameras_online: {success: [" {count} cámaras en línea."]}
+  itinerary_preliminary: {success: ["Evaluación preliminar: {assessment} No puedo confirmar la hora de la actividad solicitada sin las ventanas locales exactas."]}
+  itinerary_field_window_start: {success: ["inicio de la ventana de parada {index}"]}
+  itinerary_field_window_end: {success: ["fin de la ventana de parada {index}"]}
+  itinerary_field_departure: {success: ["salida de la tramo {index}"]}
+  itinerary_field_arrival: {success: ["llegada de la tramo {index}"]}
+  itinerary_windows_count: {success: ["Indica una ventana de parada para el inicio del trayecto y cada destino de tramo."]}
+  itinerary_window_object: {success: ["La ventana de parada {index} debe ser un objeto."]}
+  itinerary_window_order: {success: ["La ventana de parada {index} termina antes de que comience."]}
+  itinerary_leg_object: {success: ["El tramo {index} debe ser un objeto."]}
+  itinerary_leg_arrival_before_departure: {success: ["El tramo {index} llega antes de que salga."]}
+  itinerary_leg_departure_before_arrival: {success: ["El tramo {index} sale antes de que llegue el tramo {previous}."]}
+  itinerary_early_departure: {success: ["El tramo {index} sale de {place} a las {actual}, antes de que comience su ventana solicitada a las {bound}."]}
+  itinerary_late_arrival: {success: ["El tramo {index} llega a {place} a las {actual}, después de que termine su ventana solicitada a las {bound}."]}
+  itinerary_not_feasible: {success: ["El itinerario no es factible:\n- {failures}"]}
+  itinerary_feasible: {success: ["El itinerario es factible dentro de las ventanas de hora local proporcionadas."]}
+  itinerary_chronology_feasible: {success: ["El itinerario obtenido es cronológicamente factible entre sus tramos de vuelo."]}
+  itinerary_no_combination: {success: ["No existe un itinerario cronológicamente compatible entre las combinaciones de ofertas obtenidas."]}
+  itinerary_invalid_json: {success: ["legs_json y windows_json deben ser cada uno un array JSON válido."]}
+  itinerary_not_arrays: {success: ["legs_json y windows_json deben ser cada uno un array JSON."]}
+  itinerary_timestamp_invalid: {success: ["{field} debe ser una marca de tiempo ISO con un offset UTC."]}
+  itinerary_offset_missing: {success: ["{field} debe incluir un offset UTC."]}
+  finance_auth_failed: {success: ["La autenticación de la búsqueda financiera falló; actualice serpapi_api_key en credentials.json."]}
+  finance_unavailable: {success: ["La búsqueda financiera está temporalmente no disponible."]}
+  finance_invalid_response: {success: ["La búsqueda financiera devolvió una respuesta no válida."]}
+  finance_provider_rejected: {success: ["El proveedor de búsqueda financiera rechazó la solicitud."]}
+  travel_not_configured: {success: ["La planificación de viajes no está configurada; añade serpapi_api_key a credentials.json."]}
+  travel_auth_failed: {success: ["La autenticación de la búsqueda de viajes falló; actualiza serpapi_api_key en credentials.json."]}
+  travel_provider_rejected: {success: ["El proveedor de búsqueda de viajes rechazó la solicitud{detail}"]}
+  travel_unavailable: {success: ["La búsqueda de viajes está temporalmente no disponible."]}
+  travel_invalid_response: {success: ["La búsqueda de viajes devolvió una respuesta no válida."]}
+  travel_failed: {success: ["No se pudo completar la búsqueda de viajes."]}
+  travel_origin_destination_dates: {success: ["Describe el origen, el destino y las fechas de viaje."]}
+  travel_origin_destination: {success: ["Indica el origen y el destino, ciudad o aeropuerto."]}
+  travel_departure_date: {success: ["Indica la fecha de salida en un formato como 17 de enero de 2027."]}
+  travel_endpoints_required: {success: ["Se requieren los nombres de los aeropuertos o ciudades de origen y destino."]}
+  travel_invalid_endpoints: {success: ["Usa una ciudad de origen y destino reales o un código IATA de aeropuerto."]}
+  travel_departure_invalid: {success: ["departure_date debe usar el formato YYYY-MM-DD; usa una fecha futura para los horarios de vuelo."]}
+  travel_return_invalid: {success: ["La fecha de regreso debe ser posterior a la de salida."]}
+  travel_adult_required: {success: ["Se requiere al menos un adulto."]}
+  travel_cabin_stops_invalid: {success: ["cabin_class debe ser economy, premium_economy, business o first; max_stops debe ser 0, 1 o 2."]}
+  travel_flights_empty: {success: ["No se encontraron ofertas de vuelos que coincidan con esos criterios."]}
+  travel_hotel_location_required: {success: ["Se requiere una ciudad o ubicación para la búsqueda de hoteles."]}
+  travel_hotel_dates_invalid: {success: ["La fecha de salida debe ser posterior a la de entrada."]}
+  travel_hotels_empty: {success: ["No se encontraron ofertas de hoteles que cumplan esos criterios."]}
+  travel_past_dates: {success: ["Esas fechas de vuelo ya han pasado. ¿Te referías a {dates}?"]}
+  travel_carrier_unavailable: {success: ["operadora no disponible"]}
+  travel_duration: {success: ["{duration} minutos"]}
+  travel_duration_unavailable: {success: ["duración no disponible"]}
+  travel_price_unavailable: {success: ["precio no disponible"]}
+  travel_time_unavailable: {success: ["hora no disponible"]}
+  travel_schedule: {success: ["hora local de {airport} {time}{offset}"]}
+  travel_flight_summary: {success: ["{carrier}; salida {departure}; llegada {arrival}; {stops} escalas; duración {duration}; precio tasado {price}."]}
+  travel_round_trip_summary: {success: ["{carrier}; ida {out_departure} a {out_arrival}; vuelta {back_departure} a {back_arrival}; tarifa tasada por el proveedor {price}"]}
+  travel_round_trip_title: {success: ["Resultados de Google Flights de ida y vuelta (los precios pueden cambiar):"]}
+  travel_flights_title: {success: ["Resultados de Google Flights (los precios pueden cambiar):"]}
+  travel_resolved_route: {success: ["Fecha representativa futura: {date}. Ruta resuelta: {origin} ({origin_code}) a {destination} ({destination_code}).\n{results}"]}
+  travel_hotels_title: {success: ["Resultados de Google Hotels (los precios pueden cambiar):"]}
+  travel_hotel_summary: {success: ["{index}. {name}; total {total}; valoración {rating}; {address}; {cancellation}."]}
+  travel_no_rating: {success: ["valoración no disponible"]}
+  travel_no_address: {success: ["dirección no disponible"]}
+  travel_free_cancellation: {success: ["cancelación gratuita"]}
+  travel_cancellation_unknown: {success: ["términos de cancelación no disponibles"]}
+  travel_unnamed_property: {success: ["Propiedad sin nombre"]}
+  calendar_recurrence_daily: {success: ["diario"]}
+  calendar_recurrence_weekly: {success: ["semanal"]}
+  calendar_recurrence_monthly: {success: ["mensual"]}
+  obsidian_insert_empty: {success: ["¿Qué te gustaría que insertara?"]}
+  obsidian_disabled: {success: ["La edición de Obsidian está deshabilitada en el panel para mayor seguridad."]}
+  obsidian_insert_disconnected: {success: ["Obsidian no está conectado, así que no puedo insertar texto en su cursor."]}
+  obsidian_insert_sent: {success: ["Envié ese texto al cursor de tu nota activa de Obsidian."]}
+  obsidian_rename_empty: {success: ["¿Cómo te gustaría llamar a la nota activa?"]}
+  obsidian_rename_disconnected: {success: ["Obsidian no está conectado, así que no puedo renombrar su nota activa."]}
+  obsidian_rename_sent: {success: ["Envié la solicitud de renombrar la nota activa de Obsidian a '{title}'."]}
+  obsidian_delete_disconnected: {success: ["Obsidian no está conectado, así que no puedo eliminar su nota activa."]}
+  obsidian_delete_sent: {success: ["Envié la solicitud de eliminación de la nota activa de Obsidian."]}
+  obsidian_replace_empty: {success: ["¿Qué debería reemplazar el texto seleccionado?"]}
+  obsidian_replace_disconnected: {success: ["Obsidian no está conectado, así que no puedo reemplazar el texto seleccionado."]}
+  obsidian_replace_sent: {success: ["Envié la solicitud de reemplazo del texto seleccionado en Obsidian."]}
+  notes_list: {success: ["Tienes {count} notas: {titles}."]}
+  note_read: {success: ["Nota '{title}': {text}{continuation}"]}
+  note_continues: {success: [" (la nota continúa)"]}
+  notes_search_empty: {success: ["Dame algo para buscar."]}
+  notes_search_not_found: {success: ["No encontré nada sobre {query} en tus notas."]}
+  finance_not_configured: {success: ["La investigación financiera no está configurada; añade serpapi_api_key a credentials.json."]}
+  finance_bad_symbol: {success: ["Pide un símbolo de acción, como NASDAQ:TSLA."]}
+  finance_bad_window: {success: ["Elige una ventana de gráfico entre 1D, 5D, 1M, 6M, YTD, 1Y, 5Y o MAX."]}
+  finance_not_found: {success: ["No pude encontrar información sobre esa acción."]}
+  finance_unverified_symbol: {success: ["No pude verificar un instrumento para {symbol}."]}
+  finance_wrong_symbol: {success: ["No pude verificar que la cotización devuelta coincida con {symbol}."]}
+  finance_bad_currency: {success: ["Usa códigos de moneda ISO de tres letras, como AUD y USD."]}
+  finance_same_currency: {success: ["Elige dos monedas diferentes."]}
+  finance_bad_amount: {success: ["Usa un monto numérico no negativo."]}
+  finance_missing_rate: {success: ["Obtuve {base}/{quote}, pero el proveedor no proporcionó un tipo de cambio numérico."]}
+  finance_empty_watchlist: {success: ["No hay ninguna lista de seguimiento financiera configurada."]}
+  finance_watchlist_failed: {success: ["No pude obtener la lista de seguimiento configurada."]}
+  finance_watchlist_partial: {success: ["Obtuve cotizaciones para {received} de {total} símbolos de la lista de seguimiento. No disponibles: {symbols}."]}
+  finance_market_failed: {success: ["No pude obtener un resumen general del mercado."]}
+  weather_history_missing: {success: ["No se ha registrado historial meteorológico para {target} el {date}."]}
+  weather_history_unusable: {success: ["No se ha encontrado datos meteorológicos utilizables para {date}."]}
+  weather_history_title: {success: ["Historial meteorológico de {target}"]}
+  weather_yesterday: {success: ["Ayer"]}
+  finance_percent: {success: ["{value} por ciento"]}
+  finance_no_price: {success: ["no se ha facilitado el precio"]}
+  finance_quote: {success: ["{name} se cotiza a {price}."]}
+  finance_quote_exchange: {success: ["{name} se cotiza a {price} en {exchange}."]}
+  finance_up: {success: ["Ha subido {amount}"]}
+  finance_down: {success: ["Ha descendido {amount}"]}
+  finance_movement_percent: {success: ["{detail}, o {percent}."]}
+  finance_movement: {success: ["{detail}."]}
+  finance_moved: {success: ["Ha variado {percent}."]}
+  finance_conversion: {success: ["{amount} {base} equivale aproximadamente a {conversion} {quote}."]}
+  finance_timestamps: {success: ["Marca de tiempo de la cotización: {quoted}; obtenida {retrieved}; {cache}."]}
+  finance_no_timestamp: {success: ["el proveedor no ha facilitado la marca de tiempo"]}
+  finance_cache_bypass: {success: ["solicitud de omisión de caché"]}
+  finance_cache_allowed: {success: ["caché del proveedor permitida (hasta una hora)"]}

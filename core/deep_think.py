@@ -59,7 +59,9 @@ WEB_TOOL = "external_information"
 PUBLIC_TOOLS = [
     WEB_TOOL, "get_finance_quote", "get_exchange_rate", "search_flights_for_request",
     "search_flights", "get_watchlist_brief", "get_market_brief",
-    "search_papers", "search_hotels", "plan_travel",
+    "search_papers", "search_hotels", "plan_travel", "get_sports_scores",
+    "lookup_place_hours", "find_public_events", "find_product_prices",
+    "explore_destinations", "search_patents", "get_patent_detail",
 ]
 HOME_TOOLS = ["list_entities_in_area", "get_entity_history", "get_area_measurement_history"]
 MATH_TOOLS = ["calculate", "days_between"]
@@ -283,12 +285,20 @@ class Reporter:
             self.on_stage(label, self.progress)
 
     def tool_guidance(self) -> str:
+        from tools.sports import SCORES_TOOL
+
         description = self.tool_registry.describe_tools(self.allowed_tools - {WEB_TOOL})
         description = description.replace(", such as TSLA:NASDAQ or NASDAQ:TSLA", "") or "(none)"
-        return prompts.get_reporter_tool_guidance(WEB_TOOL in self.allowed_tools, description)
+        guidance = prompts.get_reporter_tool_guidance(WEB_TOOL in self.allowed_tools, description)
+        if SCORES_TOOL in self.allowed_tools:
+            guidance += "\nUse get_sports_scores for scores; use web sources for context."
+        return guidance
 
     def scope_tools(self, query: str) -> set[str]:
+        from tools.sports import SCORES_TOOL, is_sports_score_request
+        from tools.structured_search import matching_research_tools
         from tools.thinking_playbooks import matching_playbooks
+        from tools.travel import is_travel_exploration
 
         if self.home_only:
             return set(self.capabilities)
@@ -296,14 +306,18 @@ class Reporter:
             return {"get_watchlist_brief"} & self.capabilities.keys()
         if self.listing:
             return {WEB_TOOL, "get_finance_quote", *MATH_TOOLS} & self.capabilities.keys()
-        names = {WEB_TOOL, *MATH_TOOLS}
+        names = {WEB_TOOL, *MATH_TOOLS, *matching_research_tools(query)}
         specialist = {"get_watchlist_brief", "get_market_brief", "search_papers", "search_hotels", "plan_travel"}
         for playbook in matching_playbooks(query, specialist):
             names.update(specialist.intersection(playbook.capabilities))
         if FLIGHT_REQUEST.search(query):
             names.update(("search_flights", "search_flights_for_request"))
+        if is_travel_exploration(query):
+            names.update(("explore_destinations", "search_flights", "search_hotels"))
         if QUOTE_REQUEST.search(query):
             names.update(("get_finance_quote", "get_exchange_rate"))
+        if is_sports_score_request(query):
+            names.add(SCORES_TOOL)
         return names & self.capabilities.keys()
 
     def generate(
@@ -436,12 +450,18 @@ class Reporter:
     def dispatch(
         self, call: ToolCall, attempted: set[str], issues: list[str],
     ):
+        from tools.sports import SCORES_TOOL, requested_score_window
         from utils.intents import StepKind, classify_step
 
         self.check_interrupted()
         capability = self.capabilities.get(call.name)
         if capability is None or call.name not in self.allowed_tools:
             return None
+        if call.name == SCORES_TOOL:
+            window = requested_score_window(self.question) or call.arguments.get("when", "today")
+            if window in ("today", "yesterday"):
+                window = (self.as_of.date() - timedelta(days=window == "yesterday")).isoformat()
+            call = ToolCall(name=call.name, arguments={**call.arguments, "when": window})
         arguments = call.arguments
         if len(json_text(arguments)) > 1200:
             issues.append(f"{call.name}: arguments exceeded the length limit.")
@@ -479,6 +499,9 @@ class Reporter:
     def run_tool_calls(
         self, plan: RetrievalPlan, attempted: set[str], issues: list[str], *, fresh_web: bool,
     ):
+        from tools.sports import SCORES_TOOL, score_text
+        from tools.structured_search import STRUCTURED_TOOLS
+
         for call in self.planned_calls(plan, fresh_web=fresh_web):
             observation = self.dispatch(call, attempted, issues)
             if observation is None:
@@ -498,6 +521,26 @@ class Reporter:
                         if metadata.get("mentioned_dates"):
                             metadata["mentioned_dates"] = metadata["mentioned_dates"][:12]
                         yield Retrieved(source.get("title") or url, source["evidence"], url, metadata)
+                continue
+            if call.name == SCORES_TOOL:
+                for match in evidence.get("matches", []):
+                    title = " vs ".join(team["name"] for team in match["teams"])
+                    yield Retrieved(
+                        f"Google Sports: {title}", score_text(match), match["source_url"],
+                        {"kind": "sports_score", "provider": "Google Sports via SerpApi",
+                         "started_at": match["started_at"], "retrieved_at": match["retrieved_at"],
+                         "status": match["status"]},
+                    )
+                continue
+            if call.name in STRUCTURED_TOOLS | {"explore_destinations", "search_hotels"} and evidence.get("sources"):
+                for source in evidence["sources"]:
+                    note = evidence.get("note", "")
+                    excerpt = f"{note}\n{source['evidence']}" if note else source["evidence"]
+                    yield Retrieved(
+                        source["title"], excerpt, canonical_source_url(source["url"]),
+                        {"kind": "provider_record", "provider": source["host"],
+                         "retrieved_at": source["retrieved_at"]}, source,
+                    )
                 continue
             quote_data = evidence.get("quote") or {}
             url = canonical_source_url(quote_data.get("source_url") or evidence.get("source_url"))
@@ -749,7 +792,7 @@ class Reporter:
             "climate_history", "flight_search", "finance_quote",
         }:
             return item.text
-        if item.metadata.get("kind") == "official_calendar":
+        if item.metadata.get("kind") in {"official_calendar", "sports_score", "provider_record"}:
             return item.text
         passages = textwrap.wrap(item.text, width=PASSAGE_CHARS, replace_whitespace=False)
         if len(passages) > MAX_PASSAGES:
@@ -1081,6 +1124,27 @@ class Reporter:
             records.extend(self.flight_records(query, plan, attempted, issues))
         return plan, records
 
+    def verify_explore_shortlist(self, records, attempted, issues):
+        """Check one suggested itinerary with the existing dated fare and hotel tools."""
+        if "travel_explore_shortlist" in attempted:
+            return []
+        candidate = next((item.artifact for item in records if item.metadata.get("provider") == "Google Travel Explore"), None)
+        if not candidate:
+            return []
+        attempted.add("travel_explore_shortlist")
+        check_in, check_out, adults = candidate["start_date"], candidate["end_date"], candidate["adults"]
+        plan = RetrievalPlan(search_terms=[], tool_calls=[
+            ToolCall(name="search_flights", arguments={
+                "origin": candidate["origin"], "destination": candidate["destination_airport"],
+                "departure_date": check_in, "return_date": check_out, "adults": adults,
+                "max_stops": 0 if candidate["nonstop"] else 2,
+            }),
+            ToolCall(name="search_hotels", arguments={
+                "location": candidate["destination"], "check_in": check_in, "check_out": check_out, "adults": adults,
+            }),
+        ])
+        return list(self.run_tool_calls(plan, attempted, issues, fresh_web=False))
+
     def round_retrieval(self, state, max_turns, web_sources, cap):
         plan, turn, attempted, issues = state.plan, state.turn, state.attempted, state.issues
         scoped_calls = [
@@ -1127,6 +1191,8 @@ class Reporter:
             return None
         self.stage(f"Researching round {turn}/{max_turns}")
         records = list(self.run_tool_calls(scoped, attempted, issues, fresh_web=fresh))
+        if "explore_destinations" in self.allowed_tools:
+            records.extend(self.verify_explore_shortlist(records, attempted, issues))
         if fresh and not any(item.metadata.get("kind") == "web" for item in records):
             retry_terms = [call.arguments["query"] for call in pending if call.name == WEB_TOOL]
             records.extend(self.run_tool_calls(RetrievalPlan(search_terms=retry_terms, tool_calls=[]),
@@ -1196,7 +1262,8 @@ class Reporter:
             self.listing = next(iter(listings), "")
         self.stock_analysis = bool(re.search(r"\b(?:analy[sz]\w*|research|perform\w*|histor\w*|trends?)\b", query, re.I))
         self.allowed_tools = self.scope_tools(query)
-        self.flight = not self.home_only and bool(FLIGHT_REQUEST.search(query))
+        self.flight = (not self.home_only and "explore_destinations" not in self.allowed_tools
+                       and bool(FLIGHT_REQUEST.search(query)))
         self.quote = not self.home_only and bool(self.listing or QUOTE_REQUEST.search(query))
         self.upcoming = not (self.home_only or self.flight) and bool(UPCOMING.search(query))
         self.f1 = self.upcoming and bool(F1_REQUEST.search(query))

@@ -56,7 +56,7 @@ Home Assistant is the sole smart-home control backend. Spotify search uses Spoti
 Fulloch stores secrets in `data/credentials.json` (written by the setup wizard, never committed). Treat it as sensitive:
 - **Home Assistant** long-lived token (`ha_token`).
 - **Dashboard password** (`dashboard_password`) — PBKDF2-SHA256 hash. Strongly recommended before binding to a non-loopback address, but not enforced; without one the dashboard is unauthenticated. Set it in Settings → Dashboard.
-- **Remote LLM API key** (`llm_api_key`) if using an OpenAI-compatible endpoint.
+- **Remote LLM API keys** (`llm_endpoints`, or `llm_api_key` for legacy configurations) for each configured OpenAI-compatible endpoint.
 - **Obsidian plugin token** (`obsidian_token`) if using the Obsidian bridge.
 - **Home Assistant integration tokens** (`integration_tokens`) — bearer tokens for the separate plain-HTTP integration API. Keep its bind address on a trusted network and rotate tokens if exposed.
 

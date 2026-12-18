@@ -40,7 +40,7 @@ class WakewordCandidates:
         *,
         sample_rate: int,
         put_utterance: UtteranceAdmission,
-        follow_up_open: Callable[[SatelliteSession], bool],
+        follow_up_open: Callable[[SatelliteSession, float | None], bool],
         save_wavs: bool = False,
     ):
         self.sample_rate = sample_rate
@@ -54,7 +54,7 @@ class WakewordCandidates:
         self.asr_work_dropped_callback: Callable[[str, str, bool, str], None] | None = None
         self.wakeword_metrics = {"candidates": 0, "backend_errors": 0, "last_score": None}
 
-    def _wakeword_gate_active(self, session: SatelliteSession) -> bool:
+    def _wakeword_gate_active(self, session: SatelliteSession, onset: float | None = None) -> bool:
         return bool(
             self.wakeword_backend is not None
             and not session.tts_active.is_set()
@@ -62,9 +62,13 @@ class WakewordCandidates:
             # browser plays it. Keep the idle classifier off through the known
             # browser playback end, not merely until generation finishes.
             and time.monotonic() >= session.last_turn_end
-            and not self.follow_up_open(session)
+            and not self.follow_up_open(session, onset)
             and not session.conversation_mode
         )
+
+    def asr_capture_allowed(self, session: SatelliteSession, onset: float) -> bool:
+        """Admit a wake candidate or speech from an eligible listening path."""
+        return session.kws_candidate or not self._wakeword_gate_active(session, onset)
 
     def _feed_wakeword_gate(
         self, session: SatelliteSession, chunk: np.ndarray, *, append_pre_roll: bool = True
@@ -293,8 +297,7 @@ class WakewordCandidates:
             # Continue recorder endpoint/reset bookkeeping, but do not transcribe
             # a capture whose safe partial has already dispatched the command.
             return
-        gated = self._wakeword_gate_active(session)
-        if gated and not session.kws_candidate:
+        if not self.asr_capture_allowed(session, onset):
             return
         if session.kws_candidate:
             if provisional:

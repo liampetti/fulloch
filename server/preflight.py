@@ -7,7 +7,7 @@ import urllib.request
 from pathlib import Path
 from typing import Optional
 
-from core.backends import DOMAINS, resolve_models
+from core.backends import resolve_models, selected_models
 
 from .config_schema import TIER_PRESETS
 
@@ -72,31 +72,31 @@ def ram_info() -> dict:
 def _models_vram_gb(models: dict) -> float:
     resolved = resolve_models(models)
     total = 0.0
-    for domain in DOMAINS:
-        total += resolved[domain]["spec"].vram_gb or 0.0
+    for _, cfg in selected_models(resolved):
+        total += cfg["spec"].vram_gb or 0.0
     return round(total, 1)
 
 
 def _models_download_gb(models: dict) -> float:
     resolved = resolve_models(models)
     total = 0.0
-    for domain in DOMAINS:
-        total += resolved[domain]["spec"].download_size_gb or 0.0
+    for _, cfg in selected_models(resolved):
+        total += cfg["spec"].download_size_gb or 0.0
     return round(total, 1)
 
 
 def _models_ram_gb(models: dict) -> float:
     resolved = resolve_models(models)
     total = 0.0
-    for domain in DOMAINS:
-        total += resolved[domain]["spec"].ram_gb or 0.0
+    for _, cfg in selected_models(resolved):
+        total += cfg["spec"].ram_gb or 0.0
     return round(total, 1)
 
 
 def _needs_gpu(models: dict) -> bool:
     """True if any selected backend isn't CPU-friendly (no CPU fallback)."""
     resolved = resolve_models(models)
-    return any(not resolved[d]["spec"].cpu_ok for d in DOMAINS)
+    return any(not cfg["spec"].cpu_ok for _, cfg in selected_models(resolved))
 
 
 def tier_fit(gpu: dict, disk_gb: float, ram: Optional[dict] = None) -> list:

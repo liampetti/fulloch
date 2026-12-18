@@ -707,7 +707,9 @@ def test_assess_itinerary_reports_activity_timing_as_preliminary(monkeypatch):
 def test_travel_uses_credentials_store_when_environment_is_unset(monkeypatch):
     travel = _module(monkeypatch)
     monkeypatch.delenv("SERPAPI_API_KEY", raising=False)
-    monkeypatch.setattr(travel, "get_credential", lambda key: "stored-key" if key == "serpapi_api_key" else "")
+    from tools import _serpapi
+
+    monkeypatch.setattr(_serpapi, "get_credential", lambda key: "stored-key" if key == "serpapi_api_key" else "")
 
     assert travel._api_key() == "stored-key"
     assert travel._available() is True

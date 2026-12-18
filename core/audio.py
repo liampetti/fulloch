@@ -103,8 +103,8 @@ VAD_IDLE_RESET_MS = 3000
 # Minimum *voiced* span (VAD end - start) for a silence-endpointed segment to
 # be enqueued, outside the follow-up window. Silero scores a brief burst (a
 # cough, a tap) above the speech threshold, so without this floor a single
-# cough is enqueued and ASR hallucinates the wakeword from it. The wakeword
-# phrase is ~800ms+ so 300ms is safe; the follow-up window stays exempt (a
+# cough is enqueued and ASR hallucinates the wakeword from it. Keep the floor
+# below a short spoken name. The follow-up window stays exempt (a
 # cough and a one-word reply like "no" are acoustically identical there).
 VAD_MIN_SPEECH_MS = 300
 
@@ -232,11 +232,6 @@ class AudioCapture:
             / 1000
         )
         self.early_wake_probe_seconds = EARLY_WAKE_PROBE_MS / 1000.0
-        # Slack added to the follow-up deadline so a reply that *starts* just
-        # inside the window still clears the recorder's shorter-min gate when
-        # it's endpointed ~silence_duration later (the assistant gauges the
-        # window from speech onset, the recorder acts at endpoint time).
-        self._follow_up_slack_s = silence_duration_ms / 1000.0 + 1.5
 
         # State
         # Each item is
@@ -510,23 +505,23 @@ class AudioCapture:
     def arm_follow_up(
         self, session: "SatelliteSession", window_seconds: float, start_at: Optional[float] = None
     ) -> None:
-        """Open `session`'s follow-up window after `start_at` (plus capture slack).
+        """Arm a per-satellite window for the start of the next utterance.
 
-        While open, `session`'s own recorder loop uses
-        `follow_up_min_utterance_samples`, so a short reply isn't dropped
-        before it reaches ASR. Per-satellite: B's follow-up window is
-        unaffected by A opening or closing its own.
+        A reply can finish after the deadline, subject to the normal maximum
+        utterance length. New speech must start within the window.
         """
-        start_at = max(time.monotonic(), start_at) if start_at is not None else time.monotonic()
-        session.follow_up_deadline = start_at + window_seconds + self._follow_up_slack_s
+        session.follow_up_start = start_at if start_at is not None else time.monotonic()
+        session.follow_up_deadline = session.follow_up_start + window_seconds
 
     def clear_follow_up(self, session: "SatelliteSession") -> None:
         """Close `session`'s follow-up window (e.g. when a fresh turn begins)."""
         session.follow_up_deadline = 0.0
 
-    def _follow_up_open(self, session: "SatelliteSession") -> bool:
-        """True while `session`'s follow-up window is armed and not yet expired."""
-        return session.follow_up_deadline > 0.0 and time.monotonic() < session.follow_up_deadline
+    def _follow_up_open(self, session: "SatelliteSession", onset: float | None = None) -> bool:
+        """Check live admission or test the start time of an in-progress reply."""
+        return session.follow_up_start <= (
+            time.monotonic() if onset is None else onset
+        ) < session.follow_up_deadline
 
     def flush(self, satellite_id: Optional[str] = None) -> None:
         """Discard queued audio after a cancel, optionally for one satellite.

@@ -12,6 +12,7 @@ from core.action_evidence import (
     claims_research_execution,
 )
 from tests.test_agent_loop_route import _host
+from tools.tool_registry import OutcomeText
 from utils.intents import classify_step
 
 
@@ -20,6 +21,7 @@ from utils.intents import classify_step
     "The lamp has been switched on.", "Done!", "Opened the blind.",
     "I saved that to your notes.", "We have already set the timer.",
     "Done, the living room lamp is on.", "The Living Room Lamp is now on.",
+    "Upstairs lights are now at full brightness.", "The lights are now at 70%.",
     "I've searched and cross-checked the information.",
     "I verified the release date against a primary source.",
 ])
@@ -124,6 +126,30 @@ def test_bundled_claim_cannot_replace_plain_failure(monkeypatch):
     }], ["I couldn't reach Home Assistant."])
     assert loop.run("Turn on the lamp") == "I couldn't reach Home Assistant."
     assert not any("opened the bedroom" in entry["content"] for entry in history)
+
+
+def test_new_execution_tool_is_guarded_without_separate_registration(monkeypatch):
+    claim = "Your requested change is in place."
+    loop, _, dispatch, _ = make_loop(monkeypatch, [{
+        "actions": [{"intent": "new_device_command", "args": ["lamp"]}],
+        "delivery": claim, "reply": claim,
+    }], ["The device rejected the change."])
+    loop.host.personality = "wry"
+
+    assert loop.run("Change the setting on the lamp") == "The device rejected the change."
+    dispatch.assert_called_once()
+
+
+def test_uncertain_scoped_control_reports_timeout_without_retry(monkeypatch):
+    loop, generate, dispatch, _ = make_loop(monkeypatch, [{
+        "actions": [{"intent": "ha_hassil_area", "args": ["floor", "upstairs", "light", "brightness", 100]}],
+        "delivery": "Full brightness for all those devices.",
+    }], [OutcomeText("Home Assistant didn't respond in time.", success=False, code="ha_timeout")])
+    loop.host.personality = "wry"
+
+    assert loop.run("Change the brightness on the top level") == "Home Assistant didn't respond in time."
+    assert generate.call_count == 1
+    dispatch.assert_called_once()
 
 
 def test_old_history_does_not_count_as_execution(monkeypatch):

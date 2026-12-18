@@ -59,6 +59,7 @@ def test_hf_token_is_injected_into_environment(tmp_path, monkeypatch):
 
 def test_serpapi_key_is_injected_from_credentials(tmp_path, monkeypatch):
     path = str(tmp_path / "credentials.json")
+    monkeypatch.setenv("SERPAPI_API_KEY", "")
     credentials_store.set_credential("serpapi_api_key", "serpapi-test-key", path=path)
     monkeypatch.delenv("SERPAPI_API_KEY", raising=False)
 
@@ -95,3 +96,25 @@ def test_schema_exposes_backend_options(tmp_path):
     assert llm["openai"]["implemented"] is True
     assert llm["llama"]["cpu_ok"] is False
     assert body["credentials"]["hf_token"] is False
+
+
+def test_serpapi_key_can_be_saved_but_is_never_returned(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from server.dashboard import create_app
+    from server.lifecycle import NEEDS_SETUP, AppContext, Lifecycle
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("SERPAPI_API_KEY", "")
+    cfg = tmp_path / "config.yml"
+    cfg.write_text("{}")
+    client = TestClient(create_app(context=AppContext(lifecycle=Lifecycle(phase=NEEDS_SETUP), config_path=str(cfg))))
+    assert client.get("/setup/credentials").json()["serpapi_api_key"] is False
+    secret = "test-serpapi-key-not-for-display"
+    assert client.post("/setup/credential", json={"key": "serpapi_api_key", "value": secret}).status_code == 200
+    assert credentials_store.get_credential("serpapi_api_key") == secret
+    schema = client.get("/setup/schema")
+    assert schema.json()["credentials"]["serpapi_api_key"] is True
+    assert client.get("/setup/credentials").json()["serpapi_api_key"] is True
+    assert secret not in schema.text
+    assert "serpapi_api_key" not in cfg.read_text()

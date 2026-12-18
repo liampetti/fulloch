@@ -22,9 +22,48 @@ _SUBDIRS = (
 )
 
 
+def _merge_light_routes(existing, defaults):
+    """Upgrade the stock English light routes while respecting custom variants."""
+    routes = existing.get("routes")
+    if not isinstance(routes, list):
+        return False
+    default_routes = defaults.get("routes") or []
+    unified = {"extractor": "light_brightness", "operation": "light_brightness"}
+    legacy = {
+        route["extractor"]: route
+        for route in routes
+        if isinstance(route, dict) and route.get("operation") == "brightness"
+        and route.get("extractor") in ("light_brightness", "dim_brighten")
+        and route.keys() <= {"extractor", "operation", "fallback_only"}
+    }
+    changed = False
+    if unified in default_routes and len(legacy) == 2:
+        if unified in routes:
+            routes.remove(legacy["light_brightness"])
+        else:
+            routes[routes.index(legacy["light_brightness"])] = unified
+        routes.remove(legacy["dim_brighten"])
+        changed = True
+
+    color = {"extractor": "color", "operation": "light_color"}
+    if color in default_routes:
+        for index, route in enumerate(routes):
+            if (isinstance(route, dict) and route.get("extractor") == route.get("operation") == "color"
+                    and route.keys() <= {"extractor", "operation", "fallback_only"}):
+                if color in routes:
+                    routes.pop(index)
+                    changed = True
+                    break
+                routes[index] = color
+                changed = True
+    return changed
+
+
 def _merge_fastpath_defaults(source: Path, target: Path) -> None:
-    """Add missing mapping keys without replacing any user-defined values."""
+    """Migrate old route lists and add missing defaults while preserving edits."""
     from ruamel.yaml import YAML
+
+    from utils.voice_fastpath import fastpath_routes
 
     try:
         yaml = YAML()
@@ -34,6 +73,13 @@ def _merge_fastpath_defaults(source: Path, target: Path) -> None:
         if not isinstance(defaults, dict) or not isinstance(existing, dict):
             logger.warning("Cannot merge invalid fast-path file %s", target)
             return
+
+        migrated = False
+        if "routes" in defaults and "commands" in existing:
+            existing["routes"] = fastpath_routes(existing)
+            del existing["commands"]
+            migrated = True
+        migrated = _merge_light_routes(existing, defaults) or migrated
 
         def merge(current, baseline):
             changed = False
@@ -45,7 +91,7 @@ def _merge_fastpath_defaults(source: Path, target: Path) -> None:
                     changed = merge(current[key], value) or changed
             return changed
 
-        if merge(existing, defaults):
+        if merge(existing, defaults) or migrated:
             temporary = None
             try:
                 with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=target.parent,
@@ -163,11 +209,13 @@ def ensure_scaffolding(data_dir: str = "./data", seed_dir: str = None) -> bool:
         shutil.copy2(seed_grammar, grammar)
         logger.info("Seeded agent grammar into %s", grammar)
 
-    # Bundle every versioned Hey Atticus classifier. They are app assets rather
+    # Bundle current and legacy Atticus classifiers. They are app assets rather
     # than setup downloads, and existing user files must never be overwritten.
     seed_wakewords = seed / "wakeword"
     if seed_wakewords.is_dir():
-        for src in seed_wakewords.glob("hey_atticus_v*.onnx"):
+        for src in seed_wakewords.glob("*.onnx"):
+            if not (src.match("atticus_v*.onnx") or src.match("hey_atticus_v*.onnx")):
+                continue
             dst = data / "models" / "wakeword" / src.name
             if not dst.is_file():
                 shutil.copy2(src, dst)

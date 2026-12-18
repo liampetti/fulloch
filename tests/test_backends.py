@@ -242,7 +242,6 @@ def test_qwen27b_backend_metadata_and_public_resolution():
     assert qwen27b.loader == "core.slm:load_slm"
     assert qwen27b.hf_repo == "unsloth/Qwen3.8-27B-GGUF"
     assert qwen27b.hf_file == "Qwen3.8-27B-UD-IQ4_XS.gguf"
-    assert qwen27b.experimental is False
     assert qwen27b.extra == {"mtp": True}
 
     resolved = b.resolve_models({"llm": {"backend": "local", "local_model": "qwen27b"}})["llm"]
@@ -304,10 +303,11 @@ def test_model_docs_and_settings_cover_the_registry():
     for local_model in ("qwen", "gemma", "ornith", "qwen27b", "qwen4", "custom"):
         assert f"local_model: {local_model}" in example
     # Model choices are now registry-driven, including image-variant filtering.
-    assert "llmOptions(state.schema)" in settings
+    priority = (root / "server/static/js/setup-priority.js").read_text()
+    assert "createPriority(" in settings and "llmOptions(schema)" in priority
     assert "state.schema.variant === 'cpu' && b.gpu_only" in settings
     assert "backend: local             # local | external | laya | none" in example
-    assert "previous.backend || 'external'" in settings
+    assert "backend: external" in example and "priority:" in example
 
 
 def test_local_llm_options_are_explicit_overrides():

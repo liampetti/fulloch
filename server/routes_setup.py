@@ -8,6 +8,7 @@ import re
 import sys
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
@@ -27,7 +28,17 @@ from .lifecycle import DOWNLOADING, ERROR, LOADING, AppContext
 logger = logging.getLogger(__name__)
 _VOICES_DIR = Path(__file__).resolve().parent.parent / "data" / "voices"
 # Passwords use the authentication module's dedicated endpoint.
-_SETTABLE_CREDENTIALS = frozenset({"ha_token", "llm_api_key", "obsidian_token", "hf_token"})
+_SETTABLE_CREDENTIALS = frozenset({"ha_token", "llm_api_key", "obsidian_token", "hf_token", "serpapi_api_key"})
+
+
+def _credential_status() -> dict[str, bool]:
+    from .credentials_store import load
+
+    creds = load()
+    status = {key: bool(str(creds.get(key) or "").strip()) for key in _SETTABLE_CREDENTIALS}
+    status["llm_api_key"] |= bool(os.environ.get("LLM_API_KEY") or os.environ.get("OPENAI_API_KEY"))
+    status["serpapi_api_key"] |= bool(os.environ.get("SERPAPI_API_KEY", "").strip())
+    return status
 
 
 class ConfigUpdateRequest(BaseModel):
@@ -45,6 +56,7 @@ class TimezoneRequest(BaseModel):
 class ModelsRequest(BaseModel):
     tier: Optional[str] = None
     models: Optional[dict] = None
+    endpoint_keys: dict[str, str] | None = None
 
 
 class VoiceRequest(BaseModel):
@@ -56,15 +68,28 @@ class VoiceSaveRequest(BaseModel):
     name: str
 
 
-class LlmTestRequest(BaseModel):
-    base_url: str
-    model: str
-    api_key: Optional[str] = None
-
-
 class LlmModelsRequest(BaseModel):
     base_url: str
     api_key: Optional[str] = None
+    endpoint_id: Optional[str] = None
+
+
+class LlmTestRequest(LlmModelsRequest):
+    model: str
+
+
+def _probe_key(req: LlmModelsRequest, config_path: str) -> str:
+    from .config_store import read_config
+    from .credentials_store import endpoint_key, legacy_endpoint_key
+
+    if req.api_key is not None:
+        return req.api_key or "not-needed"
+    url = _normalize_llm_url(req.base_url)
+    if req.endpoint_id == "legacy-api":
+        llm = (read_config(config_path).get("models") or {}).get("llm") or {}
+        if "priority" not in llm:
+            return legacy_endpoint_key(llm, url) or "not-needed"
+    return endpoint_key(req.endpoint_id, url) or "not-needed"
 
 
 class LlmSwitchRequest(BaseModel):
@@ -86,15 +111,39 @@ class SetupCredentialRequest(BaseModel):
 
 
 def _normalize_llm_url(url: str) -> str:
-    """Prepend http:// and append /v1 if missing."""
+    """Default bare servers to /v1; respect explicit provider paths."""
     u = (url or "").strip()
     if not u:
         return u
     if not re.match(r"https?://", u, re.IGNORECASE):
         u = "http://" + u
-    if not re.search(r"/v1/?$", u):
-        u = u.rstrip("/") + "/v1"
+    u = u.rstrip("/")
+    if "/" not in u.split("://", 1)[1]:
+        u += "/v1"
     return u
+
+
+def _apply_hardware_preset(preset: dict, current: dict) -> dict:
+    """The tier API, like the editor, replaces only on-device models."""
+    from core.llm_openai import DEFAULT_BASE_URL
+    from core.url_utils import normalize_url
+
+    llm = current.get("llm") or {}
+    rows = llm.get("priority", [])
+    if llm.get("backend") in ("external", "openai"):
+        api = {k: v for k, v in llm.items() if k != "fallbacks"}
+        rows = [dict(api, id="legacy-api", base_url=normalize_url(api.get("base_url") or DEFAULT_BASE_URL))]
+    endpoints = [r for r in rows if r.get("backend") in ("external", "openai")]
+    result = {**preset}
+    if "wakeword" in current:
+        result["wakeword"] = current["wakeword"]
+    if endpoints:
+        position = len(endpoints)
+        if preset["llm"]["backend"] == "local":
+            position = next((i for i, r in enumerate(rows) if r not in endpoints), position)
+        endpoints.insert(position, dict(preset["llm"], id=f"model-{uuid.uuid4().hex}"))
+        result["llm"] = {"priority": endpoints}
+    return result
 
 
 def _schedule_restart(delay: float = 0.5, assistant=None) -> None:
@@ -211,11 +260,16 @@ def register_setup_routes(
     @app.get("/setup/schema")
     def setup_schema() -> JSONResponse:
         from .config_store import settings_view
-        from .credentials_store import load as load_creds
+        from .credentials_store import endpoint_key, load
 
         schema = settings_view(context.config_path)
-        creds = load_creds()
-        schema["credentials"] = {k: bool(creds.get(k, "").strip()) for k in _SETTABLE_CREDENTIALS}
+        schema["credentials"] = _credential_status()
+        creds = load()
+        llm = (schema["models"] or {}).get("llm") or {}
+        schema["endpoint_keys"] = [
+            e["id"] for e in llm.get("priority", [])
+            if e.get("base_url") and endpoint_key(e["id"], e["base_url"], creds)
+        ]
         return JSONResponse(schema)
 
     @app.get("/setup/preflight")
@@ -322,18 +376,19 @@ def register_setup_routes(
     @app.post("/setup/models")
     def setup_models(req: ModelsRequest) -> JSONResponse:
         from .config_schema import TIER_PRESETS
-        from .config_store import write_models
+        from .config_store import read_config
+        from .credentials_store import save_priority
 
         models = req.models
         if req.tier:
             tier = next((t for t in TIER_PRESETS if t.id == req.tier), None)
             if tier is None:
                 raise HTTPException(status_code=422, detail=f"unknown tier {req.tier!r}")
-            models = tier.models
+            models = _apply_hardware_preset(tier.models, read_config(context.config_path).get("models") or {})
         if not models:
             raise HTTPException(status_code=422, detail="provide a tier or models block")
         try:
-            write_models(models, context.config_path)
+            save_priority(models, req.endpoint_keys or {}, context.config_path)
         except ValueError as e:
             raise HTTPException(status_code=422, detail=str(e)) from e
         return JSONResponse({"ok": True, "models": models})
@@ -546,7 +601,7 @@ def register_setup_routes(
         from core.llm_openai import test_connection
 
         return JSONResponse(test_connection(
-            base_url=_normalize_llm_url(req.base_url), model=req.model, api_key=req.api_key or "",
+            base_url=_normalize_llm_url(req.base_url), model=req.model, api_key=_probe_key(req, context.config_path),
         ))
 
     @app.post("/setup/test-ha")
@@ -587,7 +642,8 @@ def register_setup_routes(
     def setup_list_llm_models(req: LlmModelsRequest) -> JSONResponse:
         from core.llm_openai import list_models
 
-        return JSONResponse(list_models(base_url=_normalize_llm_url(req.base_url), api_key=req.api_key or ""))
+        return JSONResponse(list_models(base_url=_normalize_llm_url(req.base_url),
+                                        api_key=_probe_key(req, context.config_path)))
 
     @app.post("/llm/model")
     def switch_llm_model(req: LlmSwitchRequest) -> JSONResponse:
@@ -598,17 +654,14 @@ def register_setup_routes(
             from .config_store import set_llm_model_name
 
             try:
-                set_llm_model_name(req.model, context.config_path)
+                set_llm_model_name(result["model"], context.config_path, endpoint_id=result.get("endpoint_id"))
             except Exception as e:  # noqa: BLE001
                 result["persist_error"] = f"{type(e).__name__}: {e}"
         return JSONResponse(result)
 
     @app.get("/setup/credentials")
     def setup_get_credentials() -> JSONResponse:
-        from .credentials_store import load as load_creds
-
-        creds = load_creds()
-        return JSONResponse({k: bool(creds.get(k, "").strip()) for k in _SETTABLE_CREDENTIALS})
+        return JSONResponse(_credential_status())
 
     @app.post("/setup/credential")
     def setup_set_credential(req: SetupCredentialRequest) -> JSONResponse:
@@ -632,8 +685,11 @@ def register_setup_routes(
                 pass
         elif req.key == "llm_api_key" and context.assistant is not None:
             client = getattr(context.assistant, "slm_model", None)
-            if hasattr(client, "set_api_key"):
+            if (hasattr(client, "set_api_key") and not getattr(client, "_priority_id", None)
+                    and not getattr(client, "_fulloch_local_server", False)):
                 client.set_api_key(value)
+                if cascade := getattr(context.assistant, "model_cascade", None):
+                    cascade.recheck(client)
         return JSONResponse({"ok": True})
 
     @app.get("/setup/voices")

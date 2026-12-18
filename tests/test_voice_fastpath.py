@@ -13,6 +13,44 @@ from utils.voice_fastpath import VoiceFastPath, fastpath_pattern, load_hassil_su
 ROOT = Path(__file__).resolve().parents[1] / "data" / "intents"
 
 
+@pytest.mark.parametrize("language,clock,volume,play,query,timer", [
+    ("it", "Che ore sono?", "Alza il volume", "riproduci jazz", "jazz", None),
+    ("pt", "Que horas são?", "Aumenta o volume", "toca jazz", "jazz", None),
+    ("nl", "Hoe laat is het?", "Volume omhoog", "speel jazz af", "jazz", None),
+    ("ru", "Который час?", "Увеличь громкость", "воспроизведи джаз", "джаз", None),
+    ("zh-CN", "现在几点了？", "调高音量", "播放爵士乐", "爵士乐", "设置5分钟的计时器"),
+    ("ja", "今何時ですか？", "音量を上げて", "ジャズを再生して", "ジャズ", "5分のタイマーをセットして"),
+    ("ko", "지금 몇 시야?", "볼륨 올려 줘", "재즈 재생해 줘", "재즈", "5분 타이머 설정해 줘"),
+])
+def test_multilingual_command_packs(tmp_path, monkeypatch, language, clock, volume, play, query, timer):
+    from server.downloader import HASSIL_REVISION
+    from utils.hassil_fastpath import HassilFastPath
+
+    monkeypatch.setattr(ha_client, "HA_TOKEN", "")
+    monkeypatch.setattr(ha_client, "_loaded", False)
+    # Empty base table exercises just the bundled supplements offline.
+    (tmp_path / language).mkdir()
+    (tmp_path / language / f"{HASSIL_REVISION}.yaml").write_text(f"language: {language}\nintents: {{}}\n")
+    matcher = HassilFastPath([language], str(tmp_path))
+    rules = matcher.voice_fastpath
+    time_match = rules.command(clock, None, matcher)
+    assert time_match.metadata.language == language
+    assert time_match["actions"] == [{"intent": "get_current_time", "args": []}]
+    assert rules.command(volume, None, matcher)["actions"] == [{"intent": "ha_volume_up", "args": []}]
+    assert rules.command("do not " + volume, None, matcher) is None
+    assert matcher.match(play)["actions"] == [{"intent": "play_song", "args": [query]}]
+    # A wildcard must not turn an unresolved location into a song title
+    # and start playback on the default speaker.
+    located = {
+        "it": "riproduci jazz nel salotto", "pt": "toca jazz no quarto", "nl": "speel jazz op de radio af",
+        "ru": "воспроизведи джаз в спальне", "zh-CN": "播放客厅里的爵士乐",
+        "ja": "寝室でジャズを再生して", "ko": "거실에서 재즈 재생해 줘",
+    }
+    assert matcher.match(located[language]) is None
+    if timer:
+        assert matcher.match(timer)["actions"] == [{"intent": "start_countdown", "args": ["300 seconds"]}]
+
+
 @pytest.fixture
 def rules():
     return VoiceFastPath(["en", "de", "fr", "es"], ROOT)
@@ -50,12 +88,16 @@ def test_correction_does_not_override_a_real_named_target(rules, monkeypatch):
     assert rules.corrected_match("turn on downstairs office slides", Matcher()) is None
 
 
-def test_only_verified_successful_light_service_becomes_context():
+@pytest.mark.parametrize("scope", ["area", "floor"])
+def test_only_verified_successful_light_service_becomes_context(rules, scope):
     sat = SatelliteSession(id="one", ha_area="kitchen")
-    action = {"intent": "ha_hassil_area", "args": ["area", "office", "light", "on", None]}
+    action = {"intent": "ha_hassil_area", "args": [scope, "office", "light", "on", None]}
     outcome = OperationOutcome(True, "service_called", {"domain": "light", "entity_id": ["light.one"]})
     _record_fastpath_light_context(sat, "kitchen", action, StepResult(StepKind.NORMAL, "on", False, operation_outcome=outcome))
     assert sat.fastpath_light_context["target"] == "office"
+    assert rules.followup("brighten them", sat.fastpath_light_context, "kitchen") == {
+        "actions": [{"intent": "ha_hassil_area", "args": [scope, "office", "light", "brightness_step", 20]}],
+    }
     sat.fastpath_light_context = None
     failed = OperationOutcome(False, "voice_denied", {"domain": "light", "entity_id": ["light.one"]})
     _record_fastpath_light_context(sat, "kitchen", action, StepResult(StepKind.NORMAL, "denied", False, operation_outcome=failed))
@@ -164,7 +206,7 @@ def test_custom_language_commands_and_pronunciation_repairs(tmp_path, monkeypatc
     directory.mkdir()
     (directory / "fulloch-fastpath.yaml").write_text(
         "patterns:\n  room_lights: '(?P<area>oficina) luces'\n"
-        "commands:\n"
+        "routes:\n"
         "  - operation: light_on\n"
         "    pattern_key: room_lights\n"
         "corrections:\n"
@@ -213,6 +255,79 @@ def test_french_light_commands_route_before_hassil(monkeypatch, text, operation,
     assert catch_with_hassil(text, Matcher(), voice=True, ha_area="downstairs_office") == {"actions": [expected]}
 
 
+@pytest.mark.parametrize("text,scope,target,level", [
+    ("set upstairs brightness to a hundred percent", "floor", "first_floor", 100),
+    ("set Kitchen brightness to forty-five percent!", "area", "kitchen", 45),
+    ("set Upstairs brightness to 0%", "floor", "first_floor", 0),
+])
+def test_scoped_brightness_regex(rules, monkeypatch, text, scope, target, level):
+    monkeypatch.setattr(ha_client, "_loaded", True)
+    monkeypatch.setattr(ha_client, "_FLOOR_MAP", {"first_floor": "Upstairs"})
+    monkeypatch.setattr(ha_client, "_AREA_MAP", {"kitchen": "Kitchen"})
+    assert rules.command(text, "kitchen") == {
+        "actions": [{"intent": "ha_hassil_area", "args": [scope, target, "light", "brightness", level]}],
+    }
+
+
+def test_scoped_brightness_regex_does_not_guess(rules, monkeypatch):
+    monkeypatch.setattr(ha_client, "_loaded", True)
+    monkeypatch.setattr(ha_client, "_FLOOR_MAP", {"first_floor": "Upstairs"})
+    monkeypatch.setattr(ha_client, "_AREA_MAP", {"loft": "Upstairs"})
+    assert "Which light, room, or floor" in rules.command(
+        "set upstairs brightness to a hundred percent", "kitchen",
+    )["reply"]
+    assert rules.command("set nowhere brightness to 100 percent", "kitchen") is None
+    monkeypatch.setattr(ha_client, "_AREA_MAP", {})
+    assert rules.command("set upstairs brightness to 101 percent", "kitchen") is None
+
+
+def test_brightness_separates_the_operation_from_discovered_targets(rules, monkeypatch):
+    monkeypatch.setattr(ha_client, "_loaded", True)
+    monkeypatch.setattr(ha_client, "_FLOOR_MAP", {"upper_level": "Top Level"})
+    monkeypatch.setattr(ha_client, "_AREA_MAP", {"study": "Study"})
+    monkeypatch.setattr(ha_client, "_ENTITY_ALIASES_MULTI", {
+        "top level": ["light.top_level_group"], "desk lamp": ["light.desk"],
+    })
+    monkeypatch.setattr(ha_client, "_ENTITY_ALIASES", {})
+    cases = (
+        ("set the top level floor brightness to a hundred percent",
+         {"intent": "ha_hassil_area", "args": ["floor", "upper_level", "light", "brightness", 100]}),
+        ("dim the lights in the study by ten percent",
+         {"intent": "ha_hassil_area", "args": ["area", "study", "light", "brightness_step", -10]}),
+        ("brighten the desk lamp by 10%",
+         {"intent": "ha_adjust_light_brightness", "args": ["light.desk", 10]}),
+        ("set the desk lamp brightness to 50 percent",
+         {"intent": "ha_set_brightness", "args": ["light.desk", 50]}),
+        ("dim the lights", {"intent": "ha_set_brightness", "args": ["lights", 30]}),
+    )
+    for text, action in cases:
+        assert rules.command(text, "study") == {"actions": [action]}
+    assert "Which light, room, or floor" in rules.command("set top level brightness to 50 percent", "study")["reply"]
+    assert rules.command("set the volume to 50 percent", "study") is None
+    assert rules.command("brighten the desk lamp by 110 percent", "study") is None
+
+
+def test_brightness_rejects_denied_target_without_falling_back_to_room(rules, monkeypatch):
+    monkeypatch.setattr(ha_client, "_loaded", True)
+    monkeypatch.setattr(ha_client, "_AREA_MAP", {"study": "Study"})
+    monkeypatch.setattr(ha_client, "_ENTITY_ALIASES_MULTI", {"study lights": ["light.private"]})
+    monkeypatch.setattr(ha_client, "_ENTITY_ALIASES", {})
+    monkeypatch.setattr(ha_client, "_DENIED_ENTITIES", frozenset({"light.private"}))
+    assert "isn’t available for voice control" in rules.command(
+        "dim the study lights to 25 percent", "study",
+    )["reply"]
+
+
+def test_spanish_light_routes_keep_the_named_area(rules, monkeypatch):
+    monkeypatch.setattr(ha_client, "_loaded", True)
+    monkeypatch.setattr(ha_client, "_AREA_MAP", {"office": "estudio"})
+    for text, args in (
+        ("enciende las luces en el estudio", ["area", "office", "light", "on", None]),
+        ("pon el estudio en rojo", ["area", "office", "light", "color", "red"]),
+    ):
+        assert rules.command(text, None) == {"actions": [{"intent": "ha_hassil_area", "args": args}]}
+
+
 def test_custom_command_does_not_guess_ambiguous_or_denied_names(tmp_path, monkeypatch):
     directory = tmp_path / "es"
     directory.mkdir()
@@ -230,24 +345,27 @@ def test_custom_command_does_not_guess_ambiguous_or_denied_names(tmp_path, monke
 
 
 def test_yaml_routes_are_ordered_and_reject_unknown_tool_mappings(monkeypatch):
-    from utils.intent_catch import _configured_routes, extract_stop
+    from utils.intent_catch import _configured_routes, extract_light_brightness, extract_stop
 
     monkeypatch.setattr("utils.voice_fastpath.fastpath_section", lambda _: [
+        {"pattern_key": "scoped_light_brightness", "operation": "light_brightness"},
+        {"extractor": "light_brightness", "operation": "brightness", "fallback_only": True},
         {"extractor": "stop", "operation": "pause"},
         {"extractor": "stop", "operation": "unlock"},
         {"extractor": "unknown", "operation": "pause"},
+        {"extractor": "play", "operation": "play", "enabled": False},
     ])
-    routes = _configured_routes()
-    assert len(routes) == 1
-    assert routes[0][0] is extract_stop
-    assert routes[0][1](True) == {"intent": "pause", "args": []}
+    routes, local = _configured_routes()
+    assert [extract for extract, _ in routes] == [extract_light_brightness, extract_stop]
+    assert routes[1][1](True) == {"intent": "pause", "args": []}
+    assert local == routes[1:]
 
 
 def test_ambiguous_date_and_time_yaml_does_not_guess(tmp_path):
     directory = tmp_path / "es"
     directory.mkdir()
     (directory / "fulloch-fastpath.yaml").write_text(
-        "commands:\n  - {operation: time, pattern: consulta}\n"
+        "routes:\n  - {operation: time, pattern: consulta}\n"
         "  - {operation: date, pattern: consulta}\n", encoding="utf-8",
     )
     assert VoiceFastPath(["es"], tmp_path).command("consulta", None) is None

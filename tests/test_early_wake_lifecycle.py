@@ -1,11 +1,12 @@
 """Lifecycle timing for wakewords found in soft-endpoint transcripts."""
 
 import time
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
 from core.satellite import SatelliteSession
+from server.config_schema import WAKEWORD_PRESETS
 
 
 @pytest.fixture
@@ -14,7 +15,8 @@ def assistant():
         mock_ac.return_value = MagicMock()
         from core.assistant import Assistant
 
-        instance = Assistant(wakeword="atticus", barge_in="wakeword")
+        preset = next(p for p in WAKEWORD_PRESETS if p.recommended)
+        instance = Assistant(wakeword=preset.wakeword, wakeword_pattern=preset.pattern, barge_in="wakeword")
         instance.satellites["sat-a"] = SatelliteSession(id="sat-a")
         instance._start_turn = MagicMock()
         return instance
@@ -90,7 +92,6 @@ def test_manual_listening_dispatches_without_wakeword_when_followups_disabled(as
     sat.last_turn_end = 10.0
     sat.manual_listen_deadline = 20.0
     sat.drop_results_until = time.monotonic() + 10
-    sat.skip_followup_self_echo = True
     _run_transcripts(assistant, ["turn on kitchen lights"], onsets=[11.0])
     assistant._start_turn.assert_called_once()
     assert assistant._start_turn.call_args.args[0] == "turn on kitchen lights"
@@ -104,6 +105,14 @@ def test_manual_listening_rejects_speech_after_window(assistant):
     sat.last_turn_end = 10.0
     sat.manual_listen_deadline = 20.0
     _run_transcripts(assistant, ["turn on kitchen lights"], onsets=[21.0])
+    assistant._start_turn.assert_not_called()
+
+
+def test_manual_listening_still_screens_the_request(assistant):
+    sat = assistant.satellites["sat-a"]
+    sat.last_turn_end = 10.0
+    sat.manual_listen_deadline = 20.0
+    _run_transcripts(assistant, ["all right, here. back at the office"], onsets=[11.0])
     assistant._start_turn.assert_not_called()
 
 
@@ -228,7 +237,7 @@ def test_fresh_wakeword_free_follow_up_is_not_flushed_by_early_commit(assistant)
 
 @pytest.mark.parametrize("text", [
     "never mind", "Nevermind, please.", "Don't worry about it", "do not worry about that",
-    "forget it", "no, never mind", "atticus never mind", "stop",
+    "forget it", "no, never mind", "atticus never mind", "stop", "I'm done", "stop listening",
 ])
 @pytest.mark.parametrize("conversation_mode", [False, True])
 def test_follow_up_dismissal_stands_down_silently(assistant, text, conversation_mode):
@@ -254,6 +263,125 @@ def test_no_declines_an_offer_silently(assistant, text):
     _run_transcripts(assistant, [text], onsets=[10.1])
     assistant._start_turn.assert_not_called()
     assistant.audio_capture.clear_follow_up.assert_called_once_with(sat)
+
+
+@pytest.mark.parametrize("text", ["thanks", "Thank you."])
+def test_thanks_ends_automatic_follow_up(assistant, text):
+    sat = assistant.satellites["sat-a"]
+    sat.last_turn_end = 10.0
+    assistant.follow_up_seconds = 5.0
+    _run_transcripts(assistant, [text], onsets=[10.1])
+    assistant._start_turn.assert_not_called()
+    assistant.audio_capture.clear_follow_up.assert_called_once_with(sat)
+
+
+def test_ambient_follow_up_does_not_commit_command_shaped_partial(assistant):
+    sat = assistant.satellites["sat-a"]
+    sat.last_turn_end = 10.0
+    assistant.follow_up_seconds = 5.0
+    _run_transcripts(
+        assistant,
+        ["turn on kitchen lights", "the entire class sat quietly throughout the morning assembly"],
+        onsets=[10.1, 10.1], capture_ids=[1, 1],
+    )
+    assistant._start_turn.assert_not_called()
+    assistant.audio_capture.clear_follow_up.assert_called_once_with(sat)
+
+
+@pytest.mark.parametrize("text", ["on other seconds always do", "like growth there", "like growth there?"])
+def test_undirected_passive_follow_up_never_opens_an_agent_turn(assistant, text):
+    sat = assistant.satellites["sat-a"]
+    sat.last_turn_end = 10.0
+    sat.last_spoken_text = "The research report is ready."
+    assistant.follow_up_seconds = 5.0
+    assistant._queue_conversation_turn = MagicMock()
+    _run_transcripts(assistant, [text], onsets=[10.1], capture_ids=[1])
+    assistant._start_turn.assert_not_called()
+    assistant._queue_conversation_turn.assert_not_called()
+    assert sat.committed_capture_id == 1
+    assistant.audio_capture.clear_follow_up.assert_called_once_with(sat)
+
+
+@pytest.mark.parametrize("conversation_mode", [False, True])
+def test_polite_wakeword_stop_stands_down_silently(assistant, conversation_mode):
+    sat = assistant.satellites["sat-a"]
+    sat.conversation_mode = conversation_mode
+    assistant._queue_conversation_turn = MagicMock()
+    _run_transcripts(assistant, ["atticus, can you please stop"], capture_ids=[1])
+    assistant._start_turn.assert_not_called()
+    assistant._queue_conversation_turn.assert_not_called()
+    assistant.audio_capture.clear_follow_up.assert_called_once_with(sat)
+
+
+@pytest.mark.parametrize("text", [
+    "what about tomorrow",
+    "summarise the differences between solar thermal panels and photovoltaic arrays",
+    "translate good morning into Japanese",
+    "can you stop the timer",
+    "turn off the kitchen lights",
+])
+def test_conversation_mode_still_accepts_directed_requests(assistant, text):
+    sat = assistant.satellites["sat-a"]
+    sat.conversation_mode = True
+    assistant._queue_conversation_turn = MagicMock()
+    _run_transcripts(assistant, [text])
+    calls = assistant._start_turn.call_args_list + assistant._queue_conversation_turn.call_args_list
+    assert [call.args[0] for call in calls] == [text.lower()]
+
+
+@pytest.mark.parametrize("text,expected", [
+    ("thursday", "thursday"),
+    ("okay", "okay"),
+    ("I was just talking about Atticus", "i was just talking about atticus"),
+    ("Atticus, Thursday", "thursday"),
+    ("Atticus", "atticus"),
+])
+def test_conversation_mode_passes_unprompted_speech(assistant, text, expected):
+    sat = assistant.satellites["sat-a"]
+    sat.conversation_mode = True
+    sat.last_turn_end = 10.0
+    assistant._queue_conversation_turn = MagicMock()
+    _run_transcripts(assistant, [text], onsets=[70.0])
+    assistant._queue_conversation_turn.assert_called_once()
+    assert assistant._queue_conversation_turn.call_args.args[0] == expected
+
+
+def test_passive_follow_up_accepts_an_acknowledgement_to_a_question(assistant):
+    sat = assistant.satellites["sat-a"]
+    sat.last_turn_end = 10.0
+    sat.last_spoken_text = "Would you like me to save the report?"
+    assistant.follow_up_seconds = 5.0
+    _run_transcripts(assistant, ["sure"], onsets=[11.0])
+    assistant._start_turn.assert_called_once()
+    assert assistant._start_turn.call_args.args[0] == "sure"
+
+
+def test_explicit_wake_does_not_waive_the_request_check(assistant):
+    _run_transcripts(assistant, ["atticus the last one from yesterday"])
+    assistant._start_turn.assert_not_called()
+
+
+def test_bare_wake_follow_up_does_not_waive_the_request_check(assistant):
+    sat = assistant.satellites["sat-a"]
+    wake_time = time.monotonic()
+    assistant.follow_up_seconds = 5.0
+    _run_transcripts(assistant, ["atticus"], onsets=[wake_time])
+    _run_transcripts(assistant, ["I don't like that, it could be yummy"], onsets=[sat.last_turn_end + 0.1])
+    assistant._start_turn.assert_not_called()
+    assistant.audio_capture.clear_follow_up.assert_called_once_with(sat)
+
+
+@pytest.mark.parametrize("text", [
+    "guys, Robin, listen, hey atticus",
+    "you get to hang out in the workshop, hey atticus what do you think",
+    "hey atticus, all right, here. back at the office and while I was",
+])
+def test_acoustic_wake_with_wakeword_in_background_speech_never_dispatches(assistant, text):
+    assistant._mark_turn_end = MagicMock()
+    assistant._on_wakeword_model_match("sat-a")
+    _run_transcripts(assistant, [text], kws_candidate_indexes={0})
+    assistant._start_turn.assert_not_called()
+    assistant._mark_turn_end.assert_not_called()
 
 
 def test_no_is_not_echo_of_know_in_offer(assistant):
@@ -309,9 +437,9 @@ def test_partial_dismissal_waits_for_full_correction(assistant):
     assistant.audio_capture.clear_follow_up.assert_not_called()
 
 
-def test_idle_wakeword_dismissal_is_still_dispatched(assistant):
+def test_idle_wakeword_dismissal_does_not_open_an_agent_turn(assistant):
     _run_transcripts(assistant, ["atticus never mind"])
-    assistant._start_turn.assert_called_once()
+    assistant._start_turn.assert_not_called()
 
 
 def test_legacy_empty_final_clears_fallback_before_text_filtering(assistant):
@@ -398,6 +526,13 @@ def test_repeated_wakewords_route_the_latest_command(assistant):
 
     assistant._start_turn.assert_called_once()
     assert assistant._start_turn.call_args.args[0] == "dim upstairs lights"
+
+
+def test_wakeword_mentioned_inside_a_valid_request_is_preserved(assistant):
+    _run_transcripts(assistant, ["atticus, who was Atticus Finch?"])
+
+    assistant._start_turn.assert_called_once()
+    assert assistant._start_turn.call_args.args[0] == "who was atticus finch"
 
 
 def test_rejected_soft_wake_returns_satellite_to_idle(assistant):
@@ -500,19 +635,24 @@ def test_early_miss_is_rejected_only_when_final_audio_also_misses(assistant):
     assistant._start_turn.assert_not_called()
 
 
-def test_accepted_early_verification_dispatches_the_final_query(assistant):
+@pytest.mark.parametrize("wake", ["Atticus", "Anikas", "Anakin", "Anne case", "Addiciss"])
+def test_accepted_early_verification_dispatches_the_final_query(assistant, wake):
     events = []
     assistant.register_turn_listener(events.append)
     assistant._on_wakeword_model_match("sat-a")
 
     _run_transcripts(
         assistant,
-        ["atticus", "atticus set a timer for six minutes"],
+        [f"{wake}.", f"{wake} set a timer for six minutes"],
         kws_candidate_indexes={0, 1},
         early_verification_indexes={0},
     )
 
     assert [event["state"] for event in events] == ["wake_detected", "listening"]
+    assert assistant.audio_capture.mark_wakeword_wav.call_args_list == [
+        call(None, accepted=True),  # early name alone
+        call(None, accepted=True),  # final name and command
+    ]
     assistant._start_turn.assert_called_once()
     assert assistant._start_turn.call_args.args[0] == "set a timer for six minutes"
 

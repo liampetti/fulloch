@@ -3,6 +3,7 @@
 import re
 import time
 
+from utils.light_routes import light_action
 from utils.voice_fastpath import fastpath_section
 
 
@@ -45,10 +46,8 @@ def clarify_light(satellite, text, area, languages, directory):
                 satellite.pending_light_clarification = pending
                 return pending["question"], None
         if state:
-            if context and context.get("scope") == "area":
-                action = {"intent": "ha_hassil_area", "args": ["area", context["target"], "light", state, None]}
-            elif context and context.get("scope") == "entity":
-                action = {"intent": f"turn_{state}", "args": [context["target"]]}
+            if context and context.get("scope") in {"area", "floor", "entity"}:
+                action = light_action(context["scope"], context["target"], state)
             elif area:
                 action = {"intent": f"turn_{state}", "args": ["lights"]}
             else:

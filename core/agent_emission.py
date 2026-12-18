@@ -22,7 +22,6 @@ _LITERAL_ANNOUNCEMENT_RE = re.compile(
     r"\b(?:verbatim|exact(?:ly)?|quote|alarm|emergency|evacuat|fire|smoke|carbon monoxide|"
     r"medic(?:al|ine|ation)|ambulance|call 000|call 911)\b", re.I,
 )
-_SENSITIVE_DELIVERY_INTENTS = frozenset({"ha_lock", "ha_unlock"})
 
 
 def should_style_satellite_message(emission, *, llm_enabled, personality) -> bool:
@@ -139,15 +138,6 @@ def apply_announcement_fallback(personality, user_prompt, raw_emission, emission
         action_args[1] = f"{proposed.rstrip('. ')}. {suffix}"
 
 
-def can_speak_delivery(personality, actions, *, access_class) -> bool:
-    return personality not in (None, "balanced") and isinstance(actions, list) and all(
-        not isinstance(action, dict) or (
-            action.get("intent") not in _SENSITIVE_DELIVERY_INTENTS
-            and access_class(action.get("intent", "")) == "execute"
-        ) for action in actions
-    )
-
-
 def parse_model_emission(text, *, parse):
     """Tolerate reasoning/prose, reject empty or malformed JSON, cap remote plans."""
     try:
@@ -176,13 +166,11 @@ def parse_model_emission(text, *, parse):
 class NormalizedEmission:
     emission: dict
     history_text: str
-    delivery: str | None
-    bundled_reply: str | None
 
 
 def normalize_emission(
     emission, history_text, *, regex_emission, user_prompt, personality,
-    registry, intent_services, requires_deep_think, access_class,
+    registry, intent_services, requires_deep_think,
 ) -> NormalizedEmission:
     """Apply announcement/research policy and separate pseudo-replies from tools.
 
@@ -201,10 +189,6 @@ def normalize_emission(
         emission, user_prompt, registry=registry, requires_deep_think=requires_deep_think,
     )
     actions = emission.get("actions")
-    can_deliver = can_speak_delivery(personality, actions, access_class=access_class)
-    raw_delivery = emission.get("delivery")
-    delivery_text = raw_delivery.strip() if isinstance(raw_delivery, str) else ""
-    delivery = (delivery_text or None) if can_deliver else None
     bundled_reply = None
     if isinstance(actions, list):
         kept = []
@@ -219,11 +203,11 @@ def normalize_emission(
             else:
                 kept.append(action)
         if len(kept) != len(actions):
-            emission = (
-                {"actions": kept, **({"delivery": delivery} if delivery else {})}
-                if kept else {"reply": bundled_reply or emission.get("reply") or delivery_text}
-            )
-            if not kept:
-                bundled_reply = None
+            if kept:
+                emission = {"actions": kept}
+            else:
+                raw_delivery = emission.get("delivery")
+                delivery_text = raw_delivery.strip() if isinstance(raw_delivery, str) else ""
+                emission = {"reply": bundled_reply or emission.get("reply") or delivery_text}
             history_text = json.dumps(emission)
-    return NormalizedEmission(emission, history_text, delivery, bundled_reply)
+    return NormalizedEmission(emission, history_text)

@@ -1,4 +1,4 @@
-"""Contract tests for the experimental Audio8 TTS adapter."""
+"""Contract tests for the Audio8 TTS adapter."""
 
 import importlib
 import queue

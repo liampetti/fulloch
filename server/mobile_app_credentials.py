@@ -136,16 +136,21 @@ class MobileAppCredentials:
 
     def authenticate_satellite(self, device_id: str, token: str) -> bool:
         """Require an extant app and its independently issued satellite secret."""
+        return self.authenticated_satellite_label(device_id, token) is not None
+
+    def authenticated_satellite_label(self, device_id: str, token: str) -> str | None:
+        """Return the untrusted pairing label only for a valid satellite grant."""
         if (not isinstance(device_id, str) or not _ID.fullmatch(device_id)
                 or not isinstance(token, str) or not _TOKEN.fullmatch(token)):
-            return False
+            return None
         digest = hashlib.sha256(token.encode("ascii")).digest()
         with self._connect() as connection:
-            return connection.execute(
-                "SELECT 1 FROM mobile_satellites JOIN mobile_apps ON mobile_apps.id = mobile_satellites.device_id "
+            row = connection.execute(
+                "SELECT mobile_apps.label FROM mobile_satellites JOIN mobile_apps ON mobile_apps.id = mobile_satellites.device_id "
                 "WHERE mobile_satellites.device_id = ? AND mobile_satellites.token_hash = ?",
                 (device_id, digest),
-            ).fetchone() is not None
+            ).fetchone()
+        return row[0] if row else None
 
     def revoke_satellite(self, device_id: str) -> bool:
         """Revoke satellite access without unpairing the app."""

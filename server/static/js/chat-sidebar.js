@@ -122,7 +122,8 @@ export function createChatSidebar({ openView, navigate, loadTranscript, focusCom
       button.setAttribute('aria-label', `Open language practice: ${title}`);
     }
     const date = document.createElement('small');
-    date.textContent = new Date(item.created_at * 1000).toLocaleDateString([], { dateStyle: 'medium' });
+    date.textContent = new Date((item.last_query_at ?? item.created_at) * 1000)
+      .toLocaleDateString([], { dateStyle: 'medium' });
     button.append(label, date);
     button.addEventListener('click', () => {
       changeConversation(`${url}/load`, {

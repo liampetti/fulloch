@@ -91,6 +91,7 @@ export function createBrandLogo(canvas) {
   });
   lifetime.listen(document, 'visibilitychange', syncAnimation);
   lifetime.listen(reducedMotion, 'change', syncAnimation);
+  sheet.fetchPriority = 'low';
   sheet.src = '/fulloch_animate.png';
 
   return {

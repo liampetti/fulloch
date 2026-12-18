@@ -7,18 +7,18 @@ light_clarification:
   question: 'Turn the light on or off?'
   missing_room: 'Which room?'
 routes:
+  # Fallback-only device routes defer to HassIL when it is enabled.
   - {extractor: area_light_state, operation: area_light_state}
-  - {extractor: light_brightness, operation: brightness}
-  - {extractor: dim_brighten, operation: brightness}
-  - {extractor: color, operation: color}
+  - {extractor: light_brightness, operation: light_brightness}
+  - {extractor: color, operation: light_color}
   - {extractor: volume_up_target, operation: volume_up_target}
   - {extractor: volume_up, operation: volume_up}
   - {extractor: volume_down_target, operation: volume_down_target}
   - {extractor: volume_down, operation: volume_down}
-  - {extractor: lock, operation: lock}
-  - {extractor: cover, operation: cover}
-  - {extractor: turn_onoff, operation: turn_onoff}
-  - {extractor: toggle, operation: toggle}
+  - {extractor: lock, operation: lock, fallback_only: true}
+  - {extractor: cover, operation: cover, fallback_only: true}
+  - {extractor: turn_onoff, operation: turn_onoff, fallback_only: true}
+  - {extractor: toggle, operation: toggle, fallback_only: true}
   - {extractor: play, operation: play}
   - {extractor: satellite_message, operation: satellite_message}
   - {extractor: stop, operation: pause}
@@ -49,7 +49,6 @@ patterns:
   leading_discourse: '^\s*(?:okay|ok|alright|sure|well)[,.!\s]+'
   compound_anaphora: '\b(?:it|that|this|them|those|these)\b'
   satellite_target_article: '^the\s+'
-  percentage_digits: '\d{1,3}'
   volume_or_sound: '\b(?:volume|sound)\b'
   hassil_location_guard: '\s(?:in|im|on|at|am|um|dans|sur|en|nell[ao]|na|em)\s'
   hassil_leading_hesitation: '^\s*(?:um|uh)\s*[,;]?\s+'
@@ -57,7 +56,13 @@ patterns:
   laya_weather_argument: '\b(?:today|tomorrow|yesterday|tonight|this\s+(?:week|weekend)|next\s+\w+|monday|tuesday|wednesday|thursday|friday|saturday|sunday|in|near|at)\b'
   laya_media_target: '\b(?:in|on|at)\s+(?:the\s+)?[a-z]'
   laya_number_word: '\b(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety|hundred|thousand)\b'
-  light_brightness: '^\s*(?:please\s+)?(?:set|change|put|turn|adjust|dim|brighten)\s+(?:the\s+)?(.+?)\s+(?:to|at|down\s+to|up\s+to)\s+(.+?)\s*(?:percent|%)\s*$'
+  light_brightness: '^\s*(?:(?:please|can you|could you)\s+)*(?:set|change|put|turn|adjust|dim|brighten|increase|decrease|raise|lower|reduce)\s+(?:the\s+)?(.+?)\s+(?:to|at|down\s+to|up\s+to)\s+(.+?)\s*(?:per\s*cent|%)\s*[.!]?\s*$'
+  relative_light_brightness: '^\s*(?:please\s+)?(brighten|dim|increase|decrease|raise|lower|reduce)\s+(?:the\s+)?(.+?)\s+by\s+(.+?)\s*(?:per\s*cent|%)\s*[.!]?\s*$'
+  brightness_percent_value: >-
+    (?x)\d{1,3}|(?:(?:a|one)\s+)?hundred
+    |(?:twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)(?:[ -](?:one|two|three|four|five|six|seven|eight|nine))?
+    |zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen
+    |half|full|max|maximum|all\s+the\s+way|none
   turn_onoff: '^\s*(?:please\s+)?turn\s+(on|off)\s+(?:the\s+)?(.+?)\s*$'
   turn_onoff_reversed: '^\s*(?:please\s+)?turn\s+(?:the\s+)?(.+?)\s+(on|off)(?:\s+again)?\s*$'
   redo_adverb: '\s+(?:back|again)\s*$'

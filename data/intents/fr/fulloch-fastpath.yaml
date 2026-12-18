@@ -6,7 +6,7 @@ light_clarification:
   room: '\s*(?P<room>[\w ]+?)(?:\s+lumi[eè]res?)?\s*[?.!]*\s*'
   question: 'Allumer ou éteindre la lumière ?'
   missing_room: 'Dans quelle pièce ?'
-commands:
+routes:
   - {operation: time, pattern: '\s*quelle heure est-il\s*[?.!]*\s*'}
   - {operation: date, pattern: '\s*quelle est la date\s*[?.!]*\s*'}
   - {operation: weather, pattern: '\s*quel temps fait-il\s*[?.!]*\s*'}

@@ -17,8 +17,8 @@ On Linux/macOS:
   python tools/satellite_usb_setup.py
 
 For ReSpeaker Lite, add --board respeaker-lite to the setup command. Connect
-the XIAO USB port (Espressif serial), not the XMOS audio/DFU port. This initial
-experimental profile requires factory 16 kHz I2S XMOS firmware, not USB-audio or
+the XIAO USB port (Espressif serial), not the XMOS audio/DFU port. ReSpeaker Lite
+requires factory 16 kHz I2S XMOS firmware, not USB-audio or
 48 kHz ESPHome firmware. Setup replaces XIAO firmware only, not XMOS firmware.
 The firmware checks the XMOS clock at boot. It uses mono XMOS-processed audio
 and hardware AEC, with RGB status instead of a screen. Music controls/display

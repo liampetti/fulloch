@@ -638,6 +638,45 @@ def test_load_openai_returns_sentinel_and_client():
     assert client._fulloch_remote is True
 
 
+def test_health_and_failover_use_bounded_requests_and_cached_selection():
+    from openai import OpenAI
+
+    from core.model_cascade import ModelCascade, Tier
+
+    calls = []
+
+    def handle(request):
+        calls.append((request.url.host, request.url.path, request.extensions["timeout"]["read"]))
+        if request.method == "GET":
+            return httpx.Response(200, json={"data": [{"id": "chat"}]})
+        body = json.loads(request.content)
+        if body.get("max_tokens") == 1:
+            return httpx.Response(200, json={"choices": []})
+        if request.url.host == "primary":
+            raise httpx.ReadTimeout("timeout", request=request)
+        chunk = {"choices": [{"index": 0, "delta": {"content": "ok"}, "finish_reason": "stop"}]}
+        return httpx.Response(200, headers={"content-type": "text/event-stream"},
+                              text=f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n")
+
+    with httpx.Client(transport=httpx.MockTransport(handle)) as transport:
+        tiers = []
+        for host in ["primary", "backup"]:
+            c = llm_openai.OpenAIClient("chat", f"http://{host}/v1", "key")
+            c._client = OpenAI(base_url=c.base_url, api_key="key", max_retries=0, http_client=transport)
+            tiers.append(Tier(host, "api", host, c))
+        cascade = ModelCascade(tiers)
+        for tier in tiers:
+            cascade.probe(tier)
+            cascade.probe(tier)
+        assert [path for _, path, _ in calls] == ["/v1/chat/completions", "/v1/models"] * 2
+        assert all(timeout <= 10 for _, _, timeout in calls)
+        calls.clear()
+        assert cascade.generate(lambda c: c.generate(user_prompt="hello")) == "ok"
+        assert [host for host, _, _ in calls] == ["primary", "backup"]
+        assert 0 < calls[0][2] <= 15 < calls[1][2] <= 30
+        assert cascade.active is tiers[1].client
+
+
 # --- test_connection --------------------------------------------------------
 
 
@@ -769,7 +808,7 @@ def test_agent_loop_degrades_to_regex_on_remote_unreachable():
     assert calls["remote_status"] == [False]
 
 
-def test_remote_outage_voice_notice_is_once_per_outage_episode():
+def test_remote_outage_voice_turns_always_get_a_spoken_reply():
     import threading
 
     from core.assistant import Assistant
@@ -779,15 +818,17 @@ def test_remote_outage_voice_notice_is_once_per_outage_episode():
     assistant._llm_remote_ok = None
     assistant._llm_remote_error = ""
     assistant._llm_remote_retry_at = 0.0
-    assistant._llm_remote_outage_announced = False
     assistant._llm_remote_lock = threading.Lock()
     assistant._speak_llm_error_fallback = lambda *args, **kwargs: "REMOTE UNAVAILABLE"
 
     assistant._note_llm_remote_status(False, "connection refused")
     assert assistant._remote_llm_retry_blocked() is True
+    # Every voice turn during an outage is answered — an unreachable model
+    # must never look like silence (the old once-per-episode notice left all
+    # later voice turns mute, which read as a broken assistant).
     assert assistant._remote_llm_unavailable_fallback(None, "voice") == "REMOTE UNAVAILABLE"
-    assert assistant._remote_llm_unavailable_fallback(None, "voice") == ""
-    # Text remains visible and does not consume the voice notice.
+    assert assistant._remote_llm_unavailable_fallback(None, "voice") == "REMOTE UNAVAILABLE"
+    # Text remains visible as well.
     assert assistant._remote_llm_unavailable_fallback(None, "text") == "REMOTE UNAVAILABLE"
 
     assistant._note_llm_remote_status(True)

@@ -328,6 +328,39 @@ audio { width: 100%; margin-top: 0.75rem; }
 .info-popover[open] { z-index: 20; }
 .info-popover > p { position: absolute; z-index: 10; top: 1.2rem; left: 0; width: min(17rem, 65vw); padding: .8rem; margin: 0; background: var(--surface); color: var(--text); border: 1px solid var(--border); border-radius: .5rem; box-shadow: 0 3px 12px #0003; font-size: .85rem; font-weight: 400; }
 .warning { color: var(--error); }
+.ai-first, .ai-row {
+  border: 1px solid var(--border); border-radius: 12px; padding: .85rem;
+  font-size: .9rem; overflow-wrap: anywhere;
+}
+.ai-first { background: var(--surface-2); display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; }
+.ai-first span, .ai-state { margin-left: auto; font-size: .78rem; font-weight: 600; color: var(--primary); }
+.ai-first small, .ai-row small { display: block; width: 100%; color: var(--text-muted); font-size: .8rem; }
+.ai-list { padding: 0; margin: .7rem 0; list-style: none; display: grid; gap: .5rem; }
+.ai-title { display: flex; gap: .6rem; align-items: center; margin-bottom: .3rem; }
+.ai-index { border-radius: 50%; min-width: 1.6rem; text-align: center; background: var(--surface-2); line-height: 1.6rem; }
+.ai-state { flex: none; }
+.ai-state[data-state="active"] { background: var(--primary); color: var(--primary-fg); padding: .1rem .5rem; border-radius: 2rem; }
+.ai-state[data-state="offline"] { color: var(--error); }
+.ai-state:is([data-state="disabled"],[data-state="pending"]) { color: var(--text-muted); }
+.ai-state:is([data-state="checking"],[data-state="loading"]) { color: var(--warn); }
+.ai-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .35rem; margin-top: .6rem; }
+.ai-controls button { padding: .35rem .65rem; font-size: .82rem; min-height: 2.15rem; }
+.ai-controls [data-action="remove"] { margin-left: auto; color: var(--error); }
+.ai-grip { cursor: grab; font-size: 1.35rem; color: var(--text-muted); padding: .1rem .4rem; }
+.ai-drop { outline: 2px solid var(--primary); }
+.ai-add { width: 100%; justify-content: center; border-style: dashed; color: var(--primary); font-weight: 600; }
+.ai-note:empty { display: none; }
+.ai-dialog {
+  width: min(29rem, 95vw); padding: 1.25rem; border-radius: 16px; background: var(--surface);
+  border: 1px solid var(--border); color: var(--text); max-height: 90dvh; overflow-wrap: anywhere;
+}
+.ai-dialog::backdrop { background: #07191088; }
+.ai-dialog summary { margin-top: .9rem; cursor: pointer; font-size: .85rem; }
+.ai-dialog .actions { flex-wrap: wrap; }
+.ai-dialog input[type="checkbox"] { accent-color: var(--primary); }
+/* The global label rule overrides the UA [hidden] default, so hidden labels
+   (e.g. the image-attachment option Laya doesn't support) need re-hiding. */
+.ai-dialog [hidden] { display: none; }
 .settings-group { position: relative; }
 .settings-group > .info-popover { position: absolute; top: .75rem; right: .75rem; z-index: 2; }
 .settings-group > .info-popover > p { left: auto; right: 0; }

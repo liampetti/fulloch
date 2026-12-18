@@ -5,7 +5,24 @@ break requests — e.g. "localhost:8123/" -> "http://localhost:8123". Stdlib-onl
 and import-light, so any module (tools or core) can use it.
 """
 
+from ipaddress import ip_address, ip_network
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+_LAN_NETWORKS = tuple(ip_network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
+
+
+def is_local_endpoint(url: str) -> bool:
+    """Classify the configured host for display, without DNS on the status path."""
+    host = (urlparse(normalize_url(url)).hostname or "").rstrip(".")
+    try:
+        address = ip_address(host)
+    except ValueError:
+        return bool(host) and (
+            "." not in host or host == "host.docker.internal"
+            or host.endswith((".localhost", ".local", ".lan", ".home.arpa"))
+        )
+    address = getattr(address, "ipv4_mapped", None) or address
+    return address.is_loopback or address.is_link_local or any(address in net for net in _LAN_NETWORKS)
 
 
 def canonical_source_url(url: str) -> str:

@@ -41,6 +41,38 @@ def test_onnx_model_selects_onnx_runtime(tmp_path, monkeypatch):
         assert "third_party/openwakeword-models" in calls[0][key]
 
 
+def test_utterance_reset_reuses_model_until_connection_closes(tmp_path, monkeypatch):
+    model_path = tmp_path / "wakeword.onnx"
+    model_path.touch()
+    models = []
+
+    class Model:
+        def __init__(self, **kwargs):
+            self.resets = 0
+            models.append(self)
+
+        def predict(self, _frame):
+            return {}
+
+        def reset(self):
+            self.resets += 1
+
+    monkeypatch.setitem(sys.modules, "openwakeword.model", SimpleNamespace(Model=Model))
+    backend = OpenWakeWordBackend(str(model_path), 0.5, 3, 1500)
+    frame = np.zeros(1280, dtype=np.float32)
+    backend.feed_pcm("sat-a", frame)
+    backend.feed_pcm("sat-b", frame)
+    backend.reset("sat-a")
+    backend.reset("sat-a")
+    backend.feed_pcm("sat-b", frame)
+    backend.feed_pcm("sat-a", frame)
+    assert [model.resets for model in models] == [1, 0]
+
+    backend.release("sat-a")
+    backend.feed_pcm("sat-a", frame)
+    assert [model.resets for model in models] == [1, 0, 0]
+
+
 def test_wakeword_activation_records_score():
     class Backend:
         def feed_pcm(self, _satellite_id, _pcm):

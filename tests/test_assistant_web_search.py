@@ -2,6 +2,7 @@
 
 import json
 from contextlib import contextmanager
+from datetime import date
 from types import SimpleNamespace
 from unittest.mock import Mock, call
 
@@ -12,6 +13,7 @@ from core.agent_search import normalise_search_query
 from core.tts_session import TtsSession
 from core.turn_stats import TurnStats
 from tools.tool_registry import ThinkingResult, ToolRegistry
+from utils.response_language import response
 
 
 @pytest.fixture
@@ -86,6 +88,111 @@ def _emissions(turn, *emissions):
     ]
 
 
+@pytest.mark.parametrize("found", [True, False])
+def test_current_sports_score_uses_the_structured_lookup_and_preserves_requested_day(turn, found):
+    result = ThinkingResult(
+        "Jazz 94, Lakers 109." if found else "No verified score.",
+        scope="Google Sports match observation.",
+        status="evidence" if found else "rejected",
+        evidence={"window": "today", "matches": [{"id": "/g/game"}]} if found else {},
+    )
+    get_scores = Mock(return_value=result)
+    al.tool_registry.register_tool(lambda query, when: get_scores(query, when), name="get_sports_scores")
+    _emissions(
+        turn,
+        {"actions": [_search("Lakers")]},
+        {"reply": "The Lakers won 109 to 94."},
+        {"reply": "The Lakers won 109 to 94."},
+    )
+    reply = turn.loop.run("What is the score of the Lakers game today?")
+
+    get_scores.assert_called_once_with("Lakers", "today")
+    turn.search.assert_not_called()
+    if found:
+        assert "109 to 94" in reply
+    else:
+        assert "couldn't verify" in reply
+        assert "109 to 94" not in reply
+
+
+def test_sports_follow_up_cannot_reuse_an_old_score_without_a_lookup(turn):
+    turn.history.extend([
+        {"role": "user", "content": "What is the score of the Lakers game?"},
+        {"role": "assistant", "content": '{"reply": "The Lakers lead 10 to 4."}'},
+    ])
+    scores = Mock(return_value=ThinkingResult(
+        "Jazz 94, Lakers 109.", scope="Google Sports match observation.",
+        evidence={"window": "today", "matches": [{"id": "/g/game"}]},
+    ))
+    al.tool_registry.register_tool(lambda query, when: scores(query, when), name="get_sports_scores")
+    _emissions(
+        turn,
+        {"reply": "Still 10 to 4."},
+        {"actions": [{"intent": "get_sports_scores", "args": ["Lakers", "latest"]}]},
+        {"reply": "It is now 109 to 94."},
+    )
+
+    assert turn.loop.run("What about now?") == "It is now 109 to 94."
+    scores.assert_called_once_with("Lakers", "today")
+
+
+@pytest.mark.parametrize("day,summary,expected", [
+    ("2026-12-11", "The Lakers lead 109 to 94 in today's game.", "The Lakers lead 109 to 94 in today's game."),
+    ("2026-12-11", "The snippets don't answer this.", response("agent_sports_score_unverified")),
+    ("2026-12-10", "The Lakers lead 109 to 94 in today's game.", response("agent_sports_score_unverified")),
+])
+def test_sports_without_serpapi_requires_web_evidence(turn, monkeypatch, day, summary, expected):
+    from utils import local_time
+
+    monkeypatch.setattr(local_time, "today", lambda: date(2026, 12, 11))
+    turn.search.return_value = ThinkingResult(
+        "User question: raw sports snippets", scope="SearXNG snippets.",
+        evidence={"sources": [{"evidence": f"{day}: Jazz 94, Lakers 109."}]},
+    )
+    turn.host._summarise_search_result.return_value = summary
+    _emissions(
+        turn,
+        {"reply": "The Lakers lead 130 to 110."},
+        {"actions": [_search("Lakers score today")]},
+        {"reply": "The Lakers lead 130 to 110."},
+        {"reply": "The Lakers lead 130 to 110."},
+    )
+    assert turn.loop.run("What is the score of the Lakers game today?") == expected
+    turn.search.assert_called_once_with("Lakers score today")
+    if day == "2026-12-10":
+        turn.host._summarise_search_result.assert_not_called()
+
+
+@pytest.mark.parametrize("prompt,expected", [
+    ("What is the score of the Lakers game today?", response("agent_sports_score_unverified")),
+    ("What is a basketball?", "A ball used to play basketball."),
+])
+def test_no_live_providers_does_not_disable_general_knowledge(turn, monkeypatch, prompt, expected):
+    original = al.tool_registry.is_available
+    monkeypatch.setattr(al.tool_registry, "is_available", lambda name: name != "external_information" and original(name))
+    answer = "The Lakers lead 130 to 110." if "score" in prompt else "A ball used to play basketball."
+    _emissions(turn, {"reply": answer}, {"reply": answer})
+    assert turn.loop.run(prompt) == expected
+    turn.search.assert_not_called()
+
+
+def test_unverifiable_score_returns_a_caveated_memory_answer(turn, monkeypatch):
+    original = al.tool_registry.is_available
+    monkeypatch.setattr(al.tool_registry, "is_available", lambda name: name != "external_information" and original(name))
+    _emissions(
+        turn,
+        {"reply": "The Lakers lead 130 to 110."},
+        {"reply": "Based on my memory the Lakers have been strong this season, "
+                  "but I have no current information to verify today's score."},
+    )
+
+    reply = turn.loop.run("What is the score of the Lakers game today?")
+
+    assert "no current information" in reply
+    assert "strong this season" in reply
+    assert "130 to 110" not in reply
+
+
 def test_search_stall_precedes_dispatch_and_summary_is_in_history_before_replan(turn):
     turn.catch.return_value = {"actions": [_search()]}
 
@@ -136,7 +243,12 @@ def test_translated_current_news_requires_search_before_answering(turn):
 
 
 def test_translated_current_news_does_not_return_guess_after_repair_fails(turn):
-    _emissions(turn, {"reply": "Erfundene Nachrichten."}, {"reply": "Noch mehr erfundene Nachrichten."})
+    _emissions(
+        turn,
+        {"reply": "Erfundene Nachrichten."},
+        {"reply": "Noch mehr erfundene Nachrichten."},
+        {"reply": "Noch mehr erfundene Nachrichten."},
+    )
 
     result = turn.loop.run("What was the news in Germany today? Tell me in German")
 

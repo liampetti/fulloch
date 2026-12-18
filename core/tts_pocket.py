@@ -287,6 +287,43 @@ def prepare_languages(*language_codes: str) -> None:
             _request_language_download(language, enqueue=True)
 
 
+def wait_for_speech_languages(codes, timeout: float) -> bool:
+    """Wait until every language code can be synthesized by this backend.
+
+    Weight downloads run in the background, so the first lesson in a language
+    can start before its voice is cached. Learning turns call this before
+    speaking: it returns True once every non-default language's weights are
+    cached (or configured as an override), False if a download fails or the
+    timeout expires. The default language is always ready.
+    """
+    overrides = _load_options.get("language_models") or {}
+    languages = []
+    for code in codes or ():
+        language = _language_model(code)
+        if language and language != _default_language and language not in overrides:
+            if language not in languages:
+                languages.append(language)
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        pending = []
+        for language in languages:
+            if not _weights_cached(language):
+                pending.append(language)
+                # Keep a download moving for each missing language even if
+                # prepare_languages() never saw this code.
+                _request_language_download(language, enqueue=True)
+        if not pending:
+            return True
+        if any(time.monotonic() - _download_failures.get(name, -_RETRY_SECONDS) < _RETRY_SECONDS
+               for name in pending):
+            # A recently failed download will not retry within this wait; let
+            # the caller surface the partial-speech notice instead of stalling.
+            return False
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.5)
+
+
 def _enough_alternate_ram() -> bool:
     """Require headroom for CPU weights and transient voice preparation."""
     from .memory_guard import snapshot

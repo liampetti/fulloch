@@ -18,6 +18,17 @@ def main():
 
     app = importlib.import_module("app")
     assert callable(app.main)
+    # Exercise the packaged classifier and feature extractors on a fresh
+    # volume, with no host model cache or network available.
+    from core.bootstrap import ensure_scaffolding
+    from core.wakeword_openwakeword import OpenWakeWordBackend
+    from server.config_store import read_config
+
+    ensure_scaffolding()
+    wake = read_config("data/config.yml")["models"]["wakeword"]
+    OpenWakeWordBackend(
+        wake["model"], wake["threshold"], wake["smoothing_frames"], wake["cooldown_ms"]
+    ).self_test()
     for name in ("core.tts_onnx", "core.tts_pocket_onnx", "core.slm"):
         importlib.import_module(name)
 

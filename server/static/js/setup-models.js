@@ -62,9 +62,8 @@ export function selectedWakeword(schema, models, phrase, pattern) {
 export function applyWakewordPreset(models, preset) {
   if (!preset) return models; // Preserve config-file-only custom activation.
   if (models.wakeword?.backend !== 'openwakeword' || models.wakeword.model !== preset.model) {
-    const atticusThreshold = preset.model?.endsWith('/hey_atticus_v0.7.onnx') ? 0.9 : 0.7;
     models.wakeword = { backend: 'openwakeword', model: preset.model,
-      threshold: preset.id === 'hey_atticus' ? atticusThreshold : 0.5, smoothing_frames: 1, cooldown_ms: 1500 };
+      threshold: preset.threshold, smoothing_frames: preset.smoothing_frames, cooldown_ms: preset.cooldown_ms };
   }
   return models;
 }
@@ -90,6 +89,9 @@ export function info(text) {
 export function gatedModels(schema, models) {
   return ['asr', 'tts', 'llm'].flatMap(domain => {
     const block = models?.[domain] || {};
+    if (domain === 'llm' && block.priority) {
+      return block.priority.filter(entry => entry.enabled !== false).flatMap(llm => gatedModels(schema, { llm }));
+    }
     const id = domain === 'llm' && block.backend === 'local'
       ? ({ qwen: 'llama', custom: 'llama' }[block.local_model] || block.local_model || 'llama')
       : block.backend === 'external' ? 'openai' : block.backend;

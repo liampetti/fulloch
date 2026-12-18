@@ -38,6 +38,24 @@ SATELLITE_V2_RESUME_SECONDS = 2.0
 SATELLITE_V2_REPLAY_FRAMES = 24
 
 
+def _device_info(device: dict, mobile_label: str | None) -> dict[str, str]:
+    """Keep only display fields, never the full handshake or private pairing label."""
+    if mobile_label is not None:
+        # The apps identify their platform at pairing, not in satellite.hello.
+        label = mobile_label.lower()
+        if label.startswith("android:") or label == "android app":
+            return {"platform": "android"}
+        if label.startswith("ios:"):
+            return {"platform": "ipad" if label.startswith("ios: ipad") else "ios"}
+        return {"platform": "mobile"}
+    info = {}
+    for key in ("board", "firmware", "build"):
+        value = device.get(key)
+        if isinstance(value, str) and 0 < len(value) <= 64 and value.isprintable() and value.strip():
+            info[key] = value.strip()
+    return info
+
+
 @dataclass
 class _RecoverySession:
     """Server-owned state that survives a brief native socket replacement."""
@@ -176,11 +194,13 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
                 if mobile_id is None:
                     await reject("auth", "invalid mobile identity")
                     return
+        mobile_label = None
         if mobile_id is not None:
-            authorized = (
-                mobile_credentials is not None and device["id"].strip() == mobile_id
-                and await asyncio.to_thread(mobile_credentials.authenticate_satellite, mobile_id, auth_token)
-            )
+            if mobile_credentials is not None and device["id"].strip() == mobile_id:
+                mobile_label = await asyncio.to_thread(
+                    mobile_credentials.authenticated_satellite_label, mobile_id, auth_token,
+                )
+            authorized = mobile_label is not None
         else:
             authorized = satellite_tokens.authenticate(config, device["id"].strip(), auth_token)
         if not authorized:
@@ -300,6 +320,14 @@ def register_satellite_v2_route(app: FastAPI, context: "AppContext", lifecycle: 
             )
             if mobile_id is not None and capabilities.get("manual_control") is True:
                 welcome["manual_control"] = True
+            if current is not None:
+                current.device_info = {
+                    **_device_info(device, mobile_label),
+                    "protocol": f"{SATELLITE_V2_PROTOCOL_MAJOR}.{client_minor}",
+                    "secure": ws.url.scheme == "wss",
+                    "uplink_channels": uplink_channels,
+                    "manual_control": welcome.get("manual_control", False),
+                }
             await ws.send_json(welcome)
         except Exception:
             active_sockets.pop(ws, None)

@@ -27,7 +27,7 @@ async function doInstall() {
       else showAlert('Could not check system requirements. Please try again.');
       return;
     }
-    const saveModels = await postJSON('/setup/models', { models });
+    const saveModels = await postJSON('/setup/models', { models, endpoint_keys: sel.endpointKeys });
     if (!saveModels.ok) throw new Error('Could not save the model selection. Please go back and try again.');
     const wakeword = state.schema.wakeword_presets.find(p => p.id === sel.wakeword_id);
     const tts = models.tts?.backend;

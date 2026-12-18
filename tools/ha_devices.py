@@ -5,6 +5,8 @@ Uses ha_client as the single owner of configuration and resolution state.
 
 import json
 import logging
+import math
+import re
 from typing import Optional
 
 from core.satellite_context import (
@@ -21,9 +23,9 @@ from .tool_registry import OutcomeText
 logger = logging.getLogger(__name__)
 
 
-def _failure(text: str, code: str, **values) -> OutcomeText:
+def _failure(text: str, code: str, *, repair_hint: str | None = None, **values) -> OutcomeText:
     """Report a rejected operation without changing its existing observation."""
-    return OutcomeText(text, success=False, code=code, values=values)
+    return OutcomeText(text, success=False, code=code, values=values, repair_hint=repair_hint)
 
 # Spoken color name → RGB. Hoisted out of `set_color` so the dict isn't
 # rebuilt on every call.
@@ -41,6 +43,23 @@ _COLOR_MAP = {
     "cyan": [0, 255, 255],
     "magenta": [255, 0, 255],
 }
+
+
+def _light_rgb(color, **target):
+    if not isinstance(color, str):
+        return _failure(response("color_unreadable", color=color), "invalid_color", **target)
+    name = color.lower().strip()
+    if name in _COLOR_MAP:
+        return _COLOR_MAP[name], response(f"color_{name.replace(' ', '_')}") or name
+    if "," in color:
+        try:
+            rgb = [int(channel.strip()) for channel in color.split(",")]
+        except ValueError:
+            return _failure(response("color_unreadable", color=color), "invalid_color", **target)
+        if len(rgb) != 3:
+            return _failure(response("color_rgb_invalid"), "invalid_color", **target)
+        return rgb, name
+    return _failure(response("color_unknown", color=color), "invalid_color", **target)
 
 
 # Per-satellite default HA area for lights (#14 6b). Deliberately scoped to
@@ -303,46 +322,114 @@ def adjust_light_brightness(entity: str, step: int) -> str:
                                 success_message="Done.")
 
 
+_SCOPED_CONTROL_ARGUMENTS = (
+    "Pass [scope, location, domain, operation, value] in that order. "
+    "Scope is 'area' or 'floor'; use the Home Assistant ID for that room or floor. "
+    "Domain is 'light', 'switch', 'fan', or 'climate'. "
+    "Operation is 'on'/'off' for lights, switches or fans, 'brightness' or "
+    "'brightness_step' or 'color' for lights, or 'temperature' for climate. "
+    "For absolute brightness, use a percentage (0–100) as value."
+)
+
+
+def _scoped_entity_ids(scope: str, location: str, domain: str) -> list[str]:
+    lookup = client._area_entities if scope == "area" else client._floor_entities
+    denied = client.get_denylist()
+    return list(dict.fromkeys(
+        entity for entity in lookup(location, domain)
+        if client._domain_of(entity) == domain and entity not in denied
+    ))
+
+
+def _set_climate_target(
+    target: str | list[str], name: str, temperature: float, hvac_mode: str | None = None,
+) -> str:
+    data = {"temperature": temperature}
+    if hvac_mode:
+        data["hvac_mode"] = hvac_mode.lower()
+    result = client._call_service(
+        "climate", "set_temperature", target, data,
+        success_message=response("device_climate", target=name, value=temperature),
+    )
+    if not result.operation_outcome.success:
+        return result
+
+    # HA can return HTTP success even if the integration ignores or rounds a
+    # request. Check the target temperature, not the current room reading.
+    for entity_id in [target] if isinstance(target, str) else target:
+        state = client._get_state(entity_id) or {}
+        setpoint = (state.get("attributes") or {}).get("temperature")
+        if (
+            state.get("state") in (None, "unknown", "unavailable")
+            or type(setpoint) not in (int, float)
+            or not math.isclose(setpoint, temperature, rel_tol=0, abs_tol=1e-6)
+        ):
+            return _failure(
+                response("device_climate", "error", target=name, value=temperature),
+                "climate_setpoint_unconfirmed", **result.operation_outcome.values,
+            )
+    return result
+
+
 @client.tool(
     name="ha_hassil_area",
-    description="Control supported devices in one Home Assistant area or floor",
+    description="Control devices in one Home Assistant area or floor. " + _SCOPED_CONTROL_ARGUMENTS,
 )
 def hassil_area(scope: str, location: str, domain: str, operation: str, value=None) -> str:
     """Execute an explicitly scoped, allowlisted area/floor intent."""
-    if domain not in {"light", "switch", "fan", "climate"}:
-        return _failure("That device type is not supported. No command was sent.", "unsupported_domain", domain=domain)
-    if scope == "area" and location in client._AREA_MAP:
-        entities = client._area_entities(location, domain)
-    elif scope == "floor" and location in client._FLOOR_MAP:
-        entities = client._floor_entities(location, domain)
+    if domain not in ("light", "switch", "fan", "climate"):
+        return _failure("That device type is not supported. No command was sent.", "unsupported_domain",
+                        repair_hint=_SCOPED_CONTROL_ARGUMENTS, domain=domain)
+    if isinstance(location, str) and scope == "area" and location in client._AREA_MAP:
+        location_name = client._AREA_MAP[location]
+    elif isinstance(location, str) and scope == "floor" and location in client._FLOOR_MAP:
+        location_name = client._FLOOR_MAP[location]
     else:
-        return _failure("I couldn't find that room or floor. No command was sent.", "location_not_found", scope=scope, location=location)
-    denied = client.get_denylist()
-    entities = list(dict.fromkeys(e for e in entities if client._domain_of(e) == domain and e not in denied))
-    if not entities:
-        return _failure("I couldn't find any available devices there. No command was sent.", "location_no_devices", scope=scope, location=location, domain=domain)
+        return _failure("I couldn't find that room or floor. No command was sent.", "location_not_found",
+                        repair_hint=_SCOPED_CONTROL_ARGUMENTS, scope=scope, location=location)
     data = None
-    if operation in {"on", "off"} and domain in {"light", "switch", "fan"}:
+    success = "Done."
+    if operation in ("on", "off") and domain in {"light", "switch", "fan"}:
         service = f"turn_{operation}"
     elif operation == "brightness" and domain == "light":
         try:
-            data = {"brightness": int(parse_percentage(value) * 255 / 100)}
-        except ValueError:
-            return _failure("I couldn't read that brightness percentage. No command was sent.", "invalid_brightness", location=location)
+            percentage = parse_percentage(value)
+        except (ValueError, OverflowError):
+            return _failure("I couldn't read that brightness percentage. No command was sent.", "invalid_brightness",
+                            repair_hint="Pass the requested brightness as a percentage from 0 to 100.", location=location)
+        data = {"brightness": int(percentage * 255 / 100)}
+        success = response("device_room_brightness", area=location_name, value=percentage)
         service = "turn_on"
     elif operation == "brightness_step" and domain == "light":
         if type(value) is not int or not -100 <= value <= 100 or value == 0:
-            return _failure("I couldn't read that brightness change. No command was sent.", "invalid_brightness", location=location)
+            return _failure("I couldn't read that brightness change. No command was sent.", "invalid_brightness",
+                            repair_hint="Pass the requested change as a nonzero signed percentage from -100 to 100.",
+                            location=location)
         data = {"brightness_step_pct": value}
+        service = "turn_on"
+    elif operation == "color" and domain == "light":
+        parsed = _light_rgb(value, location=location)
+        if isinstance(parsed, OutcomeText):
+            return parsed
+        rgb, color = parsed
+        data = {"rgb_color": rgb}
+        success = response("device_room_color", area=location_name, color=color)
         service = "turn_on"
     elif operation == "temperature" and domain == "climate":
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not -50 <= value <= 100:
-            return _failure("I couldn't read that temperature. No command was sent.", "invalid_temperature", location=location)
-        data = {"temperature": value}
+            return _failure("I couldn't read that temperature. No command was sent.", "invalid_temperature",
+                            repair_hint="Pass the requested temperature as a number from -50 to 100.", location=location)
         service = "set_temperature"
     else:
-        return _failure("That operation is not supported. No command was sent.", "unsupported_operation", operation=operation)
-    return client._call_service(domain, service, entities, data, "Done.")
+        return _failure("That operation is not supported. No command was sent.", "unsupported_operation",
+                        repair_hint=_SCOPED_CONTROL_ARGUMENTS, operation=operation)
+    entities = _scoped_entity_ids(scope, location, domain)
+    if not entities:
+        return _failure("I couldn't find any available devices there. No command was sent.",
+                         "location_no_devices", scope=scope, location=location, domain=domain)
+    if service == "set_temperature":
+        return _set_climate_target(entities, location_name, value)
+    return client._call_service(domain, service, entities, data, success)
 
 
 @client.tool(
@@ -357,29 +444,27 @@ def set_color(entity: str, color: str) -> str:
         entity: Light entity name or ID
         color: Color name (red, green, blue, etc.) or RGB as 'r,g,b'
     """
+    parsed = _light_rgb(color, entity=entity)
+    if isinstance(parsed, OutcomeText):
+        return parsed
+    rgb, color_name = parsed
+    area_lights = _bare_light_area_entities(entity)
+    if isinstance(area_lights, str):
+        return area_lights
+    if area_lights is not None:
+        light_ids, area_name = area_lights
+        return client._call_service(
+            "light", "turn_on", light_ids, {"rgb_color": rgb},
+            success_message=response("device_room_color", area=area_name, color=color_name),
+        )
     entity_id = client._resolve_entity(entity, domain="light")
-    color_lower = color.lower().strip()
-
-    if color_lower in _COLOR_MAP:
-        rgb = _COLOR_MAP[color_lower]
-    elif "," in color:
-        try:
-            rgb = [int(c.strip()) for c in color.split(",")]
-            if len(rgb) != 3:
-                return _failure(response("color_rgb_invalid"), "invalid_color", entity=entity)
-        except ValueError:
-            return _failure(response("color_unreadable", color=color), "invalid_color", entity=entity)
-    else:
-        return _failure(response("color_unknown", color=color), "invalid_color", entity=entity)
-
     friendly = client._friendly_for(entity_id)
     return client._call_service(
         "light",
         "turn_on",
         entity_id,
         {"rgb_color": rgb},
-        success_message=response("device_color", target=friendly,
-                                 color=response(f"color_{color_lower.replace(' ', '_')}") if color_lower in _COLOR_MAP else color_lower),
+        success_message=response("device_color", target=friendly, color=color_name),
     )
 
 
@@ -420,33 +505,74 @@ def call_ha_service(domain: str, service: str, entity: str, data: Optional[str] 
     )
 
 
+def _climate_name_matches(name: str) -> set[tuple[str, str]]:
+    """Resolve a spoken name using only climate entities and registered locations."""
+    aliases = {alias: [eid] for alias, eid in client._ENTITY_ALIASES.items()}
+    aliases.update(client._ENTITY_ALIASES_MULTI)
+    climate_names = {
+        alias: {("entity", eid) for eid in ids if eid.startswith("climate.")}
+        for alias, ids in aliases.items()
+    }
+    if climate_names.get(name):
+        return climate_names[name]
+
+    locations = [
+        (scope, loc_id, label.lower())
+        for scope, mapping in (("area", client._AREA_MAP), ("floor", client._FLOOR_MAP))
+        for loc_id, label in mapping.items()
+    ]
+    exact = {(scope, loc_id) for scope, loc_id, label in locations if name in (loc_id.lower(), label)}
+    if exact:
+        return exact
+
+    # A short room name ("living") can be resolved if it is unambiguous.
+    # Do not inherit the general resolver's shortest-name or first-match tie breaks.
+    words = set(name.split())
+    nearby = {(scope, loc_id) for scope, loc_id, label in locations if words <= set(label.split())}
+    if nearby:
+        return nearby
+    return {match for alias, matches in climate_names.items() if words <= set(alias.split()) for match in matches}
+
+
 @client.tool(
     name="ha_set_climate",
-    description="Set the temperature of a climate/thermostat entity in Home Assistant",
+    description="Set the target temperature of a Home Assistant AC or thermostat by device, room, or floor",
     aliases=["ha_climate", "ha_thermostat"],
 )
 def set_climate(entity: str, temperature: float, hvac_mode: Optional[str] = None) -> str:
     """Set climate/thermostat temperature.
 
     Args:
-        entity: Climate entity name or ID
+        entity: Climate entity name or ID, or Home Assistant room or floor name
         temperature: Target temperature
-        hvac_mode: Optional HVAC mode (heat, cool, auto, off)
+        hvac_mode: Optional HVAC mode (heat, cool, auto, off). Omit to keep the current mode.
     """
-    entity_id = client._resolve_entity(entity, domain="climate")
-    friendly = client._friendly_for(entity_id)
+    if type(temperature) not in (int, float) or not math.isfinite(temperature):
+        return _failure("I couldn't read that temperature. No command was sent.", "invalid_temperature", entity=entity)
 
-    data = {"temperature": temperature}
-    if hvac_mode:
-        data["hvac_mode"] = hvac_mode.lower()
-
-    return client._call_service(
-        "climate",
-        "set_temperature",
-        entity_id,
-        data,
-        success_message=response("device_climate", target=friendly, value=temperature),
-    )
+    key = entity.strip().lower()
+    for filler in client._LEADING_FILLERS:
+        if key.startswith(filler):
+            key = key[len(filler):].strip()
+            break
+    explicit_id = re.fullmatch(r"\w+\.\w+", key)
+    if not key or (explicit_id and not key.startswith("climate.")):
+        return _failure("Please name a thermostat, AC, room, or floor. No command was sent.",
+                        "invalid_climate_target", entity=entity)
+    matches = {("entity", key)} if explicit_id else _climate_name_matches(key)
+    if len(matches) > 1:
+        return _failure(f"More than one climate target matches {entity}. Which thermostat or AC do you mean?",
+                        "ambiguous_climate_target", entity=entity)
+    # Preserve direct IDs and verified slug lookups for devices without a matching name.
+    scope, target = next(iter(matches), ("entity", f"climate.{key.replace(' ', '_')}"))
+    if scope == "entity":
+        return _set_climate_target(target, client._friendly_for(target), temperature, hvac_mode)
+    targets = _scoped_entity_ids(scope, target, "climate")
+    name = (client._AREA_MAP if scope == "area" else client._FLOOR_MAP).get(target, entity)
+    if not targets:
+        return _failure(f"I couldn't find an AC or thermostat available for voice control in {name}. No command was sent.",
+                        "location_no_devices", scope=scope, location=target, domain="climate")
+    return _set_climate_target(targets, name, temperature, hvac_mode)
 
 
 @client.tool(

@@ -65,7 +65,9 @@ def _sig2(x: float) -> str:
 
 
 def _spoken_decimal(value: str) -> str:
-    return value.replace(".", ",") if current_response_language.get() in {"fr", "de"} else value
+    if current_response_language.get() in {"fr", "de", "es", "it", "pt", "nl", "ru"}:
+        return value.replace(".", ",")
+    return value
 
 
 def _scientific(x: float) -> str:
@@ -73,7 +75,11 @@ def _scientific(x: float) -> str:
     mant, exp = f"{x:.2e}".split("e")
     e = int(exp)
     language = current_response_language.get()
-    sign = ("moins " if language == "fr" else "minus ") if e < 0 else ""
+    negative = {
+        "fr": "moins ", "es": "menos ", "it": "meno ", "pt": "menos ", "nl": "min ",
+        "ru": "минус ", "zh": "负", "zh-CN": "负", "ja": "マイナス", "ko": "마이너스 ",
+    }
+    sign = negative.get(language, "minus ") if e < 0 else ""
     return response("calc_scientific", mantissa=_spoken_decimal(_trim2(float(mant))), exponent=f"{sign}{abs(e)}")
 
 

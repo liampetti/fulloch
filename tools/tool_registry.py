@@ -38,15 +38,17 @@ class OperationOutcome:
     success: bool
     code: str
     values: dict
+    # Only set when input was rejected before the operation could take effect.
+    repair_hint: Optional[str] = None
 
 
 class OutcomeText(ArtifactText):
     """A backwards-compatible observation carrying a structured outcome."""
 
     def __new__(cls, text: str, *, success: bool, code: str, values: Optional[dict] = None,
-                artifact: Optional[dict] = None):
+                artifact: Optional[dict] = None, repair_hint: Optional[str] = None):
         result = super().__new__(cls, text, artifact=artifact)
-        result.operation_outcome = OperationOutcome(success, code, values or {})
+        result.operation_outcome = OperationOutcome(success, code, values or {}, repair_hint)
         return result
 
 

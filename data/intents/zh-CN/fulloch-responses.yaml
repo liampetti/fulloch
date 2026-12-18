@@ -1,0 +1,604 @@
+language: zh-CN
+schema_version: 1
+source_revision: "2025.6.23"
+provenance: "Fulloch-specific responses; not copied from Home Assistant."
+responses:
+  stage_queued: {success: ["已排队"]}
+  stage_thinking: {success: ["思考中"]}
+  stage_input: {success: ["需要输入"]}
+  stage_paused: {success: ["已暂停，等待前台对话"]}
+  stage_report_ready: {success: ["报告已就绪"]}
+  stage_notes_ready: {success: ["研究笔记已就绪"]}
+  stage_resuming: {success: ["正在恢复已保存的研究检查点"]}
+  stage_planning: {success: ["正在规划研究"]}
+  stage_synthesising: {success: ["正在综合报告"]}
+  stage_wait_backend: {success: ["正在等待研究后端恢复"]}
+  stage_recover_section: {success: ["正在恢复空的研究章节"]}
+  stage_wait_quiet: {success: ["已排队，等待安静时段"]}
+  stage_researching: {success: ["正在研究 {title}"]}
+  stage_analysing: {success: ["正在分析 {title}"]}
+  stage_writing_section: {success: ["正在撰写研究章节 {index}"]}
+  stage_checking_section: {success: ["正在检查研究章节 {index}"]}
+  stage_saving_section: {success: ["正在保存支持的子章节：{title}"]}
+  stage_reviewing: {success: ["正在审阅保留的来源（{current}/{total} 段）"]}
+  report_not_produced: {success: ["未生成报告。"]}
+  report_additional_facts: {success: ["其他来源事实"]}
+  report_no_summary: {success: ["暂无可用摘要。"]}
+  report_no_findings: {success: ["暂无可用结论。"]}
+  report_flight_offers_heading: {success: ["## 检索到的航班报价"]}
+  report_flight_offers_intro: {success: ["本次调查检索了 Google 航班的有限结果。票价与时刻可能发生变化。"]}
+  report_flight_route: {success: ["{origin} 至 {destination}，{date}"]}
+  report_flight_return: {success: ["，返程 {date}"]}
+  report_flight_nonstop: {success: ["直飞"]}
+  report_flight_stops: {success: ["经停 {count} 次"]}
+  report_flight_stops_unknown: {success: ["中转信息未知"]}
+  report_flight_departure_unknown: {success: ["出发时间未知"]}
+  report_flight_arrival_unknown: {success: ["到达时间未知"]}
+  report_flight_oneway: {success: ["{index}. {airlines}：{departure} 至 {arrival}（{stops}{duration}{price}）。"]}
+  report_flight_roundtrip: {success: ["{index}. {airlines}：去程 {out_departure} 至 {out_arrival}；返程 {back_departure} 至 {back_arrival}（往返{price}）。"]}
+  report_flight_retrieved: {success: [" 检索时间：{timestamp}。"]}
+  report_flight_source: {success: ["- [Google 航班：{route}](https://www.google.com/travel/flights?q={query}) 通过 SerpApi 获取。{retrieved}"]}
+  report_flight_live_heading: {success: ["### 实时航班搜索"]}
+  report_heading_summary: {success: ["摘要"]}
+  report_heading_conclusions: {success: ["结论"]}
+  report_heading_references: {success: ["参考文献"]}
+  report_heading_chapters: {success: ["章节"]}
+  report_heading_research_notes: {success: ["研究笔记"]}
+  report_heading_under_answered: {success: ["回答不充分"]}
+  report_metadata: {success: ["**类型：** 深度思考 {type}\n\n**生成时间：** {timestamp}\n\n**目标：** {objective}"]}
+  report_type_report: {success: ["报告"]}
+  report_type_notes: {success: ["研究笔记"]}
+  report_completed_fallback: {success: ["我已完成研究报告。"]}
+  report_unavailable: {success: ["我目前无法获取该已完成报告。"]}
+  report_full_prefix: {success: ["这是完整报告。 "]}
+  report_short_prefix: {success: ["这是简要版本。 "]}
+  report_full_offer: {success: [" 完整报告已保存在 Fulloch 报告中。是否要我朗读完整报告？"]}
+  report_no_answer: {success: ["该报告未回答这个问题。"]}
+  web_bad_query: {success: ["请使用非空的特定任务搜索查询。"]}
+  web_bad_profile: {success: ["请使用对话或研究模式。"]}
+  web_bad_category: {success: ["请使用自动、综合或新闻类别。"]}
+  web_bad_time_range: {success: ["请使用天、周、月、年或不指定时间范围。"]}
+  web_bad_page: {success: ["请使用 1 到 3 之间的页面。"]}
+  web_today: {success: ["今天是 {date}。"]}
+  web_retrieved: {success: ["网络搜索已获取以下信息："]}
+  web_source: {success: ["来自 {url}{scope}：{snippet}"]}
+  web_no_results: {success: ["网页搜索未返回可用结果。请告诉用户您现在没找到相关信息；不要编造答案，也不要将其保存为笔记。"]}
+  web_scope_global: {success: [" （全球新闻）"]}
+  web_scope_regional: {success: [" （地区新闻）"]}
+  web_scope_local: {success: [" （本地新闻）"]}
+  agent_repeat_request: {success: ["抱歉，能请您重复一下吗？"]}
+  agent_summary_failed: {success: ["无法对搜索结果进行摘要，已保留原始资料。"]}
+  agent_research_needs_model: {success: ["研究需要一个可用的语言模型。"]}
+  agent_web_needs_model: {success: ["网页结果需要一个可用的摘要器。"]}
+  assistant_starting: {success: ["助手仍在启动中。请稍后再试。"]}
+  research_attempt_stopped: {success: ["尝试在 {stage} 阶段停止。"]}
+  research_match_ambiguous: {success: ["我找到多个可能匹配的研究任务。请通过主题或任务 ID 指定任务。"]}
+  research_match_missing: {success: ["我无法将所述主题匹配到此对话中的研究任务。请提供任务主题或 ID。"]}
+  research_multiple_tasks: {success: ["此对话中有多个研究任务。您指的是哪个主题或任务 ID？"]}
+  research_no_task: {success: ["此对话中没有关联的研究任务，我无法确认工作已开始。您想调查什么主题？"]}
+  research_failure_detail: {success: ["上一次尝试在 {stage} 阶段停止：{reason}"]}
+  research_partial_link: {success: [" 已保存部分成果：{link}。"]}
+  research_waiting_input: {success: ["调查正在等待您进一步说明。"]}
+  research_failed_stage: {success: ["上一次尝试在 {stage} 阶段停止。"]}
+  research_stage_status: {success: ["任务在阶段 {stage} 的状态为 {status}。"]}
+  research_last_stage_status: {success: ["最近任务在阶段 {stage} 的状态为 {status}。"]}
+  research_task_reason: {success: ["'{task}'：{reason}"]}
+  research_task_status: {success: ["我已将 '{task}' 加入队列，其状态为 {status}，当前阶段：{stage}。"]}
+  research_task_failed: {success: ["'{task}' 的最近一次尝试失败：{reason}"]}
+  research_task_ready: {success: ["'{task}' 的任务已就绪，我尚未为此后续任务单独启动搜索。"]}
+  research_task_last_status: {success: ["'{task}' 的最近任务状态为 {status}。"]}
+  research_status_queued: {success: ["已排队"]}
+  research_status_running: {success: ["运行中"]}
+  research_status_paused: {success: ["已暂停"]}
+  research_status_needs_input: {success: ["需要输入"]}
+  research_status_failed: {success: ["已失败"]}
+  research_status_ready: {success: ["已就绪"]}
+  research_status_cancelled: {success: ["已取消"]}
+  thinking_not_ready: {success: ["深思模式尚未就绪。"]}
+  thinking_memory_cooldown: {success: ["系统内存保护正在冷却中，请稍后再试。"]}
+  thinking_tasks_ambiguous: {success: ["有多个研究任务可能匹配，请指定任务主题或 ID。"]}
+  thinking_tasks_multiple: {success: ["有多个研究任务可供选择，请指定主题或任务 ID。"]}
+  thinking_topic_required: {success: ["我需要先了解这指的是哪个研究主题，才能继续。"]}
+  thinking_queue_failed: {success: ["我无法排队该研究任务。"]}
+  calc_million_one: {success: ["{value} 百万"]}
+  calc_billion_one: {success: ["{value} 十亿"]}
+  calc_trillion_one: {success: ["{value} 万亿"]}
+  conversation_listening: {success: ["我在听。"]}
+  reminder_prefix: {success: ["提醒一下——"]}
+  history_transcript_intro: {success: ["以下是之前的对话记录（用户的问题和你的回复）。"]}
+  notes_none: {success: ["无"]}
+  ha_entity_not_found: {success: ["找不到匹配 {entity} 的实体。"]}
+  ha_area_not_found: {success: ["找不到匹配 {area} 的区域。"]}
+  ha_weather_entity_not_found: {success: ["在 Home Assistant 中未找到天气实体 {entity}。"]}
+  ha_entity_unresolved: {success: ["无法将 '{entity}' 解析为 Home Assistant 实体。"]}
+  notes_daily_write_denied: {success: ["{title} 是带日期的日记，我不会写入过去的日志。"]}
+  notes_append_target_missing: {success: ["找不到标题为 {title} 的现有笔记用于追加。现有笔记：{existing}。"]}
+  ha_invalid_service_data: {success: ["{service} 调用的数据不是有效的 JSON。"]}
+  spotify_unconfigured: {success: ["Spotify 尚未配置。请在 data/credentials.json 中添加 spotify_client_id、spotify_client_secret 和 spotify_refresh_token。"]}
+  spotify_no_match: {success: ["找不到与 {query} 匹配的 Spotify 内容。"]}
+  busy_phrase: {success: ["我此刻正在另一个房间帮忙。"]}
+  notes_search_result_item: {success: ["在 '{title}' 中：{snippet}"]}
+  notes_search_results: {success: ["在用户的笔记中找到 {count} 条与 '{query}' 的可能匹配（按关键词或主题匹配，因此部分可能并不包含 '{query}' 字样）。{items}。"]}
+  travel_param_date: {success: ["{field} 必须使用 YYYY-MM-DD 格式。"]}
+  travel_param_integer: {success: ["{field} 必须是整数。"]}
+  travel_param_range: {success: ["{field} 必须在 0 到 {maximum} 之间。"]}
+  travel_field_return_date: {success: ["返程日期"]}
+  travel_field_check_in: {success: ["入住日期"]}
+  travel_field_check_out: {success: ["退房日期"]}
+  travel_field_adults: {success: ["成人"]}
+  travel_field_children: {success: ["儿童"]}
+  report_memory_stop: {success: ["因系统内存过载，我已停止该研究。我将冷却五分钟；之后如需，请再让我尝试。"]}
+  report_partial_saved: {success: ["不完整的报告已保存"]}
+  report_notes_unverified: {success: ["已保存研究笔记，但您要求的分析尚未核实。"]}
+  report_partial_open: {success: ["已保存一份不完整的研究报告，仍有部分问题未解答。"]}
+  report_saved: {success: ["研究报告已保存。"]}
+  report_summary_question: {success: ["需要简短的总结吗？"]}
+  ha_service_failed: {error: ["我无法确认对 {target} 的 Home Assistant 操作。"]}
+  ha_target_override: {error: ["服务数据无法覆盖所选实体。未发送任何命令。"]}
+  ha_target_unverified: {error: ["我无法验证家庭自动化目标 {target}。未发送任何命令。"]}
+  ha_target_rejected: {error: ["找不到与 {target} 对应的实体。"]}
+  agent_confirmation_failed: {success: ["我无法确认所请求的操作是否已完成。"]}
+  agent_result_unconfirmed: {success: ["我无法确认 {action} 的结果。"]}
+  agent_web_unconfirmed: {success: ["我无法确认所请求的网页检查是否已完成。"]}
+  agent_reactive_fallback: {success: ["抱歉，我无法完成这个操作。"]}
+  calc_no_expression: {success: ["用户要求进行计算，但未提供表达式。"]}
+  calc_bad_expression: {success: ["无法计算表达式 {expression}。"]}
+  calc_bad_dates: {success: ["无法解析其中一个日期。"]}
+  calc_bad_weekday: {success: ["无法识别星期几。"]}
+  calc_bad_amount: {success: ["要转换的数值无效。"]}
+  calc_missing_unit: {success: ["请说明你想转换成哪个单位。"]}
+  calc_incompatible_units: {success: ["{source} 和 {target} 衡量的是不同的东西，因此无法相互转换。"]}
+  calc_unknown_units: {success: ["无法将 {source} 转换为 {target} —— 其中一个单位未被识别。"]}
+  calendar_reminder_unconfigured: {success: ["Fulloch 中未配置提醒日历。要我把它保存为笔记吗？"]}
+  todo_unconfigured_add: {success: ["家庭自动化中未配置待办清单。要我把它加到笔记里吗？"]}
+  todo_unconfigured_read: {success: ["家庭自动化中未配置待办清单。要我查看你的笔记吗？"]}
+  todo_unconfigured: {success: ["Home Assistant 中未配置待办清单。"]}
+  history_window_on: {success: ["{window}"]}
+  history_window_last_days: {success: ["最近 {days} 天"]}
+  history_window_range: {success: ["{start} 至 {end}"]}
+  history_no_states: {success: ["{target} 在 {window} 内没有已记录的状态更改。"]}
+  history_no_conversation: {success: ["{window} 内没有已记录的对话。"]}
+  history_title: {success: ["{target} 的历史记录"]}
+  history_truncated: {success: ["仅显示最近 {count} 次更改"]}
+  history_when: {success: ["{day} {time}"]}
+  history_user: {success: ["您"]}
+  history_parse_failed: {success: ["无法解析起始时间 {start}。"]}
+  history_fetch_failed: {success: ["无法获取 {target} 的历史记录。"]}
+  history_conversation_failed: {success: ["无法获取对话历史。"]}
+  history_weather_failed: {success: ["无法获取 {target} 的天气历史。"]}
+  travel_plan_places: {success: ["请描述至少两个地点以规划行程。"]}
+  travel_home_unknown: {success: ["请指定目的地；无法根据家庭时区推断出发机场。"]}
+  travel_schedule_missing: {success: ["旅行服务商未为行程的每一段返回时刻表依据。"]}
+  travel_schedule_incomplete: {success: ["旅行服务商返回的航班时刻表不完整。"]}
+  travel_offers_missing: {success: ["旅行供应商未返回任何可用的航班报价。"]}
+  travel_plan_leg: {success: ["航段 {index}：{result}"]}
+  travel_plan_result: {success: ["代表性未来日期：{date}。\n{legs}\n\n已检索航班时刻证据。请使用返回的 Artifact 引用调用 assess_itinerary，以核对检索到的航班时间顺序。"]}
+  travel_artifact_unavailable: {success: ["该行程资料不可用。"]}
+  travel_duplicate_search: {success: ["针对本次调查，等效的航班约束条件已检索过。"]}
+  travel_outbound_mismatch: {success: ["航班供应商返回的去程航班时刻与所请求的航线或日期不符。"]}
+  travel_outbound_not_selectable: {success: ["航班供应商未返回可供选择的去程行程，以匹配所请求的返程行程。"]}
+  travel_return_mismatch: {success: ["航班供应商返回的返程航班时刻与所请求的航线或日期不符。"]}
+  travel_schedule_mismatch: {success: ["航班供应商返回的航班时刻与所请求的航线或日期不符。"]}
+  research_paper_unknown_year: {success: ["年份未知"]}
+  research_paper_citations: {success: ["，被引用 {count} 次"]}
+  research_paper_entry: {success: ["{title}（{year}{citations}）。{digest} [{source}：{id}]"]}
+  research_missing_query: {success: ["请说明要搜索哪些论文。"]}
+  research_bad_count: {success: ["请选择 1 到 {max} 篇论文结果。"]}
+  research_unknown_source: {success: ["未知的论文来源 {source}。"]}
+  research_unavailable: {success: ["论文搜索暂时不可用。"]}
+  research_not_found: {success: ["我找不到与“{query}”匹配的论文。"]}
+  research_paper_unavailable: {success: ["该论文在所提供的搜索资料中不可用。"]}
+  research_paper_invalid: {success: ["该论文记录无效。"]}
+  research_paper_detail: {success: ["{title}。{digest} DOI：{doi}。来源：{source} {id}。网址：{url}。"]}
+  research_not_supplied: {success: ["未提供"]}
+  research_wolfram_disabled: {success: ["Wolfram 未启用。"]}
+  research_wolfram_unavailable: {success: ["Wolfram 不可用：{error}"]}
+  color_rgb_invalid: {success: ["RGB 颜色需要三个数值。"]}
+  color_unreadable: {success: ["我无法读取颜色 {color}。"]}
+  color_unknown: {success: ["我不知道 {color} 这个颜色。"]}
+  device_service_sent: {success: ["{service} {target}"]}
+  vacuum_start: {success: ["已开始 {target}"]}
+  vacuum_resume: {success: ["已恢复 {target}"]}
+  vacuum_pause: {success: ["已暂停 {target}"]}
+  vacuum_stop: {success: ["已停止 {target}"]}
+  vacuum_dock: {success: ["正在将 {target} 送回充电站"]}
+  vacuum_locate: {success: ["正在定位 {target}"]}
+  vacuum_invalid: {success: ["我不知道如何“{action}”扫地机器人——请尝试开始、暂停、停止、回充或定位。"]}
+  calendar_match_all_day: {success: ["{summary}: 开始日期 {date}（全天）"]}
+  calendar_match_timed: {success: ["{summary}: 开始于 {time}"]}
+  calendar_matches: {success: ["日历搜索找到：{events}。"]}
+  calendar_today: {success: ["今天"]}
+  calendar_tomorrow: {success: ["明天"]}
+  calendar_yesterday: {success: ["昨天"]}
+  calendar_this_week: {success: ["本周"]}
+  calendar_this_weekday: {success: ["这个{day}"]}
+  calendar_next_weekday: {success: ["下一个{day}"]}
+  calendar_last_weekday: {success: ["上一个{day}"]}
+  calendar_search_range: {success: ["今天前后{days}天"]}
+  calendar_no_match: {success: ["我在{range}中未找到与'{event}'匹配的任何事件。"]}
+  agent_not_completed: {success: ["未完成：{tasks}。"]}
+  agent_research_correction: {success: ["好的，我将按您提出的更正继续调查。"]}
+  agent_model_failed: {success: ["语言模型出错，我无法继续。"]}
+  agent_plan_failed: {success: ["抱歉，我无法继续执行计划。"]}
+  agent_steps_incomplete: {success: ["我无法完成剩余步骤。"]}
+  agent_compose_failed: {success: ["我无法生成最终答案。"]}
+  agent_translation_unavailable: {success: ["我无法用您要求的语言提供该回复。"]}
+  agent_live_lookup_unavailable: {success: ["我无法用现有工具核实这些信息。"]}
+  agent_sports_score_unverified: {success: ["我无法核实这个比分。如需最新结果，请查看联赛官方比分板或球队的比赛中心。"]}
+  agent_no_progress: {success: ["经过一次纠正后我仍无法取得进展，当前计划重复执行却没有产生新结果。"]}
+  agent_failed: {success: ["抱歉，我没能完成这项任务。"]}
+  agent_research_unavailable: {success: ["背景研究目前不可用，我还没有排队进行调查。"]}
+  research_request_clarification: {success: ["您想要一份背景研究报告吗？如果是，请告诉我您希望我调查什么。"]}
+  satellite_unavailable: {success: ["目前没有可用的语音卫星。"]}
+  satellite_target_not_found: {success: ["没有名为 {target} 的已连接语音卫星。"]}
+  satellite_target_ambiguous: {success: ["有多个已连接的语音卫星匹配 {target}：{names}。"]}
+  satellite_message_empty: {success: ["您想发送什么消息？"]}
+  satellite_announcement_busy: {success: ["助手正在播报中，请稍后再试。"]}
+  energy_no_sensors: {success: ["我找不到任何 Home Assistant 能源传感器。"]}
+  energy_reading: {success: ["{label} 为 {value} {unit}"]}
+  energy_overview: {success: ["能源概览：{readings}。"]}
+  security_settled: {success: ["安全检查：没有未关闭的访问记录或已解锁的锁。"]}
+  security_cameras_online: {success: [" {count} 个摄像头在线。"]}
+  security_attention: {success: ["安全提醒：{findings}。"]}
+  security_open_entries: {success: ["{count} 条未关闭的访问记录"]}
+  security_unlocked_locks: {success: ["已解锁 {count} 把锁"]}
+  security_cameras_unavailable: {success: ["{count} 个摄像头不可用"]}
+  itinerary_preliminary: {success: ["初步评估：{assessment} 在无法确认确切本地窗口前，无法确认所请求的活动时间。"]}
+  itinerary_field_window_start: {success: ["停靠窗口 {index} 开始"]}
+  itinerary_field_window_end: {success: ["停靠窗口 {index} 结束"]}
+  itinerary_field_departure: {success: ["航段 {index} 出发"]}
+  itinerary_field_arrival: {success: ["航段 {index} 到达"]}
+  itinerary_windows_count: {success: ["请为行程起点和每个航段目的地各提供一个停靠窗口。"]}
+  itinerary_window_object: {success: ["停靠窗口 {index} 必须是对象。"]}
+  itinerary_window_order: {success: ["停靠窗口 {index} 结束早于其开始。"]}
+  itinerary_leg_object: {success: ["航段 {index} 必须是对象。"]}
+  itinerary_leg_arrival_before_departure: {success: ["航段 {index} 在出发之前到达。"]}
+  itinerary_leg_departure_before_arrival: {success: ["航段 {index} 在航段 {previous} 到达之前出发。"]}
+  itinerary_early_departure: {success: ["航段 {index} 在 {actual} 从 {place} 出发，早于其请求窗口开始时间 {bound}。"]}
+  itinerary_late_arrival: {success: ["航段 {index} 在 {actual} 到达 {place}，晚于其请求窗口结束时间 {bound}。"]}
+  itinerary_not_feasible: {success: ["行程不可行：\n- {failures}"]}
+  itinerary_feasible: {success: ["行程在所提供的本地时间窗口内可行。"]}
+  itinerary_chronology_feasible: {success: ["检索到的行程在其航段间时间上可行。"]}
+  itinerary_no_combination: {success: ["未检索到时间上兼容的行程组合。"]}
+  itinerary_invalid_json: {success: ["legs_json 和 windows_json 都必须是有效的 JSON 数组。"]}
+  itinerary_not_arrays: {success: ["legs_json 和 windows_json 都必须是 JSON 数组。"]}
+  itinerary_timestamp_invalid: {success: ["{field} 必须是带 UTC 时区偏移的 ISO 时间戳。"]}
+  itinerary_offset_missing: {success: ["{field} 必须包含 UTC 时区偏移。"]}
+  area_no_entities: {success: ["我在 {area} 中没有看到任何 {scope}实体。"]}
+  area_has_entities: {success: ["{area} 包含：{names}{more}"]}
+  area_among_others: {success: ["，其中包括"]}
+  area_bad_filter: {success: ["状态过滤器必须是 'on' 或 'off'。"]}
+  area_none_in_state: {success: ["{area} 中没有 {scope}处于 {state} 状态。"]}
+  area_state_unreadable: {success: ["我无法读取 {area} 中任何实体的状态。"]}
+  domain_light: {success: ["灯"]}
+  domain_switch: {success: ["开关"]}
+  domain_sensor: {success: ["传感器"]}
+  domain_climate: {success: ["气候"]}
+  domain_fan: {success: ["风扇"]}
+  domain_cover: {success: ["遮罩"]}
+  domain_lock: {success: ["锁"]}
+  domain_media_player: {success: ["媒体播放器"]}
+  domain_binary_sensor: {success: ["二进制传感器"]}
+  overview_unreadable: {success: ["我无法读取 Home Assistant 的当前状态。"]}
+  overview_settled: {success: ["家中一切已安顿妥当。"]}
+  overview_summary: {success: ["家庭概览：{groups}。"]}
+  overview_lights: {success: ["{count} 盏灯开启"]}
+  overview_openings: {success: ["{count} 处开启"]}
+  overview_locks: {success: ["{count} 把未锁"]}
+  overview_active: {success: ["{count} 个运行中"]}
+  area_not_found: {error: ["找不到所选房间，未发送任何指令，请重新选择房间。"]}
+  area_lookup_failed: {error: ["我无法查询所选房间的灯，未发送任何指令。"]}
+  area_lookup_invalid: {error: ["我无法读取所选房间的灯，未发送任何指令。"]}
+  area_no_lights: {error: ["在所选房间中找不到可控制的灯，未发送任何指令。"]}
+  unsupported_domain: {error: ["该设备类型不受支持，未发送任何指令。"]}
+  location_not_found: {error: ["找不到该房间或楼层，未发送任何指令。"]}
+  location_no_devices: {error: ["在该位置找不到可用设备，未发送任何指令。"]}
+  invalid_temperature: {error: ["我无法读取该温度，未发送任何指令。"]}
+  unsupported_operation: {error: ["此操作不受支持，未发送任何指令。"]}
+  timer_status_id: {success: ["定时器 {timer_id} 还剩 {duration}"]}
+  timer_status_list: {success: ["定时器状态：\n{timers}"]}
+  timer_cancelled_id: {success: ["已取消定时器 {timer_id}"]}
+  report_failed_partial: {success: ["我无法完成该报告，但已保存已支持的部分工作和研究笔记。"]}
+  report_failed_search_model: {success: ["我遇到了模型错误，且网络搜索不可用，因此无法完成该报告。"]}
+  report_failed_search: {success: ["网络搜索不可用，因此我无法收集该报告所需的来源。"]}
+  report_failed_model: {success: ["我遇到了模型错误，因此无法完成该报告。"]}
+  report_failed: {success: ["我无法完成该报告。"]}
+  finance_auth_failed: {success: ["金融搜索认证失败；请更新 credentials.json 中的 serpapi_api_key。"]}
+  finance_unavailable: {success: ["金融搜索暂时不可用。"]}
+  finance_invalid_response: {success: ["金融搜索返回了无效响应。"]}
+  finance_provider_rejected: {success: ["金融搜索服务商拒绝了请求。"]}
+  entity_state: {success: ["{target} 当前为 {state}"]}
+  entity_brightness: {success: ["亮度：{value}%"]}
+  entity_temperature: {success: ["温度：{value}°"]}
+  entity_current_temperature: {success: ["当前温度：{value}°"]}
+  entity_hvac_action: {success: ["空调操作：{value}"]}
+  entity_humidity: {success: ["湿度：{value}%"]}
+  entity_position: {success: ["位置：{value}% 开启"]}
+  entity_battery: {success: ["电量：{value}%"]}
+  state_on: {success: ["已开启"]}
+  state_off: {success: ["已关闭"]}
+  state_open: {success: ["已开启"]}
+  state_closed: {success: ["已关闭"]}
+  state_unlocked: {success: ["已解锁"]}
+  state_locked: {success: ["已锁定"]}
+  state_unknown: {success: ["未知"]}
+  state_unavailable: {success: ["不可用"]}
+  travel_not_configured: {success: ["旅行规划尚未配置；请在 credentials.json 中添加 serpapi_api_key。"]}
+  travel_auth_failed: {success: ["旅行搜索认证失败；请更新 credentials.json 中的 serpapi_api_key。"]}
+  travel_provider_rejected: {success: ["旅行搜索服务商拒绝了请求{detail}"]}
+  travel_unavailable: {success: ["旅行搜索暂时不可用。"]}
+  travel_invalid_response: {success: ["旅行搜索返回了无效响应。"]}
+  travel_failed: {success: ["旅行搜索未能完成。"]}
+  current_date_and_time: {success: ["{date}，{time}。"]}
+  travel_origin_destination_dates: {success: ["说明出发地、目的地和出行日期。"]}
+  travel_origin_destination: {success: ["同时说明出发城市和机场以及目的地城市和机场。"]}
+  travel_departure_date: {success: ["请以类似 2027 年 1 月 17 日的格式说明出发日期。"]}
+  travel_endpoints_required: {success: ["需要出发地和目的地的机场或城市名称。"]}
+  travel_invalid_endpoints: {success: ["请使用真实的城市或 IATA 机场代码作为出发地和目的地。"]}
+  travel_departure_invalid: {success: ["出发日期必须使用 YYYY-MM-DD 格式；航班时刻请使用未来日期。"]}
+  travel_return_invalid: {success: ["返程日期必须晚于出发日期。"]}
+  travel_adult_required: {success: ["至少需要一名成人。"]}
+  travel_cabin_stops_invalid: {success: ["舱位必须为经济舱、超级经济舱、商务舱或头等舱；最多停留次数必须为 0、1 或 2。"]}
+  travel_flights_empty: {success: ["没有符合这些条件的航班。"]}
+  travel_hotel_location_required: {success: ["酒店搜索需要城市或地点。"]}
+  travel_hotel_dates_invalid: {success: ["退房日期必须晚于入住日期。"]}
+  travel_hotels_empty: {success: ["没有符合这些条件的酒店。"]}
+  travel_past_dates: {success: ["这些航班日期已过。您指的是 {dates} 吗？"]}
+  travel_carrier_unavailable: {success: ["航司不可用"]}
+  travel_duration: {success: ["{duration} 分钟"]}
+  travel_duration_unavailable: {success: ["时长不可用"]}
+  travel_price_unavailable: {success: ["价格不可用"]}
+  travel_time_unavailable: {success: ["时间不可用"]}
+  travel_schedule: {success: ["{airport} 当地时间 {time}{offset}"]}
+  travel_flight_summary: {success: ["{carrier}；{departure}起飞；{arrival}到达；{stops}次中转；{duration}；报价{price}。"]}
+  travel_round_trip_summary: {success: ["{carrier}；去程{out_departure}至{out_arrival}；返程{back_departure}至{back_arrival}；供应商报价{price}。"]}
+  travel_round_trip_title: {success: ["Google 往返航班结果（价格可能变动）："]}
+  travel_flights_title: {success: ["Google 航班结果（价格可能变动）："]}
+  travel_resolved_route: {success: ["代表性未来日期：{date}。已解析路线：{origin}（{origin_code}）至{destination}（{destination_code}）。{results}"]}
+  travel_hotels_title: {success: ["Google 酒店结果（价格可能变动）："]}
+  travel_hotel_summary: {success: ["第{index}个：{name}；总计{total}；评分{rating}；{address}；{cancellation}。"]}
+  travel_no_rating: {success: ["评分不可用"]}
+  travel_no_address: {success: ["地址不可用"]}
+  travel_free_cancellation: {success: ["免费取消"]}
+  travel_cancellation_unknown: {success: ["取消条款不可用"]}
+  travel_unnamed_property: {success: ["未命名物业"]}
+  calendar_recurrence_daily: {success: ["每天"]}
+  calendar_recurrence_weekly: {success: ["每周"]}
+  calendar_recurrence_monthly: {success: ["每月"]}
+  calendar_no_events: {success: ["您没有安排任何事件。"]}
+  calendar_untitled: {success: ["一个事件"]}
+  calendar_event_all_day: {success: ["{day}全天，{summary}。"]}
+  calendar_event_timed: {success: ["在 {day} 的 {time}，{summary}。"]}
+  calendar_created: {success: ["已添加“{summary}”{time}，日期为 {date}{recurrence}"]}
+  calendar_created_time: {success: [" 在 {time}"]}
+  color_red: {success: ["红色"]}
+  color_green: {success: ["绿色"]}
+  color_blue: {success: ["蓝色"]}
+  color_yellow: {success: ["黄色"]}
+  color_orange: {success: ["橙色"]}
+  color_purple: {success: ["紫色"]}
+  color_pink: {success: ["粉色"]}
+  color_white: {success: ["白色"]}
+  color_warm_white: {success: ["暖白"]}
+  color_cool_white: {success: ["冷白"]}
+  color_cyan: {success: ["青色"]}
+  color_magenta: {success: ["品红"]}
+  device_on: {success: ["{target} 已开启"]}
+  device_on_brightness: {success: ["{target} 已开启，亮度 {value} %"]}
+  device_off: {success: ["{target} 已关闭"]}
+  device_toggle: {success: ["已切换{target}"]}
+  device_room_on: {success: ["已打开{area}的灯光"]}
+  device_room_on_brightness: {success: ["已将{area}的灯光打开，亮度为{value}%"]}
+  device_room_off: {success: ["已关闭{area}的灯光"]}
+  device_room_toggle: {success: ["已切换{area}的灯光"]}
+  device_room_brightness: {success: ["已将{area}的灯光设置为{value}%"]}
+  device_brightness: {success: ["已将{target}设置为{value}%"]}
+  device_color: {success: ["已将{target}设置为{color}"]}
+  device_room_color: {success: ["已将{area}的灯光设置为{color}"]}
+  light_target_ambiguous: {success: ["我找到了多个与“{target}”匹配的结果。您指的是哪盏灯、哪个房间或哪层楼？"]}
+  light_target_denied: {success: ["“{target}”无法通过语音控制。"]}
+  device_climate: {success: ["{target} 已设为 {value} 度。"], error: ["Home Assistant 已接受请求，但无法确认 {target} 的设定温度为 {value} 度。"]}
+  device_invalid_brightness: {success: ["我无法读取这个亮度百分比。"]}
+  ack_generic: {success: ["好的。"]}
+  ack_music: {success: ["正在查找。"]}
+  ack_web: {success: ["正在查找。"]}
+  daily_when_today: {success: ["今天"]}
+  daily_when_date: {success: ["在{date}那天"]}
+  daily_not_found: {success: ["你在 {when} 没有记录任何便签。"]}
+  daily_read_failed: {success: ["我无法读取你的便签 {when}。"]}
+  daily_read: {success: ["你的便签 {when}：{text}{continuation}"]}
+  calc_scientific: {success: ["{mantissa} 乘以十的 {exponent} 次方"]}
+  calc_undefined: {success: ["未定义"]}
+  calc_infinity: {success: ["无穷"]}
+  calc_negative_infinity: {success: ["负无穷"]}
+  calc_million: {success: ["{value} 百万"]}
+  calc_billion: {success: ["{value} 十亿"]}
+  calc_trillion: {success: ["{value} 万亿"]}
+  calc_date: {success: ["日历日期：{date}。"]}
+  calc_date_range: {success: ["日历范围：{start} 至 {end}。"]}
+  calc_same_day: {success: ["这是同一天。"]}
+  calc_days_between: {success: ["这两个日期之间相隔 {count} 个 {unit}。"]}
+  calc_date_of: {success: ["那一天是 {date}。"]}
+  calc_conversion: {success: ["{source} 等于 {result}。"]}
+  spotify_playing_music: {success: ["正在 Spotify 播放音乐"]}
+  sing_song_as_lyrics: {success: ["我可以给你唱一小段歌：月亮升起，街道寂静，星星在山丘上跳舞。所以跟着哼唱，让旋律静静流淌。"]}
+  spotify_playing_playlist: {success: ["正在播放你的播放列表“{name}”"]}
+  spotify_playing_artist: {success: ["正在 Spotify 上播放 {name}"]}
+  spotify_playing_track: {success: ["正在播放 {artist} 的 {name}"]}
+  spotify_missing_query: {success: ["请提供歌手和歌曲、播放列表名称，或搜索查询"]}
+  spotify_play_failed: {success: ["无法在 Spotify 上播放你的请求"]}
+  obsidian_insert_empty: {success: ["你想让我插入什么？"]}
+  obsidian_disabled: {success: ["出于安全考虑，仪表板中已禁用 Obsidian 编辑功能。"]}
+  obsidian_insert_disconnected: {success: ["Obsidian 未连接，我无法在其光标处插入文本。"]}
+  obsidian_insert_sent: {success: ["已把这段文本插入到你当前 Obsidian 笔记的光标处。"]}
+  obsidian_rename_empty: {success: ["你想把当前笔记叫什么？"]}
+  obsidian_rename_disconnected: {success: ["Obsidian 未连接，我无法重命名其当前笔记。"]}
+  obsidian_rename_sent: {success: ["已发送将当前 Obsidian 笔记重命名为“{title}”的请求。"]}
+  obsidian_delete_disconnected: {success: ["Obsidian 未连接，我无法删除其当前笔记。"]}
+  obsidian_delete_sent: {success: ["已发送删除当前 Obsidian 笔记的请求。"]}
+  obsidian_replace_empty: {success: ["选中文本要替换成什么？"]}
+  obsidian_replace_disconnected: {success: ["Obsidian 未连接，我无法替换选中的文本。"]}
+  obsidian_replace_sent: {success: ["已发送替换 Obsidian 中选中文本的请求。"]}
+  notes_list: {success: ["你有 {count} 条笔记：{titles}。"]}
+  note_read: {success: ["笔记“{title}”：{text}{continuation}"]}
+  note_continues: {success: [" （笔记继续）"]}
+  notes_search_empty: {success: ["请告诉我需要搜索的内容。"]}
+  notes_search_not_found: {success: ["我在您的笔记中未找到关于 {query} 的任何内容。"]}
+  finance_not_configured: {success: ["金融研究未配置；请在 credentials.json 中添加 serpapi_api_key。"]}
+  finance_bad_symbol: {success: ["请提供股票代码，例如 NASDAQ:TSLA。"]}
+  finance_bad_window: {success: ["请选择图表时间范围：1D、5D、1M、6M、YTD、1Y、5Y 或 MAX。"]}
+  finance_not_found: {success: ["我无法找到该股票的相关信息。"]}
+  finance_unverified_symbol: {success: ["我无法验证 {symbol} 的金融工具。"]}
+  finance_wrong_symbol: {success: ["我无法验证返回的行情是否与 {symbol} 匹配。"]}
+  finance_bad_currency: {success: ["请使用三位字母的 ISO 货币代码，例如 AUD 和 USD。"]}
+  finance_same_currency: {success: ["请选择两种不同的货币。"]}
+  finance_bad_amount: {success: ["请使用非负数值金额。"]}
+  finance_missing_rate: {success: ["我获取了 {base}/{quote}，但提供方未提供数值汇率。"]}
+  finance_empty_watchlist: {success: ["未配置金融观察列表。"]}
+  finance_watchlist_failed: {success: ["我无法获取已配置的观察列表。"]}
+  finance_watchlist_partial: {success: ["我获取了 {received} 个 {total} 观察列表符号的报价。不可用：{symbols}。"]}
+  finance_market_failed: {success: ["我无法获取广泛的市场快照。"]}
+  weather_history_missing: {success: ["{target} 在 {date} 没有记录天气历史。"]}
+  weather_history_unusable: {success: ["未找到 {date} 的可用天气数据。"]}
+  weather_history_title: {success: ["{target} 的天气历史"]}
+  weather_yesterday: {success: ["昨天"]}
+  finance_percent: {success: ["{value} 百分比"]}
+  finance_no_price: {success: ["未提供价格"]}
+  finance_quote: {success: ["{name} 以 {price} 的价格交易。"]}
+  finance_quote_exchange: {success: ["{name} 在 {exchange} 以 {price} 的价格交易。"]}
+  finance_up: {success: ["它上涨了 {amount}"]}
+  finance_down: {success: ["它下跌了 {amount}"]}
+  finance_movement_percent: {success: ["{detail}，或 {percent}。"]}
+  finance_movement: {success: ["{detail}。"]}
+  finance_moved: {success: ["它已变动 {percent}。"]}
+  finance_conversion: {success: ["{amount} {base} 大约等于 {conversion} {quote}。"]}
+  finance_timestamps: {success: ["报价时间戳：{quoted}；获取时间：{retrieved}；缓存：{cache}。"]}
+  finance_no_timestamp: {success: ["提供商未提供时间戳"]}
+  finance_cache_bypass: {success: ["请求绕过缓存"]}
+  finance_cache_allowed: {success: ["允许使用提供商缓存（最多一小时）"]}
+  temperature_missing: {success: ["抱歉，我找不到 {target} 的温度读数。"]}
+  temperature_unreadable: {success: ["我无法读取 {target} 的温度。"]}
+  temperature_current: {success: ["{target} 为 {value} {unit}"]}
+  temperature_with_target: {success: ["{target} 为 {value} {unit}，已设置为 {setpoint} {unit}"]}
+  weather_forecast: {success: ["{target} 的预报"]}
+  weather_current: {success: ["当前 {condition}"]}
+  weather_current_temperature: {success: ["当前 {condition}，温度 {temperature} {unit}"]}
+  weather_day_condition: {success: ["{day} {condition}"]}
+  weather_range: {success: ["{low} 到 {high} {unit}"]}
+  weather_high: {success: ["最高 {high} {unit}"]}
+  weather_rain_chance: {success: ["{value} 的降雨概率"]}
+  weather_today: {success: ["今天"]}
+  weather_tomorrow: {success: ["明天"]}
+  weather_celsius: {success: ["摄氏度"]}
+  weather_fahrenheit: {success: ["华氏度"]}
+  weather_unknown: {success: ["未知"]}
+  weather_clear: {success: ["晴朗"]}
+  weather_cloudy: {success: ["多云"]}
+  weather_severe: {success: ["恶劣天气"]}
+  weather_fog: {success: ["有雾"]}
+  weather_hail: {success: ["冰雹"]}
+  weather_thunder: {success: ["雷暴"]}
+  weather_partly_cloudy: {success: ["局部多云"]}
+  weather_heavy_rain: {success: ["大雨"]}
+  weather_rain: {success: ["有雨"]}
+  weather_snow: {success: ["下雪"]}
+  weather_sleet: {success: ["雨夹雪"]}
+  weather_sunny: {success: ["晴朗"]}
+  weather_windy: {success: ["有风"]}
+  research_queued: {success: ["我仍在处理之前的任务，这个已排在后面。"]}
+  research_started: {success: ["我会着手处理，完成后会通知您。"]}
+  satellite_announcement_queued: {success: ["已为 {target} 排队播报。"]}
+  timer_extended: {success: ["计时器 {timer_id} 已延长 {duration}"]}
+  timer_not_found: {error: ["未找到计时器 {timer_id}"]}
+  fallback_no_ai: {success: ["目前我只能处理受支持的本地命令。"]}
+  fallback_ai_unreachable: {success: ["暂时无法连接 AI 服务器，基础命令仍可正常使用。"]}
+  fallback_tool_unavailable: {success: ["我还没有适用于该设置的工具。"]}
+  device_locked: {success: ["已锁定 {target}"]}
+  device_unlocked: {success: ["已解锁 {target}"]}
+  device_opened: {success: ["已打开 {target}"]}
+  device_closed: {success: ["已关闭 {target}"]}
+  device_stopped: {success: ["已停止 {target}"]}
+  device_position: {success: ["{target} 已设置为 {value} 百分比开启"]}
+  device_fan_speed: {success: ["{target} 风速已设置为 {value} 百分比"]}
+  device_scene: {success: ["场景 {target} 已激活"]}
+  device_script: {success: ["正在运行 {target}"]}
+  calendar_no_calendar: {success: ["Home Assistant 中未配置任何日历。"]}
+  calendar_unreachable: {success: ["我无法访问你的日历。"]}
+  calendar_bad_date: {success: ["我无法解析这个日期——请提供 YYYY-MM-DD 格式。"]}
+  calendar_bad_time: {success: ["我无法解析这个时间——请使用 HH:MM 格式。"]}
+  calendar_bad_end_time: {success: ["我无法解析结束时间——请使用 HH:MM 格式。"]}
+  todo_added: {success: ["已把“{item}”添加到你的清单"]}
+  todo_unreachable: {success: ["我无法访问你的待办清单。"]}
+  todo_empty: {success: ["你的清单是空的。"]}
+  todo_one: {success: ["你有一个项目：{item}。"]}
+  todo_multiple: {success: ["你有 {count} 个项目：{items}。"]}
+  todo_no_pending_match: {success: ["你的清单里没有与 '{item}' 匹配的进行中项目。"]}
+  todo_not_found: {success: ["我在你的清单里找不到 '{item}'。"]}
+  todo_completed: {success: ["已勾选 '{item}'"]}
+  media_no_speakers: {success: ["我不知道该调整哪些音箱。"]}
+  media_invalid_volume: {success: ["我无法读取这个音量百分比。"]}
+  media_no_device: {success: ["我不知道该切换到哪个设备。"]}
+  media_volume_set: {success: ["{target} 音量已设为 {value}"]}
+  media_louder: {success: ["{target} 音量调大"]}
+  media_quieter: {success: ["{target} 音量调小"]}
+  media_source: {success: ["{target} 已切换到 {source}"]}
+  media_paused: {success: ["{target} 暂停"]}
+  media_resumed: {success: ["{target} 继续播放"]}
+  media_skipped: {success: ["{target} 跳过"]}
+  media_previous: {success: ["{target} 上一首"]}
+  media_muted: {success: ["{target} 静音"]}
+  media_unmuted: {success: ["{target} 取消静音"]}
+  spotify_paused: {success: ["Spotify 已暂停"]}
+  spotify_resumed: {success: ["Spotify 已继续播放"]}
+  spotify_skipped: {success: ["在 Spotify 中跳过到下一首曲目"]}
+  spotify_previous: {success: ["在 Spotify 中返回上一首曲目"]}
+  spotify_no_device: {success: ["无法控制 Spotify——未找到正在使用的设备。"]}
+  media_no_pause: {success: ["我不知道该在哪个播放器上暂停。"]}
+  media_no_resume: {success: ["我不知道该在哪个播放器上继续播放。"]}
+  media_no_skip: {success: ["我不知道该在哪个播放器上快进。"]}
+  media_no_previous: {success: ["我不知道该在哪个播放器上回退。"]}
+  media_no_louder: {success: ["我不知道该调高哪些扬声器。"]}
+  media_no_quieter: {success: ["我不知道该调低哪些扬声器。"]}
+  media_no_mute: {success: ["我不知道该静音哪些扬声器。"]}
+  notes_empty: {success: ["您还没有保存任何笔记。"]}
+  note_not_found: {success: ["我找不到关于“{title}”的笔记。"]}
+  note_read_failed: {success: ["我无法读取“{title}”笔记。"]}
+  note_already_exists: {success: ["“{title}”笔记已存在，无需添加。"]}
+  note_update_failed: {success: ["我无法更新“{title}”笔记。"]}
+  note_updated: {success: ["已添加到您现有的“{title}”笔记。"]}
+  note_save_failed: {success: ["我无法保存 {title} 笔记。"]}
+  note_saved: {success: ["已保存名为 '{title}' 的新笔记。"]}
+  note_append_empty: {success: ["没有需要追加的内容。"]}
+  note_append_failed: {success: ["我无法向 {title} 笔记追加内容。"]}
+  note_appended: {success: ["已添加到你的 {title} 笔记。"]}
+  daily_log_empty: {success: ["没有需要记录的内容。"]}
+  daily_log_failed: {success: ["我无法更新今天的笔记。"]}
+  daily_log_saved: {success: ["已记录在今天笔记的 {time}。"]}
+  fact_empty: {success: ["没有需要记住的内容。"]}
+  fact_save_failed: {success: ["我无法保存这个事实。"]}
+  fact_saved: {success: ["好的，我会记住这个。"]}
+  calculation_result: {success: ["结果是 {value}。"]}
+  calculation_divide_by_zero: {success: ["这样会除以零，没有答案。"]}
+  time: {success: ["现在是 {time}。"]}
+  date: {success: ["今天是 {date}。"]}
+  timer_started: {success: ["已启动计时器，时长为 {duration}。"]}
+  timer_cancelled: {success: ["计时器已取消。"]}
+  timer_completed: {success: ["计时器已到时。"]}
+  timer_status: {success: ["该计时器剩余 {duration}。"]}
+  timer_status_multiple: {success: ["各计时器剩余时长分别为 {durations}。"]}
+  timer_none: {success: ["没有活动计时器。"], error: ["没有活动计时器。"]}
+  timer_ambiguous: {error: ["有多个活动计时器，请指定要取消哪一个。"]}
+  timer_limit: {error: ["活动计时器过多，请先取消一个再开始新的计时器。"]}
+  timer_too_long: {error: ["计时器最长为七天。"]}
+  timer_invalid_duration: {error: ["我无法理解计时器的时长。"]}
+  light_brightness: {success: ["灯光亮度已设置为 {value} 百分比。"]}
+  climate_temperature: {success: ["温度已设置为 {value} 度。"]}
+  cover_position: {success: ["位置已设置为 {value} 百分比。"]}
+  media_volume: {success: ["音量已设置为 {value} 百分比。"]}
+  ha_unreachable: {error: ["我无法连接到 Home Assistant。"]}
+  ha_timeout: {error: ["Home Assistant 没有及时响应。"]}
+  ha_not_configured: {error: ["Home Assistant 尚未配置。"]}
+  voice_denied: {error: ["该设备不支持语音控制，未发送任何指令。"]}
+  light_on: {success: ["已发送打开灯光的指令。"]}
+  light_off: {success: ["已发送关闭灯光的指令。"]}
+  operation_failed: {error: ["抱歉，我无法完成该操作。"]}

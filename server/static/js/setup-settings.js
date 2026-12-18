@@ -1,26 +1,24 @@
-import { getJSON, postJSON, putJSON, $, el, screen, normalizeEndpointUrl, credPlaceholder,
-  renderSteps, setBranding } from './setup-common.js';
+import { getJSON, postJSON, putJSON, $, el, screen, credPlaceholder,
+  renderSteps } from './setup-common.js';
 import { clone, escapeHtml as esc, offeredTiers, matchingTier, selectedWakeword,
-  applyWakewordPreset, wakewordOptions, wakewordWarning, info, gatedNotice,
-  llmOptions, llmSelection, llmModelConfig } from './setup-models.js';
+  applyWakewordPreset, wakewordOptions, wakewordWarning, info, gatedNotice } from './setup-models.js';
+import { createPriority, applyAiPreset } from './setup-priority.js';
 import { integrationCard, wireIntegrationCard } from './setup-ha-integration.js';
 import { createLanguageSelect } from './language-select.js';
 
 // Deliberately allowlisted UI. The complete config schema remains available to
 // config.yml users; editing these controls must not reset their hidden options.
 export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
-  let models, initialModels, initialFields, initialWakeword, customAiChanged = false;
+  let models, initialModels, initialFields, initialWakeword, endpointKeys;
   let restartPending = false;
   let voiceGeneration = 0;
   let languageSaving = false, settingsSaving = false, languageSelect = null;
   let selectedTier = null, presetBaseline = null;
-  let visionEdited = false;
-  const visionDefault = llm => ['external', 'openai'].includes(llm?.backend);
   const field = (path, fallback = '') => {
     const f = state.schema.fields.find(f => f.path === path);
     return f?.value ?? f?.default ?? fallback;
   };
-  const icons = { General: '⚙️', Models: '🤖', Dashboard: '🖥️', Wakeword: '👂', Voice: '🗣️', 'Home Assistant': '🏠', 'Web Search': '🔍' };
+  const icons = { General: '⚙️', 'Audio Models': '🎙️', 'AI & Model Priority': '🧠', Dashboard: '🖥️', Wakeword: '👂', Voice: '🗣️', 'Home Assistant': '🏠', 'Information Search': '🔍' };
   const section = (name, help, body) => el(`<div class="settings-group">
     <details class="connect-section settings-card" data-section="${esc(name)}">
     <summary><span class="settings-icon" aria-hidden="true">${icons[name] || '•'}</span><span class="csname">${esc(name)}</span></summary><div class="cbody"><p class="settings-section-intro">${esc(help)}</p>${body}</div></details></div>`);
@@ -29,7 +27,7 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     <input id="cf-${path.replaceAll('.', '_')}" data-path="${path}" type="${type}" value="${esc(field(path))}"></div>`;
   const backend = domain => {
     const fallback = state.schema.default_backends?.[domain];
-    return domain === 'llm' ? llmSelection(models.llm, fallback) : models[domain]?.backend || fallback;
+    return models[domain]?.backend || fallback;
   };
   const optsFor = domain => (state.schema.backends[domain] || []).filter(b => b.offerable !== false
     && !(state.schema.variant === 'cpu' && b.gpu_only));
@@ -44,8 +42,7 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     models = clone(state.schema.models || Object.fromEntries(Object.entries(state.schema.default_backends || {})
       .map(([domain, backend]) => [domain, { backend }])));
     initialModels = JSON.stringify(models);
-    customAiChanged = false;
-    visionEdited = false;
+    endpointKeys = Object.create(null);
     restartPending = false;
     const wake = selectedWakeword(state.schema, models, field('general.wakeword'), field('general.wakeword_pattern'));
     initialWakeword = wake?.id || '';
@@ -57,7 +54,7 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     selectedTier = matched?.id || null;
     presetBaseline = null;
     config.appendChild(el(`<section class="preset-panel" aria-labelledby="preset-heading">
-      <div class="preset-heading"><div><span class="preset-kicker">YOUR SETUP</span><h3 id="preset-heading">Choose a preset</h3></div>${info('Applying a preset replaces speech and AI models, while keeping your wakeword and other settings. A faded selection means you have customised settings since choosing it.')}</div>
+      <div class="preset-heading"><div><span class="preset-kicker">YOUR SETUP</span><h3 id="preset-heading">Choose a preset</h3></div>${info('Applying a preset replaces speech and on-device AI models. Your API endpoints and wakeword are kept. A faded selection means you have customised settings since choosing it.')}</div>
       <p class="preset-intro">Pick the stack that suits your hardware. Fine-tune it below.</p>
       <div class="preset-pills" role="group" aria-label="Hardware presets">${tiers.map(t => `<button type="button" class="preset-pill" data-tier="${esc(t.id)}" aria-pressed="false"><span class="preset-pill-name">${esc(t.label.split(' — ')[0])}</span><span class="preset-pill-detail">${t.vram_class_gb ? `${t.vram_class_gb} GB` : 'No GPU'}</span></button>`).join('')}</div>
       <p class="preset-status" id="preset-description" aria-live="polite"></p><div id="preset-access"></div></section>`));
@@ -67,29 +64,17 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
       input('general.asr_language', 'Speech recognition language override', 'Leave blank for automatic detection where supported. Enter a single language name, such as French, only if your ASR backend supports it. Independent of intent languages; restart required.') +
       input('notes.path', 'Notes directory', 'A directory on the Fulloch host/container for Markdown notes. It does not need to be an Obsidian vault.')));
     const asr = optsFor('asr'), tts = optsFor('tts');
-    const llms = llmOptions(state.schema);
-    const aiCustom = ['custom', 'openai'].includes(backend('llm'));
-    const aiValue = aiCustom ? 'custom' : backend('llm');
-    config.appendChild(section('Models', 'Speech and AI models available in this image. Model changes require a restart; downloaded files are reused.', `
+    config.appendChild(section('Audio Models', 'Speech-to-text and text-to-speech models available in this image. Model changes require a restart; downloaded files are reused.', `
       <label for="sm-asr">Speech-to-text ${info('Transcribes your voice. Moonshine Base/Tiny run on CPU. The CPU image never offers GPU-only backends.')}</label>
       <select id="sm-asr">${!asr.some(b => b.backend === backend('asr')) ? preservedOption : ''}${options(asr, backend('asr'))}</select>
-      <label for="sm-ai">AI ${info('Laya handles local semantic commands; local language models also generate answers. Custom accepts an OpenAI-compatible API address, or a GGUF path on the GPU image.')}</label>
-      <select id="sm-ai">${!aiCustom && !llms.some(b => b.backend === aiValue) ? preservedOption : ''}${options(llms, aiValue)}<option value="custom"${aiCustom ? ' selected' : ''}>Custom</option></select>
-      <p class="help" id="sm-ai-notes" hidden></p>
-      <div id="sm-ai-custom"${aiCustom ? '' : ' hidden'}>
-        <label for="sm-ai-address">Model path or API address ${info('For a remote/local HTTP server enter its OpenAI-compatible URL (for example http://server:8888/v1). A custom local .gguf file requires the GPU image. Paths are on the server, not your browser device.')}</label>
-        <input id="sm-ai-address" value="${esc(backend('llm') === 'openai' ? models.llm?.base_url : aiCustom ? models.llm?.model : '')}" placeholder="http://server:8888/v1 or /path/model.gguf">
-        <div id="sm-api-fields">
-          <label for="sm-api-model">API model (optional) ${info('Leave blank for a single-model server, or enter the model identifier required by your provider.')}</label>
-          <input id="sm-api-model" value="${esc(backend('llm') === 'openai' ? models.llm?.model : '')}">
-          <label for="sm-api-key">API key (optional) ${info('Stored separately in credentials.json. Leaving blank preserves the saved key.')}</label>
-          <input id="sm-api-key" type="password" autocomplete="off" placeholder="${esc(credPlaceholder(state.schema.credentials?.llm_api_key, 'Optional'))}">
-        </div>
-      </div>
-      <label><input id="sm-image-attachments" type="checkbox">
-        Image attachments ${info('Off by default for local models. Enabling it on a supported local model loads a vision projector and uses extra memory. External endpoints must support image input. Restart to apply.')}</label>
       <label for="sm-tts">Text-to-speech ${info('Kokoro has built-in voices. Qwen and Pocket support reference-audio voice cloning.')}</label>
       <select id="sm-tts">${!tts.some(b => b.backend === backend('tts')) ? preservedOption : ''}${options(tts, backend('tts'))}</select><div id="model-access"></div>`));
+    config.appendChild(section('AI & Model Priority', 'Drag to reorder or use the arrows. Save and restart to apply changes.',
+      '<div id="ai-priority"></div><div id="ai-access"></div>'));
+    const priority = createPriority($('ai-priority'), {
+      schema: state.schema, llm: models.llm, keys: endpointKeys, status: state.status,
+      onChange(llm) { models.llm = llm; refreshAccess(); renderPreset(); },
+    });
     config.appendChild(section('Dashboard', 'Network access, HTTPS, appearance and access protection.',
       input('general.dashboard_port', 'Port', 'Port used by the dashboard. Changing it requires reconnecting at the new address.', 'number') +
       input('general.dashboard_host', 'Host', '127.0.0.1 is local only; 0.0.0.0 listens on your network. Set a password before exposing it.') + `
@@ -108,7 +93,7 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
       <button id="dashboard-update">Update instructions</button><p id="update-instructions" class="help" hidden>See <a href="https://github.com/liampetti/fulloch/releases" target="_blank" rel="noopener noreferrer">Fulloch releases</a>. Pull the new image and recreate your container with the same data volume and settings. Your data is kept.</p>
       <p id="dashboard-action-note" class="help" role="status"></p>`));
     config.appendChild(section('Wakeword', 'Choose a bundled acoustic detector. Custom names, paths, regex and tuning are config-file only.', `
-      <label for="wakeword-preset">Wakeword ${info('Hey Atticus is the default. Alexa and Hey Jarvis are local openWakeWord models, not connections to commercial voice services.')}</label>
+      <label for="wakeword-preset">Wakeword ${info('Atticus is the default. Say the name and continue directly with your command, or pause. Alexa and Hey Jarvis also run locally.')}</label>
       <select id="wakeword-preset">${wakewordOptions(state.schema, initialWakeword, !initialWakeword)}</select>
       <p id="wakeword-warning" class="help warning"></p><p id="wakeword-license" class="help"></p>`));
     config.appendChild(section('Voice', 'Choose a voice and play its sample. Custom reference audio appears only for cloning-capable TTS.', `
@@ -124,8 +109,15 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
       <input id="ha-access-token" type="password" autocomplete="off" placeholder="${esc(credPlaceholder(state.schema.credentials?.ha_token, 'Optional'))}">` +
       input('home_assistant.spotify_entity', 'Music entity', 'The Home Assistant media_player entity used for music/Spotify.') +
       input('home_assistant.calendar', 'Calendar entity', 'The Home Assistant calendar name or entity used for reminders.') + integrationCard()));
-    config.appendChild(section('Web Search', 'Optional current information through SearXNG.',
-      input('search.searxng_url', 'URL', 'A SearXNG-compatible JSON search endpoint. A general search-provider homepage is not compatible.')));
+    config.appendChild(section('Information Search', 'Optional providers for current information.',
+      input('search.searxng_url', 'SearXNG URL', 'A SearXNG JSON search endpoint. Leave blank to disable. Restart required.') + `
+      <label for="serpapi-enabled">SerpApi ${info('Uses structured results for supported lookups, reports and comparisons. Relevant queries are sent to SerpApi and can use its quota. Restart required after changing this setting.')}</label>
+      <select id="serpapi-enabled" data-path="serpapi.enabled">
+        <option value="true"${field('serpapi.enabled', true) ? ' selected' : ''}>Use when a key is configured</option>
+        <option value="false"${field('serpapi.enabled', true) ? '' : ' selected'}>Off</option>
+      </select>
+      <label for="serpapi-key">SerpApi key ${info('Stored in credentials.json. Leaving this blank keeps the existing key.')}</label>
+      <input id="serpapi-key" type="password" autocomplete="off" placeholder="${state.schema.credentials?.serpapi_api_key ? 'Key configured' : 'Optional'}">`));
     screen().appendChild(el('<div class="card settings-save"><p id="save-note" role="status"></p><div class="actions"><button id="cfg-back" class="back">Go back</button><button id="save-cfg" class="primary">Save changes</button></div></div>'));
     let savedLanguages = [...field('general.intent_languages', ['en'])];
     const languageStatus = $('intent-language-status');
@@ -163,10 +155,11 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     document.querySelectorAll('.preset-pill').forEach(button => button.addEventListener('click', async () => {
       const tier = tiers.find(t => t.id === button.dataset.tier);
       selectedTier = tier.id;
-      for (const domain of ['asr', 'tts', 'llm']) models[domain] = clone(tier.models[domain]);
-      $('sm-asr').value = backend('asr'); $('sm-tts').value = backend('tts'); $('sm-ai').value = backend('llm');
-      visionEdited = false;
-      customAiChanged = false; syncAi(); refreshWakeword(); refreshAccess(); refreshTtsLanguage();
+      for (const domain of ['asr', 'tts']) models[domain] = clone(tier.models[domain]);
+      models.llm = applyAiPreset(models.llm, tier.models.llm);
+      priority.set(models.llm);
+      $('sm-asr').value = backend('asr'); $('sm-tts').value = backend('tts');
+      refreshWakeword(); refreshAccess(); refreshTtsLanguage();
       await refreshVoices(true);
       presetBaseline = settingsSnapshot(); renderPreset();
     }));
@@ -176,19 +169,6 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
       refreshWakeword(); refreshAccess();
       if (domain === 'tts') { refreshTtsLanguage(); refreshVoices(true); }
     }));
-    $('sm-ai').addEventListener('change', () => {
-      const selected = $('sm-ai').value;
-      const model = llms.find(item => item.backend === selected);
-      visionEdited = false;
-      if (selected === 'custom') customAiChanged = true;
-      else if (model) {
-        models.llm = llmModelConfig(model);
-        customAiChanged = false;
-      }
-      syncAi(); refreshAccess();
-    });
-    ['sm-ai-address', 'sm-api-model', 'sm-api-key'].forEach(id => $(id).addEventListener('input', () => { customAiChanged = true; syncAi(); }));
-    $('sm-image-attachments').addEventListener('change', () => { visionEdited = true; });
     $('wakeword-preset').addEventListener('change', refreshWakeword);
     $('voice-sel').addEventListener('change', () => {
       $('custom-voice').hidden = $('voice-sel').value !== '__custom__';
@@ -219,9 +199,13 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     $('dashboard-theme').addEventListener('change', applyTheme);
     config.addEventListener('input', renderPreset);
     config.addEventListener('change', renderPreset);
-    syncAi(); refreshWakeword(); refreshAccess(); await refreshVoices(false);
+    refreshWakeword(); refreshAccess(); await refreshVoices(false);
     presetBaseline = settingsSnapshot(); renderPreset();
-    if (new URLSearchParams(location.search).get('section') === 'notes') {
+    if (new URLSearchParams(location.search).get('section') === 'ai') {
+      const card = $('ai-priority').closest('details');
+      card.open = true;
+      card.scrollIntoView({ block: 'center' });
+    } else if (new URLSearchParams(location.search).get('section') === 'notes') {
       document.querySelector('[data-section="General"]').open = true;
     }
   }
@@ -246,7 +230,8 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
   }
 
   function refreshAccess() {
-    $('model-access').innerHTML = gatedNotice(state.schema, models);
+    $('model-access').innerHTML = gatedNotice(state.schema, { asr: models.asr, tts: models.tts });
+    $('ai-access').innerHTML = gatedNotice(state.schema, { llm: models.llm });
     const tier = offeredTiers(state.schema).find(t => t.id === selectedTier);
     $('preset-access').innerHTML = tier ? gatedNotice(state.schema, tier.models) : '';
   }
@@ -259,22 +244,6 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     // Keep the configured value intact when switching to an unsupported model.
     const values = languages.includes(current) ? languages : [current, ...languages];
     select.innerHTML = values.map(value => `<option value="${esc(value)}"${value === current ? ' selected' : ''}>${esc(value.charAt(0).toUpperCase() + value.slice(1))}</option>`).join('');
-  }
-
-  function syncAi() {
-    const selected = $('sm-ai').value;
-    const custom = selected === 'custom';
-    const notes = llmOptions(state.schema).find(model => model.backend === selected)?.notes;
-    $('sm-ai-notes').textContent = notes || '';
-    $('sm-ai-notes').hidden = !notes;
-    $('sm-ai-custom').hidden = !custom;
-    $('sm-api-fields').hidden = /\.gguf$/i.test($('sm-ai-address').value.trim());
-    const remote = custom && !$('sm-api-fields').hidden;
-    if (!visionEdited) {
-      const configured = remote === visionDefault(models.llm) ? models.llm?.vision : undefined;
-      $('sm-image-attachments').checked = configured ?? remote;
-    }
-    setBranding(remote);
   }
 
   function refreshWakeword() {
@@ -329,33 +298,6 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     button.disabled = true;
     try {
       const next = clone(models);
-      if ($('sm-ai').value === 'custom' && customAiChanged) {
-        const address = $('sm-ai-address').value.trim();
-        if (/\.gguf$/i.test(address)) {
-          if (state.schema.variant === 'cpu') throw new Error('Custom local GGUF models require the GPU image. Enter an API address instead.');
-          const previous = next.llm?.backend === 'local' && next.llm.local_model === 'custom' ? next.llm : {};
-          next.llm = { ...previous, backend: 'local', local_model: 'custom', model: address };
-        } else {
-          if (!address) throw new Error('Enter a GGUF path or an OpenAI-compatible API address.');
-          if (address.startsWith('/')) throw new Error('A local model path must end in .gguf. Otherwise enter an HTTP(S) API address.');
-          const baseUrl = normalizeEndpointUrl(address);
-          const parsedUrl = new URL(baseUrl);
-          if (!['http:', 'https:'].includes(parsedUrl.protocol)) throw new Error('Enter an HTTP(S) API address.');
-          const previous = ['external', 'openai'].includes(next.llm?.backend) ? next.llm : {};
-          next.llm = { ...previous, backend: previous.backend || 'external', base_url: baseUrl };
-          if ($('sm-api-model').value.trim()) next.llm.model = $('sm-api-model').value.trim();
-          else delete next.llm.model;
-        }
-      }
-      const vision = $('sm-image-attachments').checked;
-      const defaultVision = visionDefault(next.llm);
-      if (vision !== (next.llm?.vision ?? defaultVision)) {
-        if (vision === defaultVision) delete next.llm.vision;
-        else {
-          next.llm ??= { backend: backend('llm') };
-          next.llm.vision = vision;
-        }
-      }
       const wake = state.schema.wakeword_presets.find(p => p.id === $('wakeword-preset').value);
       applyWakewordPreset(next, wake);
       const updates = {};
@@ -371,11 +313,17 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
       if (selectedVoice === '__custom__' && !/\.wav$/i.test(selectedReference)) throw new Error('Enter the custom WAV reference path; a matching .txt transcript must exist alongside it.');
       const voiceValue = selectedVoice === '__custom__' ? selectedReference : selectedVoice;
       if (voiceValue && voiceValue !== field('general.voice_clone')) updates['general.voice_clone'] = voiceValue;
-      let restart = JSON.stringify(next) !== initialModels;
+      let restart = JSON.stringify(next) !== initialModels || Object.keys(endpointKeys).length > 0;
       if (restart) {
-        const r = await postJSON('/setup/models', { models: next });
+        const r = await postJSON('/setup/models', { models: next, endpoint_keys: endpointKeys });
         if (!r.ok) throw new Error(JSON.stringify((await r.json()).detail || 'Could not save models'));
         models = next; initialModels = JSON.stringify(next);
+        const savedKeys = new Set(state.schema.endpoint_keys);
+        for (const [id, value] of Object.entries(endpointKeys)) {
+          if (value) savedKeys.add(id); else savedKeys.delete(id);
+          delete endpointKeys[id];
+        }
+        state.schema.endpoint_keys = [...savedKeys];
         restartPending = true;
       }
       if (Object.keys(updates).length) {
@@ -386,13 +334,19 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
         Object.assign(initialFields, updates);
         for (const f of state.schema.fields) if (f.path in updates) f.value = updates[f.path];
       }
-      for (const [key, value] of [['ha_token', $('ha-access-token').value.trim()], ['llm_api_key', $('sm-api-key').value.trim()]]) {
+      for (const [key, inputId] of [
+        ['ha_token', 'ha-access-token'], ['serpapi_api_key', 'serpapi-key'],
+      ]) {
+        const input = $(inputId);
+        const value = input.value.trim();
         if (!value) continue;
         const r = await postJSON('/setup/credential', { key, value });
         if (!r.ok) throw new Error('Could not save credential: ' + key);
+        input.value = '';
+        state.schema.credentials[key] = true;
+        input.placeholder = key === 'serpapi_api_key' ? 'Key configured' : credPlaceholder(true, 'Optional');
       }
-      $('ha-access-token').value = ''; $('sm-api-key').value = '';
-      initialWakeword = $('wakeword-preset').value; customAiChanged = false;
+      initialWakeword = $('wakeword-preset').value;
       note.textContent = restartPending ? 'Saved. Restart Fulloch to apply these changes.' : 'Saved.';
       if (restartPending) {
         const restartButton = el('<button class="primary">Restart now</button>');

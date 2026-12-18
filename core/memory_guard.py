@@ -1,9 +1,15 @@
-"""Best-effort Linux system-memory headroom checks (not GPU VRAM limits)."""
+"""Best-effort Linux system-memory monitoring and reclamation."""
 
+import ctypes
+import logging
+import sys
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 
 GIB = 1024 ** 3
+MIB = 1024 ** 2
+logger = logging.getLogger(__name__)
 
 
 def _read(path: Path) -> str:
@@ -78,3 +84,44 @@ def snapshot(root: Path = Path("/sys/fs/cgroup"), proc: Path = Path("/proc")) ->
     except (KeyError, ValueError, IndexError):
         available = None
     return MemorySnapshot(min(limits) if limits else None, usage, available, oom_kills)
+
+
+def process_rss(proc: Path = Path("/proc")) -> int | None:
+    """Return this process's resident bytes, excluding model subprocesses."""
+    for line in _read(proc / "self/status").splitlines():
+        if line.startswith("VmRSS:"):
+            kib = _number(line.removeprefix("VmRSS:").removesuffix("kB").strip())
+            return kib * 1024 if kib is not None else None
+    return None
+
+
+def start_process_memory_monitor() -> threading.Event:
+    """Periodically return free glibc pages and report app and system headroom."""
+    stop = threading.Event()
+    if sys.platform != "linux":
+        return stop
+    try:
+        trim = ctypes.CDLL(None).malloc_trim
+        trim.argtypes = [ctypes.c_size_t]
+        trim.restype = ctypes.c_int
+    except (AttributeError, OSError):
+        trim = None
+
+    def monitor() -> None:
+        while not stop.wait(120):
+            before = process_rss() if trim is not None else None
+            if trim is not None:
+                trim(0)
+            after = process_rss()
+            current = snapshot()
+            logger.info(
+                "App RAM (MiB): rss=%s before_trim=%s cgroup_usage=%s cgroup_limit=%s "
+                "host_available=%s cgroup_oom_kills=%s",
+                *(value // MIB if value is not None else None for value in (
+                    after, before, current.usage, current.limit, current.available,
+                )),
+                current.oom_kills,
+            )
+
+    threading.Thread(target=monitor, name="process-memory-monitor", daemon=True).start()
+    return stop

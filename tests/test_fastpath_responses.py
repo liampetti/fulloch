@@ -19,9 +19,12 @@ from utils.hassil_fastpath import MatchMetadata
 ROOT = Path(__file__).resolve().parents[1] / "data" / "intents"
 
 
-@pytest.mark.parametrize("language", ["en", "fr", "de", "es"])
+@pytest.mark.parametrize("language", ["en", "fr", "de", "es", "it", "pt", "nl", "ja", "ko", "ru", "zh-CN"])
 def test_tracked_resources_load_and_keep_outcomes_separate(language):
     responses = load_responses(ROOT, language)
+    assert {k: set(v) for k, v in responses.items()} == {
+        k: set(v) for k, v in load_responses(ROOT, "en").items()
+    }
     assert render_response(responses, "time", "success", {"time": "10:00"})
     assert render_response(responses, "time", "error", {"time": "10:00"}) is None
     assert render_response(responses, "operation_failed", "success", {}) is None
@@ -82,6 +85,16 @@ def test_duration_formatting_uses_locale_plural_and_retains_remainder(language, 
     assert format_local_duration(62, language) == expected
 
 
+@pytest.mark.parametrize("language,units", [
+    ("nl", ("uur", "minuut", "seconde")), ("zh-CN", ("小时", "分钟", "秒")),
+    ("ja", ("時間", "分", "秒")), ("ko", ("시간", "분", "초")),
+])
+def test_timer_units_do_not_fall_back_to_english(language, units):
+    duration = format_local_duration(3661, language)
+    assert all(unit in duration for unit in units)
+    assert units[-1] in format_local_duration(0, language)
+
+
 @pytest.mark.parametrize("seconds", [-1, 0.5, True, "60"])
 def test_duration_formatting_rejects_invalid_values(seconds):
     with pytest.raises(ValueError):
@@ -127,7 +140,7 @@ def test_select_response_uses_verified_timer_values():
     (_match("de", "HassStartTimer"), OperationOutcome(True, "timer_started", {"duration_seconds": 60}), True),
     (_match("de", "HassStartTimer"), OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 0}), True),
     (_match("de", "HassStartTimer"), OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 60}), False),
-    (_match("it", "HassStartTimer"), OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 60}), True),
+    (_match("sv", "HassStartTimer"), OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 60}), True),
     (_match("de", "HassStartTimer"), None, True),
     (None, OperationOutcome(True, "timer_started", {"timer_id": "timer_1", "duration_seconds": 60}), True),
 ])

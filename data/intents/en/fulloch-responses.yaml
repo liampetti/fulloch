@@ -224,6 +224,7 @@ responses:
   agent_compose_failed: {success: ["I couldn't compose the final answer."]}
   agent_translation_unavailable: {success: ["I couldn't provide that response in the requested language."]}
   agent_live_lookup_unavailable: {success: ["I couldn't verify that information with the available tools."]}
+  agent_sports_score_unverified: {success: ["I couldn't verify that score. For the latest result, check the league's official scoreboard or the team's match centre."]}
   agent_no_progress: {success: ["I couldn't make progress after one correction; the current plan repeated without a new result."]}
   agent_failed: {success: ["Sorry, I couldn't finish that."]}
   agent_research_unavailable: {success: ["Background research is unavailable right now; I haven't queued an investigation."]}
@@ -393,7 +394,12 @@ responses:
   device_room_brightness: {success: ["Lights in {area} at {value} percent"]}
   device_brightness: {success: ["{target} at {value} percent"]}
   device_color: {success: ["{target} set to {color}"]}
-  device_climate: {success: ["{target} set to {value} degrees"]}
+  device_room_color: {success: ["Lights in {area} set to {color}"]}
+  light_target_ambiguous: {success: ['I found more than one match for "{target}". Which light, room, or floor did you mean?']}
+  light_target_denied: {success: ['"{target}" isn’t available for voice control.']}
+  device_climate:
+    success: ["{target} set to {value} degrees"]
+    error: ["Home Assistant accepted the request, but I couldn't confirm the {value}-degree setpoint for {target}."]
   device_invalid_brightness: {success: ["I couldn't read that brightness percentage."]}
   ack_generic: {success: ["Okay."]}
   ack_music: {success: ["Finding that."]}

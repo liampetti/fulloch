@@ -55,6 +55,7 @@ class ParakeetLiveWorker:
 
     def __init__(self, model):
         self.model = model
+        self.inference_lock = threading.Lock()
         self._frames = queue.Queue(maxsize=64)
         self._events = queue.Queue(maxsize=16)
         self._buffers = defaultdict(deque)
@@ -232,7 +233,7 @@ class ParakeetLiveWorker:
 
     def _transcribe(self, pcm) -> tuple[str, float]:
         started = time.monotonic()
-        with InferenceWatchdog("Parakeet live ASR transcription"):
+        with self.inference_lock, InferenceWatchdog("Parakeet live ASR transcription"):
             results = self.model.transcribe(
                 [pcm], batch_size=1, return_hypotheses=True, verbose=False
             )
@@ -362,12 +363,32 @@ class ParakeetASRPipelineWrapper:
     def __init__(self, model):
         self.model = model
         self.live_worker = ParakeetLiveWorker(model)
+        self._normal_decoding = None
         self.context = ""
         # NeMo's boosting tree changes the shared decoder, so temporarily
         # dropping the bias for bare-wakeword verification is not safe while
         # the live worker may be transcribing.
         self.supports_context_unbias = False
         self.last_transcribe_seconds = None
+
+    def set_learning_phrases(self, phrases: tuple[str, ...]) -> None:
+        """Change the shared NeMo decoder only between transcriptions.
+
+        Restore the actual pre-lesson strategy, including the unboosted
+        default (set_context_phrases([]) by itself is a no-op).
+        """
+        with self.live_worker.inference_lock:
+            if phrases:
+                if self._normal_decoding is None:
+                    self._normal_decoding = deepcopy(self.model.cfg.decoding)
+                try:
+                    self.set_context_phrases(list(phrases))
+                    return
+                except Exception:
+                    logger.exception("Lesson phrase boosting unavailable; restoring normal decoding")
+            if self._normal_decoding is not None:
+                self.model.change_decoding_strategy(self._normal_decoding, verbose=False)
+                self._normal_decoding = None
 
     def set_context_phrases(self, phrases: list[str]) -> None:
         """Bias NeMo's TDT decoder toward a small, fixed phrase list."""
@@ -429,7 +450,7 @@ class ParakeetASRPipelineWrapper:
                 self.last_transcribe_seconds = audio.transcribe_seconds
                 return {"text": audio.text}
             started = time.monotonic()
-            with InferenceWatchdog("Parakeet ASR transcription"):
+            with self.live_worker.inference_lock, InferenceWatchdog("Parakeet ASR transcription"):
                 results = self.model.transcribe(
                     [np.asarray(audio, dtype=np.float32)],
                     batch_size=1,

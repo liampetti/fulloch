@@ -433,6 +433,14 @@ def test_external_information_no_results_signals_clearly(monkeypatch):
     assert "do not save this as a note" in out
 
 
+def test_blank_endpoint_disables_search_without_a_network_call(monkeypatch):
+    from tools.tool_registry import tool_registry
+
+    monkeypatch.setattr(search_web, "SEARXNG_URL", "")
+    assert not tool_registry.is_available("external_information")
+    assert search_web.external_information("today's news").thinking_status == "unavailable"
+
+
 def test_external_information_includes_snippets(monkeypatch):
     monkeypatch.setattr(
         search_web,

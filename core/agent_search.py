@@ -1,13 +1,17 @@
 """Invocation-local search summaries; no dispatch or conversation-history ownership."""
 
 import re
+from dataclasses import replace
+from datetime import date, timedelta
 
 from utils.intents import StepKind, StepResult
+from utils.local_time import extract_dates
 
 PROMPT_STRIP_CHARS = " ,.!?;:"
 _SUMMARY_REFUSAL = re.compile(
     r"^(?:i(?:'m|’m| am) (?:not able|unable) to answer|"
-    r"i (?:can't|cannot|couldn't|could not) (?:answer|summari[sz]e))\b",
+    r"i (?:can['’]t|cannot|couldn['’]t|could not) (?:answer|summari[sz]e|verify)|"
+    r"the snippets (?:don['’]t|do not) answer this)\b",
     re.IGNORECASE,
 )
 
@@ -36,6 +40,39 @@ def last_user_question(history: list) -> str | None:
         if message.get("role") == "user" and (content := message.get("content", "").strip()):
             return content
     return None
+
+
+def dated_score_search(step: StepResult, question: str, window: str | None, today: date) -> StepResult:
+    """Keep only dated score excerpts for the requested window."""
+    if window == "yesterday":
+        target = (today - timedelta(days=1)).isoformat()
+    elif window in (None, "today", "live", "latest"):
+        target = today.isoformat()
+    else:
+        target = window
+    outcome = dict(step.outcome or {})
+    evidence = dict(outcome.get("evidence", {}))
+    sources = evidence.get("sources", [])
+    excerpts = []
+    selected = []
+    for source in sources:
+        if not isinstance(source, dict) or not isinstance(text := source.get("evidence"), str):
+            continue
+        dates = extract_dates(text)
+        matches = any(day <= target for day in dates) if window == "latest" else target in dates
+        if not matches or (window == "live" and not re.search(r"\b(?:live|in progress)\b", text, re.I)):
+            continue
+        excerpts.append(text)
+        selected.append(source)
+    day_context = f"Requested match date: {target}." if window != "latest" else f"Results as of {target}."
+    topic = evidence.get("query")
+    context = f"\nSearch topic: {topic}" if isinstance(topic, str) and topic != question else ""
+    payload = f"User question: {question}{context}\n{day_context}\n\n" + "\n\n".join(excerpts) if excerpts else ""
+    artifact = {**step.artifact, "sources": selected} if step.artifact and selected else None
+    if not selected:
+        outcome.update(status="rejected", scope="No web excerpt covered the requested match date.")
+    outcome.update(evidence={**evidence, "sources": selected}, artifact=artifact)
+    return replace(step, text=payload, artifact=artifact, outcome=outcome)
 
 
 class TurnSearch:

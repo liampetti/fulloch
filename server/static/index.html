@@ -31,6 +31,12 @@
   <symbol id="i-docs" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v5h4M9 12h6M9 16h6"/></symbol>
   <symbol id="i-sat" viewBox="0 0 24 24"><path d="M12 20v-5M8 20h8M8.5 11.5a5 5 0 0 1 7 0M5.5 8.5a9 9 0 0 1 13 0"/><circle cx="12" cy="14" r="1"/></symbol>
   <symbol id="i-phone" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M10 18h4"/></symbol>
+  <symbol id="i-waveshare" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M6 12h3l2-5 2 10 2-5h3"/></symbol>
+  <symbol id="i-respeaker" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="3"/><circle cx="6" cy="12" r="1"/><circle cx="18" cy="12" r="1"/><path d="M10 9h4v6h-4z"/></symbol>
+  <symbol id="i-android" viewBox="0 0 24 24"><path d="M2 17a10 10 0 0 1 20 0zM7 8 5 4m12 4 2-4M8 13h.1m7.9 0h.1"/></symbol>
+  <symbol id="i-iphone" viewBox="0 0 24 24"><rect x="5.5" y="2" width="13" height="20" rx="3.5"/><path d="M10.5 5h3M10 19h4"/></symbol>
+  <symbol id="i-browser" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20M6 6.5h.1m3 0h.1"/></symbol>
+  <symbol id="i-headless" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/></symbol>
   <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></symbol>
@@ -85,23 +91,16 @@
       <div class="name" id="brand-name">Fulloch</div>
       <div class="sub" id="brand-sub">fully-local home assistant</div>
     </div>
-    <button id="llm-alert" type="button" hidden aria-label="Remote language model unreachable"
-            title="Remote language model unreachable — running in regex / fast-path mode only. Check the OpenAI endpoint and model in settings. Click to show details.">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
-    </button>
     <div id="status" role="status" title="Connecting">
-      <span id="status-dot" aria-hidden="true"></span>
+      <button id="model-status" type="button" aria-haspopup="true" aria-expanded="false"
+              aria-label="Model status" title="Click for model status">
+        <span id="status-dot" aria-hidden="true"></span>
+        <span id="model-label" hidden></span>
+      </button>
       <span id="status-text" class="visually-hidden">Connecting</span>
+      <div id="model-popover" aria-label="Model status" hidden></div>
     </div>
   </header>
-
-  <div id="llm-banner" class="llm-banner" role="alert" hidden>
-    <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M1 21h22L12 2 1 21zm12-3h-2v-2h2v2zm0-4h-2v-4h2v4z"/></svg>
-    <span>Remote language model unreachable — running in regex / fast-path mode only. Check the OpenAI endpoint and model in settings.</span>
-    <button id="llm-banner-min" type="button" aria-label="Minimise warning" title="Minimise warning">
-      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19 13H5v-2h14v2z"/></svg>
-    </button>
-  </div>
 
   <div id="busy-banner" class="busy-banner" role="status" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 11h-2V7h2v6zm0 4h-2v-2h2v2z"/></svg>
@@ -131,11 +130,15 @@
       <div class="chat-inner">
         <h1 id="chat-title" tabindex="-1">New chat</h1>
         <p id="exclusive-chat-notice" role="status" hidden></p>
+        <p id="learning-voice-notice" role="status" hidden>With the current speech models, lessons run as text-only practice.</p>
         <div id="learn-cards" hidden>
           <section class="learn-card" aria-labelledby="learn-session-title">
+            <button id="learn-details" class="satellite-action quiet" type="button" aria-expanded="false"
+                    aria-controls="learn-state sticker-suggestion sticker-goal sticker-recent">Details</button>
             <h2 id="learn-session-title">Language practice</h2>
             <p id="learn-settings"></p>
             <p id="learn-state"></p>
+            <p id="sticker-suggestion" hidden></p>
             <div class="learn-actions">
               <button id="learn-mic" class="satellite-action" type="button">Mute microphone</button>
               <button id="learn-retry" class="satellite-action" type="button" hidden>Retry prompt</button>
@@ -144,11 +147,20 @@
             <p id="learn-status" role="status"></p>
           </section>
           <section class="learn-card" aria-labelledby="learn-progress-title">
-            <h2 id="learn-progress-title">Progress</h2>
+            <div class="sticker-heading">
+              <h2 id="learn-progress-title">Progress</h2>
+              <span id="sticker-rank" class="sticker-tag" hidden></span>
+            </div>
             <p id="learn-progress"></p>
+            <div id="sticker-progress" hidden>
+              <div id="sticker-goal"></div>
+              <div id="sticker-recent"></div>
+              <button id="sticker-open" class="satellite-action quiet" type="button" aria-haspopup="dialog">My sticker book</button>
+            </div>
           </section>
         </div>
         <div id="messages"></div>
+        <div id="sticker-notice" role="status" aria-atomic="true"></div>
         <p id="conversation-status" class="conversation-status" role="status" hidden></p>
       </div>
     </section>
@@ -319,34 +331,54 @@
 </div>
 <dialog id="learn-setup" class="location-picker learn-setup" aria-labelledby="learn-setup-title">
   <h2 id="learn-setup-title">Practise a language</h2>
+  <button id="learn-switch" class="satellite-action quiet" type="button">Continue a saved lesson</button>
+  <div id="learn-saved" hidden>
+    <div id="learn-sessions"></div>
+    <button id="learn-more" class="satellite-action quiet" type="button" hidden>More lessons</button>
+  </div>
   <form id="learn-form">
     <label>Primary language
-      <select name="primary" required>
-        <option value="">Choose a language</option><option value="en">English</option>
-        <option value="de">German</option><option value="fr">French</option>
-      </select>
+      <select name="primary" required></select>
     </label>
     <label>Learning language
-      <select name="target" required>
-        <option value="">Choose a language</option><option value="en">English</option>
-        <option value="de">German</option><option value="fr">French</option>
-      </select>
+      <select name="target" required></select>
     </label>
     <label>Level
       <select name="level"><option value="beginner">Beginner</option>
         <option value="intermediate">Intermediate</option><option value="advanced">Advanced</option></select>
     </label>
+    <label id="learn-scene" hidden>Scenario
+      <select name="scenario" disabled>
+        <option value="cafe">Café</option><option value="bakery">Bakery</option>
+        <option value="train">Train station</option><option value="hotel">Hotel</option>
+        <option value="shopping">Shopping</option><option value="directions">Directions</option>
+        <option value="restaurant">Restaurant</option><option value="airport">Airport</option>
+      </select>
+    </label>
     <label>Correction style
       <select name="correction"><option value="important">Important mistakes</option>
         <option value="requested">Only when asked</option></select>
     </label>
-    <p>Learning mode temporarily disables other voice satellites and chat in other browser sessions until the learning session ends.</p>
-    <p id="learn-setup-status" role="status"></p>
-    <div class="learn-actions">
-      <button id="learn-cancel" class="satellite-action quiet" type="button">Cancel</button>
-      <button id="learn-continue" class="satellite-action" type="submit">Continue</button>
-    </div>
   </form>
+  <p>Learning mode temporarily disables other voice satellites and chat in other browser sessions until the learning session ends.</p>
+  <p id="learn-setup-status" role="status"></p>
+  <div class="learn-actions">
+    <button id="sticker-browse" type="button" aria-haspopup="dialog">My sticker book</button>
+    <button id="learn-cancel" class="satellite-action quiet" type="button">Cancel</button>
+    <button id="learn-continue" class="satellite-action" type="submit" form="learn-form">Start new lesson</button>
+  </div>
+</dialog>
+<dialog id="sticker-book" aria-labelledby="sticker-title">
+  <div class="sticker-heading">
+    <h2 id="sticker-title">My sticker book</h2>
+    <button id="sticker-close" class="satellite-action quiet" type="button" autofocus>Close</button>
+  </div>
+  <div class="sticker-heading">
+    <select id="sticker-target" aria-label="Sticker language"></select>
+    <span id="sticker-count" class="sticker-tag"></span>
+  </div>
+  <div id="sticker-detail" aria-live="polite"></div>
+  <div id="sticker-groups"></div>
 </dialog>
 <dialog id="location-picker" class="location-picker" aria-labelledby="location-heading" closedby="any">
   <h2 id="location-heading">Device location</h2>

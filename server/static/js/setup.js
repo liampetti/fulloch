@@ -25,9 +25,9 @@ const state = {
   tierChosen: false, curStep: 0, cameViaWizard: false,
   sel: {
     tier: 'pro', models: null,
-    wakeword: 'hey atticus', wakeword_pattern: '', wakeword_id: '', voice_clone: '',
+    wakeword: 'atticus', wakeword_pattern: '', wakeword_id: '', voice_clone: '',
     intent_languages: ['en'], tts_language: 'english', tts_language_manual: false,
-    openai: { base_url: '', model: '', api_key: '' },
+    endpointKeys: Object.create(null),
     ha: { url: '', token: '' }, search_url: '', clear_integrations: false,
   },
 };
@@ -87,7 +87,9 @@ async function boot() {
   const languagesF = state.schema.fields.find(f => f.path === 'general.intent_languages');
   sel.intent_languages = [...(languagesF?.value || languagesF?.default || ['en'])];
   const ttsLanguageF = state.schema.fields.find(f => f.path === 'general.tts_language');
-  if (state.schema.models && ttsLanguageF?.set && ttsLanguageF.value) {
+  // The seed includes an acoustic wakeword before a hardware tier is chosen.
+  const hasStack = ['asr', 'tts', 'llm'].some(key => state.schema.models?.[key]);
+  if (hasStack && ttsLanguageF?.set && ttsLanguageF.value) {
     sel.tts_language = ttsLanguageF.value;
     sel.tts_language_manual = true;
   }
@@ -98,17 +100,13 @@ async function boot() {
   if (searchUrl && searchUrl.value) sel.search_url = searchUrl.value;
   // Only an exact preset match gets a tier card. A backend-only match would
   // discard custom paths, context sizes, or remote endpoint options on save.
-  if (state.schema.models) {
+  if (hasStack) {
     sel.models = JSON.parse(JSON.stringify(state.schema.models));
     const matched = matchingTier(state.schema, sel.models);
     sel.tier = matched ? matched.id : 'custom';
     state.tierChosen = true;
-    if (sel.models.llm && (sel.models.llm.backend === 'openai' || sel.models.llm.backend === 'external')) {
-      sel.openai.base_url = sel.models.llm.base_url || '';
-      sel.openai.model = sel.models.llm.model || '';
-    }
   }
-  sel.wakeword_id = selectedWakeword(state.schema, sel.models, sel.wakeword, sel.wakeword_pattern)?.id || '';
+  sel.wakeword_id = selectedWakeword(state.schema, state.schema.models, sel.wakeword, sel.wakeword_pattern)?.id || '';
   stepBrain();
 }
 

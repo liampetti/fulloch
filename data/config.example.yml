@@ -11,8 +11,8 @@
 
 # === General ================================================================
 general:
-  wakeword: "hey atticus"        # also the fallback if wakeword_pattern fails to compile
-  # wakeword_pattern: '\b(?:hey|hay|hi)\W+[ao][dtl]{1,2}i?c\W*u[sz]\b'  # auto-built from wakeword when blank
+  wakeword: "atticus"            # also the fallback if wakeword_pattern fails to compile
+  wakeword_pattern: '\b(?:[ao][dtl]{1,2}i?c\W*u[sz]|anikas|anakin|anne\s+case|addiciss)\b'  # auto-built from wakeword when blank
   intent_languages: ["en"]       # e.g. ["en", "fr", "de"]
   asr_language: null              # Optional single-language override, e.g. "French"; restart required.
   # Leave unset for automatic detection where the selected ASR supports it.
@@ -54,6 +54,7 @@ general:
   dashboard_show_turn_details: false # expand agent-loop and inference details for every dashboard turn.
   dashboard_port: 8765
   dashboard_host: "127.0.0.1"     # 0.0.0.0 to expose to LAN (set a dashboard password first).
+  # dashboard_discovery_url: "https://fulloch.local:8765" # Optional override for the auto-announced LAN IP and port.
   integration_api_enabled: true   # token-authenticated HTTP API for the Home Assistant integration.
   integration_api_port: 8766      # plain HTTP; uses dashboard_host as its bind address.
   mobile_http_enabled: false      # HTTP for mobile app connections, disabled by default.
@@ -62,19 +63,28 @@ general:
   # dashboard_ssl_certfile: "./data/certs/dashboard.crt" # Optional; enable HTTPS for the dashboard and Obsidian plugin. 
   # dashboard_ssl_keyfile:  "./data/certs/dashboard.key" # Use a valid OS-trusted certificate (not self-signed) or create a local CA.
 
-# === Experimental ===========================================================
-experimental:
+# === Language Learning ======================================================
+language_learning:
   # Set to true and restart Fulloch to show Learn in the dashboard sidebar.
   # Practise English, German, or French by typing or with a supported voice setup.
   # Saved practice conversations remain readable while Learn is off.
-  learn_enabled: false
+  enabled: false
 
 # === Models =================================================================
-# Omit the block to use the stack defaults. The wizard writes this block from
-# the chosen tier. The language model is `local` (a bundled GGUF), `external`
+# Omit individual backends to use the stack defaults. The wizard adds the
+# chosen tier. The language model is `local` (a bundled GGUF), `external`
 # (an OpenAI-compatible server), or `none` (fully local regex-only commands).
 #
-# models:
+models:
+  wakeword:
+    backend: openwakeword
+    model: "data/models/wakeword/atticus_v0.9.onnx"
+    threshold: 0.875           # Lower for higher recall; may increase false candidates
+    smoothing_frames: 3        # Average three consecutive 80 ms scores
+    cooldown_ms: 1500          # Wait between successive wakeword activations
+    # verify_asr: true         # Optional explicit override. Without it, Moonshine
+                               # Base/Tiny and Parakeet ONNX trust the acoustic gate;
+                               # other ASRs verify the transcript. ASR-only mode always gates.
 #   asr:
 #     backend: qwen              # Qwen3 1.7B PyTorch (default GPU)
 #     # parakeet                 # NVIDIA Parakeet TDT 0.6B (GPU)
@@ -107,7 +117,7 @@ experimental:
 #     # pocket-tts-gguf          # Pocket TTS Q8_0 GGUF (GPU English voice clone)
 #     # qwen-small               # Qwen3 0.6B PyTorch (GPU)
 #     # kokoro-onnx              # Kokoro 82M (CPU built-in voices)
-#     # pocket-tts-onnx          # Pocket TTS ONNX (default CPU; experimental one-shot WAV voice clone)
+#     # pocket-tts-onnx          # Pocket TTS ONNX (default CPU; one-shot WAV voice clone)
 #   llm:
 #     backend: local             # local | external | laya | none (regex-only commands)
 #     local_model: qwen          # Qwen3.5 9B MTP
@@ -135,22 +145,30 @@ experimental:
 #     # flash_attn: true        # On by default with quantized KV caches. Set false to use the f16 cache.
 #     # base_url: "http://localhost:8888/v1" # Required when backend: external; llama.cpp server, vLLM, Ollama, or hosted API. Use the /v1 endpoint for OpenAI-compatible servers.
 #     # model: ""                 # Optional; blank uses a single-model server's default.
-#     # connect_timeout: 0.4      # Optional; seconds to wait for a TCP connection to the external server. 0 disables.  
-#     # read_timeout: 60          # Optional; seconds to wait for a response from the external server. 0 disables.
+#     # connect_timeout: 0.4      # Optional; seconds to wait for a TCP connection to the external server.
+#     # read_timeout: 30          # Optional; seconds to wait between reads from the external server.
 #
-#   wakeword:
-#     backend: openwakeword
-#     model: "data/models/wakeword/hey_atticus_v0.7.onnx"
-#     threshold: 0.9            # Lower for higher recall; may increase false candidates
-#     smoothing_frames: 1       # Add frames to reduce false activations
-#     cooldown_ms: 1500         # How long to wait between successive wakeword activations
-#     # verify_asr: true        # Optional explicit override. Without it, Moonshine
-#                               # Base/Tiny and Parakeet ONNX trust the acoustic gate;
-#                               # other ASRs verify the transcript. ASR-only mode always gates.
-#
-# External LLM (llama.cpp server / vLLM / Ollama / hosted API):
+# Alternatively, use a priority list (Settings > AI & Model Priority).
+# Fast Commands always run first. Keep API keys in credentials.json, keyed
+# by entry ID and address. See TECHNICAL_DETAILS.md > Model cascade.
 #   llm:
-#     backend: external
+#     priority:
+#       - id: home
+#         backend: external
+#         base_url: http://192.168.1.20:8080/v1
+#         model: strata
+#         health_interval: 30    # Seconds between background checks (10–3600).
+#       - id: gpu                # One warm local model on the GPU image only.
+#         backend: local
+#         local_model: ornith
+#       - id: backup
+#         backend: external
+#         base_url: http://192.168.1.30:11434/v1
+#         model: gemma
+#         vision: false
+#         enabled: false         # Retain settings without loading or checking.
+#       - id: commands
+#         backend: laya          # Optional CPU commands, always last.
 
 
 # === Deliberate Thinking ====================================================
@@ -172,6 +190,9 @@ thinking:
 # fixed, bounded Google Flights/Hotels searches in AUD and never books.
 # Finance research is available when serpapi_api_key is present. It uses
 # Google Finance data through SerpApi; data may be delayed and is not trading advice.
+# Dated Google Sports scores are also available in conversation and Deep Think
+# with this key. Score queries go to SerpApi and use uncached requests that count
+# toward the SerpApi quota.
 # finance:
 #   watchlist:                     # Symbols with exchanges avoid ambiguity.
 #     - "AAPL:NASDAQ"
@@ -230,4 +251,9 @@ thinking:
 # === Search (SearXNG) ======================================================
 search:
   searxng_url: "http://localhost:8080/search"
+  # Omit the URL to disable SearXNG.
   # News briefings use general.timezone to include global, regional, and local sources.
+# SerpApi tools are available when serpapi_api_key is set in credentials.json
+# or SERPAPI_API_KEY is set in the environment. To turn them all off:
+# serpapi:
+#   enabled: false

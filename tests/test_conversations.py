@@ -1,5 +1,7 @@
 """Durable conversation and dashboard management regression tests."""
 
+import json
+import sqlite3
 import threading
 import time
 from types import SimpleNamespace
@@ -41,6 +43,91 @@ def test_store_persists_snapshots_search_and_restores_context(tmp_path, monkeypa
     assert reopened.delete(first["id"])
     assert not reopened.delete(first["id"])
     assert reopened.load(first["id"]) is None
+
+
+def test_saved_lessons_page_across_languages_without_including_ordinary_chats(tmp_path):
+    path = tmp_path / "practice.sqlite3"
+    store = ConversationStore(path)
+    ids = []
+    for target in ("de", "ja", "nl"):
+        store.start_new([], learning={
+            "settings": {"level": "beginner", "primary": "en", "target": target},
+            "task": "", "completed": 0,
+        })
+        ids.append(store.chat_id())
+    store.start_new([])
+    store = ConversationStore(path)
+    first = store.lessons(0, limit=2)
+    assert first["next_offset"] == 2
+    last = store.lessons(first["next_offset"], limit=2)
+    assert last["next_offset"] is None
+    lessons = first["lessons"] + last["lessons"]
+    assert [lesson["id"] for lesson in lessons] == ids[::-1]
+    assert [lesson["settings"]["target"] for lesson in lessons] == ["nl", "ja", "de"]
+    assert store.delete(ids[1])
+    assert len(store.lessons(0)["lessons"]) == 2
+
+
+def test_learning_profile_migrates_without_backfill_and_commits_once(tmp_path, monkeypatch):
+    path = tmp_path / "practice.sqlite3"
+    store = ConversationStore(path)
+    settings = {"level": "beginner", "primary": "en", "target": "de"}
+    old = {"settings": settings, "task": "Guten Tag!", "completed": 18}
+    store.start_new([], learning=old)
+    chat = store.chat_id()
+    with sqlite3.connect(path) as db:
+        db.executescript("DROP TABLE learner_profiles; DROP TABLE learning_awards; DROP TABLE learning_phrases;")
+    store = ConversationStore(path)
+    assert store.learning(chat) == old
+    assert store.stickers("de")["count"] == 0
+    new = {**old, "turn_number": 1, "completed": 19, "task": "Danke schön!"}
+    events = [{"role": "user", "input_mode": "voice", "ts": 100, "content": "Guten Tag"},
+              {"role": "assistant", "ts": 101, "content": "Danke schön!"}]
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "_index", MagicMock(side_effect=sqlite3.OperationalError("disk full")))
+        with pytest.raises(sqlite3.OperationalError):
+            store.append_learning(chat, events, new, outcome="success")
+    assert store.learning(chat) == old
+    assert store.stickers("de")["count"] == 0
+    assert not store.active()[0]
+    _, awards = store.append_learning(chat, events, new, outcome="success")
+    assert set(awards) == {"fulloch-headset", "music-bubble"}
+    with pytest.raises(ValueError):
+        store.append_learning(chat, events, new, outcome="success")
+    assert store.active()[0] == events
+    assert store.delete(chat)
+    store = ConversationStore(path)
+    assert store.learning(chat) is None
+    assert store.stickers("de")["count"] == 2
+    assert store.stickers("fr")["count"] == 0
+    assert next(s for s in store.stickers("de", full=True)["items"] if s["id"] == "sprout")["current"] == 1
+
+
+def test_migration_uses_last_query_from_saved_and_live_transcripts(tmp_path):
+    path = tmp_path / "conversations.sqlite3"
+    with sqlite3.connect(path) as db:
+        db.executescript("""
+            CREATE TABLE snapshots (
+                id TEXT PRIMARY KEY, created REAL NOT NULL, events TEXT NOT NULL, context TEXT NOT NULL
+            );
+            CREATE TABLE active_events (id INTEGER PRIMARY KEY, event TEXT NOT NULL);
+            CREATE TABLE active_chat (id INTEGER PRIMARY KEY, chat_id TEXT NOT NULL);
+            INSERT INTO active_chat VALUES (1, 'active');
+        """)
+        db.executemany("INSERT INTO snapshots VALUES (?, ?, ?, '[]')", [
+            ("older", 100, json.dumps([{"role": "user", "ts": 250}, {"role": "assistant", "ts": 450}])),
+            ("newer", 200, json.dumps([{"role": "user", "ts": 200}, {"role": "user", "busy": True, "ts": 500}])),
+            ("draft", 400, "[]"),
+        ])
+        db.execute("INSERT INTO active_events(event) VALUES (?)", (json.dumps({"role": "user", "ts": 300}),))
+
+    store = ConversationStore(path)
+    page = store.list(limit=2)
+    assert [(row["id"], row["last_query_at"]) for row in page["conversations"]] == [
+        ("active", 300), ("older", 250),
+    ]
+    assert page["next_offset"] == 2
+    assert [row["id"] for row in store.list(offset=2)["conversations"]] == ["newer", "draft"]
 
 
 def _assistant():
@@ -146,7 +233,7 @@ def test_new_chat_archives_once_and_reopening_continues_the_same_chat(tmp_path, 
     assert client.post("/conversations/new").status_code == 200
     assert client.get(history_url).json()["events"] == []
     second_chat_id = client.get(history_url).json()["conversation_id"]
-    assert [row["id"] for row in client.get("/conversations").json()["conversations"]] == [second_chat_id, first_chat_id]
+    assert [row["id"] for row in client.get("/conversations").json()["conversations"]] == [first_chat_id, second_chat_id]
     first_id = first_chat_id
     assert client.post("/conversations/search", json={"query": "continued"}).json()["conversations"] == []
 
@@ -160,12 +247,14 @@ def test_new_chat_archives_once_and_reopening_continues_the_same_chat(tmp_path, 
     assert state["active_id"] == first_id
     assert state["conversation_id"] == first_id
     assert state["title"] == "New chat"
-    listeners[0]({"role": "user", "source": "text", "content": "Continued", "ts": 3})
+    assert [row["id"] for row in client.get("/conversations").json()["conversations"]] == [second_id, first_id]
+    listeners[0]({"role": "user", "source": "voice", "content": "Continued", "ts": 3})
+    assert [row["id"] for row in client.get("/conversations").json()["conversations"]] == [first_id, second_id]
     assert client.post(load, json={"current": "archive"}).json()["revision"] == state["revision"]
     assert len(client.get(history_url).json()["events"]) == 2
     assert client.post("/conversations/new").status_code == 200
     third_id = client.get(history_url).json()["conversation_id"]
-    assert [row["id"] for row in client.get("/conversations").json()["conversations"]] == [third_id, second_id, first_id]
+    assert [row["id"] for row in client.get("/conversations").json()["conversations"]] == [first_id, second_id, third_id]
     matches = client.post("/conversations/search", json={"query": "continued"}).json()["conversations"]
     assert [item["id"] for item in matches] == [first_id]
     assert client.post(load, json={"current": "archive"}).status_code == 200
@@ -189,7 +278,7 @@ def test_new_chat_archives_once_and_reopening_continues_the_same_chat(tmp_path, 
     assert restart.get(history_url).json()["active_id"] is None
     assert restart.get(history_url).json()["events"] == []
     assert restart.post("/chat", json={"text": "Outdated", "conversation_revision": state["revision"]}).status_code == 409
-    assert [item["id"] for item in restart.get("/conversations").json()["conversations"]] == [third_id, second_id]
+    assert [item["id"] for item in restart.get("/conversations").json()["conversations"]] == [second_id, third_id]
 
 
 @pytest.mark.parametrize("barge_in", [False, True])
@@ -320,7 +409,7 @@ def test_titles_start_on_first_voice_query_and_revise_after_100_more_characters(
     assert stored.wait(3)
     recent = client.get("/conversations").json()["conversations"]
     assert [(entry["id"], entry["title"]) for entry in recent] == [
-        (second_id, "New chat"), (first_id, "Designing a Vegetable Garden"),
+        (first_id, "Designing a Vegetable Garden"), (second_id, "New chat"),
     ]
     assert client.get(history_url).json()["title"] == "New chat"
     assert prompts == [[first_message]]
@@ -418,14 +507,13 @@ def test_dashboard_has_no_idle_timeout_but_voice_still_does(monkeypatch):
 
     histories = {"dashboard-text": [{"role": "user", "content": "hello"}],
                  "kitchen": [{"role": "user", "content": "hello"}]}
-    sessions = {name: SimpleNamespace(last_turn_end=1.0, skip_followup_self_echo=True) for name in histories}
+    sessions = {name: SimpleNamespace(last_turn_end=1.0) for name in histories}
     assistant = SimpleNamespace(_history_for_id=histories.__getitem__, satellites=sessions, _laya_context={})
     monkeypatch.setattr(assistant_module.time, "monotonic", lambda: 5000.0)
     assistant_module.Assistant._maybe_reset_session(assistant, "dashboard-text")
     assistant_module.Assistant._maybe_reset_session(assistant, "kitchen")
     assert histories["dashboard-text"]
     assert not histories["kitchen"]
-    assert sessions["kitchen"].skip_followup_self_echo is False
 
 
 def test_snapshot_restores_satellite_context_with_voice_timeout(tmp_path, monkeypatch):
@@ -433,7 +521,7 @@ def test_snapshot_restores_satellite_context_with_voice_timeout(tmp_path, monkey
 
     assistant, listeners = _assistant()
     assistant._satellite_histories = {"kitchen": [{"role": "user", "content": "Turn on lamp"}]}
-    assistant.satellites = {"kitchen": SimpleNamespace(last_turn_end=0.0, skip_followup_self_echo=False)}
+    assistant.satellites = {"kitchen": SimpleNamespace(last_turn_end=0.0)}
     assistant._history_for_id = lambda satellite_id: assistant._satellite_histories[satellite_id]
     client = TestClient(create_app(context=AppContext(
         lifecycle=Lifecycle(phase=READY), assistant=assistant, config_path=str(tmp_path / "config.yml"),

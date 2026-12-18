@@ -11,6 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
+from core.satellite import SatelliteSession
 from server.dashboard import create_app
 
 
@@ -71,6 +72,41 @@ def test_hello_returns_exact_welcome_audio_contract():
     assert assistant.connect_satellite.call_args.kwargs["device_id"] == "kitchen-01"
     assert assistant.connect_satellite.call_args.kwargs["ha_area"] == "Kitchen"
     assert assistant.connect_satellite.call_args.kwargs["ha_area_name"] == "Kitchen"
+
+
+@pytest.mark.parametrize("board,channels", [("waveshare_touch_lcd_185c_box_rev2", 2), ("respeaker_lite", 1)])
+def test_satellites_reports_board_and_negotiated_audio_without_private_hello_fields(monkeypatch, board, channels):
+    monkeypatch.setattr("server.config_store.read_config", lambda *a, **k: {"satellite": {"uplink_channels": 2}})
+    assistant = _stub_assistant()
+    assistant.conversation_owner_id = None
+    assistant.barge_in = "off"
+
+    def connect(satellite_id, **kwargs):
+        assistant.satellites[satellite_id] = SatelliteSession(satellite_id, **kwargs)
+        return queue.Queue()
+
+    assistant.connect_satellite.side_effect = connect
+    client = _client(assistant)
+    hello = _stereo_hello()
+    hello["capabilities"]["aec_uplink_channels"] = [1, 2] if channels == 2 else [1]
+    hello["device"].update(board=board, firmware="0.1.0", build="rev-42", secret="private")
+    with client.websocket_connect("/ws/satellite-v2") as ws:
+        ws.send_json(hello)
+        welcome = ws.receive_json()
+        response = client.get("/satellites")
+        item, = response.json()["satellites"]
+        assert item["label"] == "Kitchen"
+        assert item["id"] == welcome["session_id"]
+        assert item["device_info"] == {
+            "board": board, "firmware": "0.1.0", "build": "rev-42", "protocol": "2.5",
+            "uplink_channels": channels, "secure": False, "manual_control": False,
+        }
+        assert "private" not in response.text and hello["token"] not in response.text
+        assert item["half_duplex"] is True
+        assistant.barge_in = "wakeword"
+        updated, = client.get("/satellites").json()["satellites"]
+        assert updated["half_duplex"] is False
+        assert updated["connected_at"] == item["connected_at"]
 
 
 @pytest.mark.parametrize("barge_in,expected", [("off", True), ("wakeword", False)])

@@ -188,6 +188,8 @@ def test_tls_skipped_when_files_missing(monkeypatch, tmp_path):
 
 def test_plain_http_by_default(monkeypatch):
     captured = _capture_config(monkeypatch)
+    discovery = MagicMock()
+    monkeypatch.setattr(dashboard, "attach_dashboard_discovery", discovery)
 
     dashboard.start_dashboard(_stub_assistant(), host="127.0.0.1", port=8765)
 
@@ -195,6 +197,7 @@ def test_plain_http_by_default(monkeypatch):
     assert "ssl_certfile" not in captured[0]
     assert "ssl_keyfile" not in captured[0]
     assert captured[0].get("port") == 8765
+    discovery.assert_not_called()
 
 
 def test_dispatcher_binds_public_port_when_tls_on(monkeypatch, tmp_path):
@@ -205,6 +208,8 @@ def test_dispatcher_binds_public_port_when_tls_on(monkeypatch, tmp_path):
     key.write_text("x")
     _capture_config(monkeypatch)
     disp = _capture_dispatcher(monkeypatch)
+    discovery = MagicMock()
+    monkeypatch.setattr(dashboard, "attach_dashboard_discovery", discovery)
 
     dashboard.start_dashboard(
         _stub_assistant(),
@@ -217,6 +222,8 @@ def test_dispatcher_binds_public_port_when_tls_on(monkeypatch, tmp_path):
     assert disp["event"].wait(timeout=2.0)
     assert disp.get("host") == "0.0.0.0"
     assert disp.get("port") == 8765
+    discovery.assert_called_once()
+    assert discovery.call_args.kwargs["https_listener"] == ("0.0.0.0", 8765)
 
 
 def test_no_dispatcher_when_tls_off(monkeypatch):

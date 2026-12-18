@@ -16,6 +16,7 @@ from typing import Optional
 
 from tools import notes
 from tools.capabilities import native_access_class, native_requires_deep_think
+from tools.sports import SCORES_TOOL, is_sports_score_request, requested_score_window
 from tools.thinking_context import reset_handoff, set_handoff
 from tools.tool_registry import OperationOutcome, tool_registry
 from utils import intents
@@ -32,6 +33,7 @@ from utils.prompts import (
     DATE_TIME_REPLY_REPAIR,
     EMPTY_EMISSION_REPAIR,
     FOREGROUND_HISTORY_MESSAGES,
+    MEMORY_FRAMING_GUIDANCE,
     assemble_foreground_history,
     get_agent_system_prompt,
     watchlist_status_arguments,
@@ -54,7 +56,7 @@ from .agent_follow_up import (
 )
 from .agent_plan import TurnPlan
 from .agent_search import PROMPT_STRIP_CHARS as _PROMPT_STRIP_CHARS  # noqa: F401 — Assistant export
-from .agent_search import TurnSearch, last_user_question, normalise_search_query
+from .agent_search import TurnSearch, dated_score_search, last_user_question, normalise_search_query
 from .foreground_context import (
     contextual_research_task,
     is_research_approval,
@@ -65,7 +67,7 @@ from .foreground_context import (
     research_uses_conversation,
     select_prompt_profile,
 )
-from .live_fact_guard import date_time_conflict, live_fact_requirement
+from .live_fact_guard import date_time_conflict, live_fact_requirement, memory_framed
 from .research_task import (
     RESEARCH_HISTORY_MESSAGES,
     is_unresolved_task_reference,
@@ -94,6 +96,11 @@ logger = logging.getLogger(__name__)
 # Tool intents that count as "context retrieval" for the stats panel. The
 # chunk count is surfaced by the semantic paths via notes.last_retrieval.
 NOTE_SEARCH_INTENTS = frozenset({"search_notes", "search_notes_semantic", "read_note"})
+
+# Live facts from these lookup tools may fall back to a memory-framed answer
+# when no verification succeeds. Clock, date and maths answers cannot be
+# recalled, so they keep the truthful canned fallback.
+_MEMORY_FRAME_TOOLS = frozenset({"external_information", SCORES_TOOL})
 
 
 def _prior_chat_messages(events, user_event_ts, *, limit=FOREGROUND_HISTORY_MESSAGES):
@@ -166,7 +173,8 @@ def _live_fact_step(plan, requirement):
     """Find an actual, successful tool observation for the requested live fact."""
     for planned in reversed(plan.steps):
         step = planned.result
-        if (plan.name(planned.action) not in requirement.tools or planned.status != "completed"
+        name = plan.name(planned.action)
+        if (name not in requirement.tools or planned.status != "completed"
                 or step is None or step.kind is not StepKind.NORMAL or step.should_replan or not step.text.strip()):
             continue
         outcome = step.operation_outcome
@@ -177,6 +185,13 @@ def _live_fact_step(plan, requirement):
             or outcome.success is not True
         ):
             continue
+        if name == SCORES_TOOL:
+            provider_evidence = (step.outcome or {}).get("evidence", {})
+            if not provider_evidence.get("matches") or (
+                requirement.sports_window is not None
+                and provider_evidence.get("window") != requirement.sports_window
+            ):
+                continue
         return step
     return None
 
@@ -520,8 +535,8 @@ def _record_fastpath_light_context(satellite, ha_area, action, step):
         return
     args = action.get("args") or []
     ids = outcome.values.get("entity_id")
-    if action.get("intent") == "ha_hassil_area" and len(args) >= 4 and args[0] == "area":
-        scope, target = "area", args[1]
+    if action.get("intent") == "ha_hassil_area" and len(args) >= 4 and args[0] in ("area", "floor"):
+        scope, target = args[:2]
     elif isinstance(ids, str) and ids.startswith("light."):
         scope, target = "entity", ids
     elif isinstance(ids, list) and ids and ha_area:
@@ -762,21 +777,15 @@ class AgentLoop:
         if regex_emission is None and contextual_action is not None:
             regex_emission = contextual_action
             logger.debug("Resolved contextual device follow-up: %s", contextual_action)
-        if (regex_emission is None and not host.llm_enabled and getattr(host, "laya_enabled", False)
-                and self.satellite_id in (None, "dashboard-text")):
-            # Laya's existing conversational context is dashboard-scoped. Keep
-            # deterministic follow-ups outside model selection and never share
-            # that context with a voice satellite.
-            from utils.voice_fastpath import contextual_followup
-
-            regex_emission = contextual_followup(user_prompt, getattr(host, "_laya_context", None))
+        cascade = getattr(host, "model_cascade", None)
+        basic_only = not host.llm_enabled or (cascade is not None and cascade.active is None)
         first_emission = regex_emission
         research_authorized = explicit_research or contextual_request or any(
             (tool_registry.canonical_name(action.get("intent", "")) or action.get("intent")) == "deep_think"
             for action in (regex_emission or {}).get("actions", [])
         )
         if should_style_satellite_message(
-            regex_emission, llm_enabled=getattr(host, "llm_enabled", False),
+            regex_emission, llm_enabled=not basic_only,
             personality=_personality(host),
         ):
             # Other fast commands stay deterministic. A named outbound message
@@ -800,28 +809,8 @@ class AgentLoop:
         # Non-generative CPU backends dispatch an existing regex match first.
         # Laya gets one bounded semantic-routing attempt only after a miss;
         # neither path can start the conversational SLM.
-        if not host.llm_enabled:
-            laya_routed = False
-            if first_emission is None and not requests_translation(user_prompt) and getattr(host, "laya_enabled", False):
-                router = getattr(host, "laya_router", None)
-                if router is not None:
-                    laya_started = time.monotonic()
-                    try:
-                        context = getattr(host, "_laya_context", None)
-                        first_emission = (
-                            router.route(user_prompt, context=context)
-                            if context is not None
-                            else router.route(user_prompt)
-                        )
-                        laya_routed = first_emission is not None
-                    except Exception:
-                        logger.exception("Laya routing failed; using CPU fallback")
-                    finally:
-                        if stats is not None:
-                            stats.laya_seconds = time.monotonic() - laya_started
-            if stats is not None:
-                stats.route = "laya" if laya_routed else ("regex" if first_emission is not None else "no_llm")
-            return self._run_without_llm(user_prompt, first_emission or regex_emission)
+        if basic_only:
+            return self._run_basic(user_prompt, first_emission or regex_emission)
 
         def remote_fallback() -> str:
             return self._remote_llm_unavailable_fallback(host)
@@ -846,19 +835,60 @@ class AgentLoop:
         # spoken reply when no write happened (see strip_unfounded_save_claim).
         note_written = False
         evidence = ActionEvidence()
+        argument_repairs = set()
+        argument_repair = None
         # Each distinct raw lookup gets a composing replan. A repeated lookup
         # reuses its observation and cannot start another composing loop.
         lookup_composed = set()
         translation_pending = False
-        required_live_fact = live_fact_requirement(user_prompt, matcher)
+        sports_available = tool_registry.is_available(SCORES_TOOL)
+        sports_follow_up = False
+        if not research_authorized:
+            for message in reversed(prior_history):
+                if message.get("role") == "user":
+                    sports_follow_up = is_sports_score_request(prior_question or "")
+                    break
+                if message.get("role") == "tool" and message.get("name") == SCORES_TOOL:
+                    sports_follow_up = True
+                    break
+        sports_tool = SCORES_TOOL if sports_available else "external_information"
+        required_live_fact = live_fact_requirement(
+            user_prompt, matcher, sports_tool=None if research_authorized else sports_tool,
+            sports_follow_up=sports_follow_up,
+        )
+        sports_score_required = required_live_fact is not None and required_live_fact.sports_score
+        sports_lookup_required = sports_score_required and sports_available
+        live_lookup_fallback = "agent_sports_score_unverified" if sports_score_required else "agent_live_lookup_unavailable"
+        memory_frameable = (
+            required_live_fact is not None
+            and required_live_fact.clock_intent is None
+            and set(required_live_fact.tools) <= _MEMORY_FRAME_TOOLS
+        )
+        sports_window = requested_score_window(user_prompt) if sports_available else None
         # Ordinary clock requests are already handled by the existing local
         # fast path. This guard addresses the model-routed translation path.
         if required_live_fact and required_live_fact.clock_intent and not requests_translation(user_prompt):
             required_live_fact = None
         live_fact_repair_attempted = False
+        memory_framing_attempted = False
         empty_emission_repair_attempted = False
         date_time_repair_attempted = False
         checked_time = None
+
+        def request_memory_framing(iteration):
+            """Offer one memory-framed, explicitly unverified answer attempt."""
+            nonlocal memory_framing_attempted
+            if (memory_framing_attempted or not memory_frameable
+                    or iteration >= MAX_AGENT_CALLS_PER_TURN - 1):
+                return False
+            memory_framing_attempted = True
+            history.append({"role": "tool", "name": "live_fact_guard",
+                            "content": MEMORY_FRAMING_GUIDANCE})
+            host._emit_agent_event("observation", {
+                "intent": "live_fact_guard",
+                "result": "No verified live fact; a memory-framed answer may follow.",
+            }, source=source)
+            return True
 
         def request_live_fact_repair(iteration):
             nonlocal live_fact_repair_attempted
@@ -881,7 +911,7 @@ class AgentLoop:
             if session is not None and session.cancelled:
                 return ""
 
-            ready = plan.ready() if iteration else []
+            ready = plan.ready() if iteration and not argument_repair else []
             if ready:
                 # Explicitly independent work and a research handoff survive a
                 # tool's replan. Dependent arguments still require model repair.
@@ -958,6 +988,10 @@ class AgentLoop:
                         )
                         if stats is not None:
                             stats.prompt_profile = prompt_profile
+                        if argument_repair:
+                            model_history.append({"role": "tool", "name": "argument_repair",
+                                                  "content": argument_repair})
+                            argument_repair = None
                         if plan.steps:
                             model_history.append({"role": "tool", "name": "plan_progress",
                                                   "content": json.dumps(plan.progress())})
@@ -967,35 +1001,27 @@ class AgentLoop:
                             from tools.time_tools import get_current_time
 
                             checked_time = get_current_time().operation_outcome.values["datetime"]
-                        emission_text = host._generate_with_context_recovery(
-                            user_prompt=None,
-                            grammar=host.grammar,
-                            system_prompt=get_agent_system_prompt(
-                                host.wakeword_name,
-                                vault_context=getattr(host, "_vault_current_file", None),
-                                satellite_area=self.ha_area,
-                                personality=_personality(host),
-                                higgs_tts=getattr(host, "_tts_backend", None) == "higgs-gguf",
-                                breeze_tts=getattr(host, "_tts_backend", None) == "breeze-tts-2-gguf",
-                                conversation_mode=bool(
-                                    source == "voice"
-                                    and self.satellite is not None
-                                    and self.satellite.conversation_mode
-                                ),
-                                wakeword_barge_in=bool(
-                                    source == "voice"
-                                    and getattr(host, "barge_in", None) == "wakeword"
-                                ),
-                                obsidian_edit_enabled=notes._obsidian_edit_allowed(),
-                                context_tokens=getattr(getattr(host, "slm_model", None), "context_tokens", None),
-                                profile=prompt_profile,
-                                contextual_research=contextual_request,
-                                user_prompt=user_prompt,
-                                checked_time=checked_time,
+                        emission_text = self._generate_agent_reply(
+                            model_history, cascade, plan_active=bool(plan.steps),
+                            vault_context=getattr(host, "_vault_current_file", None),
+                            satellite_area=self.ha_area,
+                            personality=_personality(host),
+                            higgs_tts=getattr(host, "_tts_backend", None) == "higgs-gguf",
+                            breeze_tts=getattr(host, "_tts_backend", None) == "breeze-tts-2-gguf",
+                            conversation_mode=bool(
+                                source == "voice"
+                                and self.satellite is not None
+                                and self.satellite.conversation_mode
                             ),
-                            cancel_check=cancel_check,
-                            history=model_history,
-                            stats=stats,
+                            wakeword_barge_in=bool(
+                                source == "voice"
+                                and getattr(host, "barge_in", None) == "wakeword"
+                            ),
+                            obsidian_edit_enabled=notes._obsidian_edit_allowed(),
+                            profile=prompt_profile,
+                            contextual_research=contextual_request,
+                            user_prompt=user_prompt,
+                            checked_time=checked_time,
                         )
                     telemetry_event(
                         "llm_complete",
@@ -1026,7 +1052,7 @@ class AgentLoop:
                         turn_id=self.turn_id,
                         process_generation=getattr(getattr(host, "slm_model", None), "_fulloch_process_generation", None),
                     )
-                    logger.warning("%s; regex-only this turn: %s", _llm_unavailable_label(host), e)
+                    logger.warning("%s: %s", _llm_unavailable_label(host), e)
                     host._note_llm_remote_status(False, str(e))
                     # A replan failure occurs after the regex action has already
                     # run, or after model-authored work. Preserve either plan;
@@ -1035,6 +1061,8 @@ class AgentLoop:
                         if translation_pending and not evidence.records:
                             return remote_fallback()
                         return plan.finish(remote_fallback(), include_results=True)
+                    if cascade is not None:
+                        return self._run_basic(user_prompt, first_emission or regex_emission)
                     if first_emission is None and regex_emission is None:
                         return remote_fallback()
                     return self._run_without_llm(
@@ -1077,12 +1105,22 @@ class AgentLoop:
                 emission, emission_text, regex_emission=regex_emission,
                 user_prompt=user_prompt, personality=_personality(host), registry=tool_registry,
                 intent_services=intents, requires_deep_think=native_requires_deep_think,
-                access_class=native_access_class,
             )
             emission = normalized.emission
             emission_text = normalized.history_text
-            delivery = normalized.delivery
-            bundled_reply = normalized.bundled_reply
+
+            actions = emission.get("actions") or []
+            for action in actions:
+                if len(actions) == 1 and sports_lookup_required and intents.is_web_search(action.get("intent")):
+                    action["intent"] = SCORES_TOOL
+                elif tool_registry.canonical_name(action.get("intent", "")) != SCORES_TOOL:
+                    continue
+                args, kwargs = intents.coerce_args(action.get("args"))
+                query = kwargs.get("query", args[0] if args else "")
+                when = sports_window or kwargs.get("when", args[1] if len(args) > 1 else "today")
+                action["args"] = [query, when]
+                emission.pop("delivery", None)
+                emission_text = json.dumps(emission)
 
             reply_text = emission.get("reply")
             if not emission.get("actions") and (
@@ -1120,7 +1158,6 @@ class AgentLoop:
                     else {"reply": response("agent_research_unavailable")}
                 )
                 emission_text = json.dumps(emission)
-                delivery = bundled_reply = None
 
             if not research_authorized and any(
                 (tool_registry.canonical_name(action["intent"]) or action["intent"]) == "deep_think"
@@ -1154,13 +1191,24 @@ class AgentLoop:
                 if verified_step is None:
                     if request_live_fact_repair(iteration):
                         continue
-                    return plan.finish(response("agent_live_lookup_unavailable"), include_results=bool(evidence.records))
+                    drafted = str(emission.get("reply") or "").strip()
+                    if memory_framing_attempted:
+                        # Only a draft that explicitly disclaims its currency
+                        # may pass; an unframed guess still gets the canned
+                        # fallback.
+                        if not memory_framed(drafted):
+                            return plan.finish(response(live_lookup_fallback), include_results=bool(evidence.records))
+                        emission = {"reply": drafted}
+                        emission_text = json.dumps(emission)
+                    elif request_memory_framing(iteration):
+                        continue
+                    else:
+                        return plan.finish(response(live_lookup_fallback), include_results=bool(evidence.records))
                 if required_live_fact.clock_intent and requested_output_language(user_prompt):
                     verified_clock = _verified_translated_clock(host, user_prompt, required_live_fact, verified_step)
                     if verified_clock:
                         emission = {"reply": verified_clock}
                         emission_text = json.dumps(emission)
-                        delivery = bundled_reply = None
 
             if emission.get("actions") and plan.repeated_without_progress(emission["actions"]):
                 if translation_pending and not evidence.records:
@@ -1194,7 +1242,7 @@ class AgentLoop:
                         "content": DATE_TIME_REPLY_REPAIR.format(conflict=conflict),
                     })
                     continue
-                return plan.finish(response("agent_live_lookup_unavailable"), include_results=True)
+                return plan.finish(response(live_lookup_fallback), include_results=True)
 
             if "reply" in emission and not emission.get("actions") and plan.pending():
                 # A model-authored final reply must not erase an unexecuted
@@ -1203,7 +1251,8 @@ class AgentLoop:
                 if "?" in str(emission.get("reply") or "") and any(
                     observation["status"] == "needs_input" for observation in plan.observations
                 ):
-                    spoken = plan.finish(without_execution_claims(emission["reply"]), include_results=True)
+                    question = "" if evidence.records else without_execution_claims(emission["reply"])
+                    spoken = plan.finish(question, include_results=True)
                     host._record_spoken(spoken)
                     return spoken
                 if iteration < MAX_AGENT_CALLS_PER_TURN - 1:
@@ -1213,10 +1262,9 @@ class AgentLoop:
                 return plan.finish(response("agent_steps_incomplete"), include_results=True)
 
             if emission.get("actions"):
-                bundled_reply = bundled_reply or emission.get("reply")
-                emission = {key: value for key, value in emission.items() if key != "reply"}
                 # Store the plan, not a model-authored outcome written before
                 # execution. Only the actual tool observations establish results.
+                emission = {key: value for key, value in emission.items() if key not in {"reply", "delivery"}}
                 emission_text = json.dumps({"actions": emission["actions"]})
 
             host._history_for(self.satellite).append(
@@ -1256,6 +1304,23 @@ class AgentLoop:
                     if turn_history:
                         turn_history[-1] = {"role": "assistant", "content": json.dumps({"reply": reply})}
                     return reply
+                if evidence.records:
+                    # Once an operation ran, even a reply written after a
+                    # replan cannot replace its observation. Keep a composed
+                    # answer for a separate lookup after a successful batch.
+                    composed = any(
+                        planned.key in lookup_composed and planned.status == "completed"
+                        for planned in plan.steps
+                    )
+                    if composed and all(planned.status == "completed" for planned in plan.steps):
+                        reply = without_execution_claims(reply)
+                    else:
+                        reply = ""
+                    reply = plan.finish(reply or ("" if plan.output() else evidence.response()), include_results=True)
+                    turn_history = host._history_for(self.satellite)
+                    if turn_history:
+                        turn_history[-1] = {"role": "assistant", "content": json.dumps({"reply": reply})}
+                    return reply
                 if claims_execution(reply):
                     turn_history = host._history_for(self.satellite)
                     # Remove the unspoken fabrication before any recovery call.
@@ -1264,9 +1329,6 @@ class AgentLoop:
                     logger.warning("Withheld model execution claim (operations=%d)", len(evidence.records))
                     if claims_research_execution(reply) and evidence.research_records:
                         reply = evidence.research_response()
-                    elif evidence.records:
-                        remainder = without_execution_claims(reply)
-                        reply = " ".join(part for part in (evidence.response(), remainder) if part)
                     elif evidence.repairs == 0 and iteration < MAX_AGENT_CALLS_PER_TURN - 1:
                         evidence.repairs += 1
                         turn_history.append({"role": "tool", "name": "reply_guard", "content": REPAIR})
@@ -1366,7 +1428,7 @@ class AgentLoop:
                     # context stall BEFORE dispatch so the user hears
                     # "searching the web" during the lookup itself, not after
                     # it lands (the summarise step that follows is only ~1s).
-                    if intents.is_web_search(intent_name) and host.web_search_stall_cache:
+                    if (intents.is_web_search(intent_name) or intent_name == SCORES_TOOL) and host.web_search_stall_cache:
                         if current_response_language.get() == "en":
                             chunks, sr = random.choice(host.web_search_stall_cache)
                             host.play_chunks(chunks, sr, session=session or host.tts_session)
@@ -1448,6 +1510,12 @@ class AgentLoop:
                         # bounded search-specific progress rather than piling
                         # generic "Aha" acknowledgements onto the response.
                         try:
+                            if sports_score_required and sports_tool == "external_information":
+                                from utils.local_time import today
+
+                                step = dated_score_search(
+                                    step, user_prompt, required_live_fact.sports_window, today(),
+                                )
                             summary = search.summarise(
                                 step.text, summariser=host._summarise_search_result,
                                 watchdog=ThinkingWatchdog,
@@ -1458,7 +1526,7 @@ class AgentLoop:
                                     host._turn_local, "tts_active_event", None
                                 ),
                                 cancel_check=cancel_check, stats=stats,
-                            )
+                            ) if step.text else response(live_lookup_fallback)
                         except RemoteUnreachable as e:
                             logger.warning(
                                 "%s mid-turn; regex-only: %s", _llm_unavailable_label(host), e
@@ -1477,6 +1545,8 @@ class AgentLoop:
                         step = search.accept(search_query, summary, step)
                         web_summarised = True
 
+                if sports_score_required and intent_name == sports_tool and step.should_replan and step.in_output:
+                    step = replace(step, text=response(live_lookup_fallback))
                 history_text = step.text
                 if iteration == 0 and first_emission is not None and not reused:
                     step = _localized_fastpath_step(host, source, user_prompt, first_emission, action, step)
@@ -1508,6 +1578,20 @@ class AgentLoop:
                 if step.artifact is not None:
                     observation["artifact"] = step.artifact
                 host._emit_agent_event("observation", observation, source=source)
+                operation = step.operation_outcome
+                if (isinstance(operation, OperationOutcome) and operation.success is False
+                        and operation.repair_hint and not reused and planned_step.id not in argument_repairs
+                        and iteration < MAX_AGENT_CALLS_PER_TURN - 1):
+                    argument_repairs.add(planned_step.id)
+                    argument_repair = (
+                        f"Step {planned_step.id} ({intent_name}) rejected its arguments before taking effect. "
+                        f"{operation.repair_hint} Check the original request and repair this step once "
+                        f"using step_id {planned_step.id}. Keep the same requested target and operation. "
+                        "If you cannot identify the correct arguments, report the failure. Do not claim success."
+                    )
+                    plan.defer(batch, planned_step)
+                    replan = True
+                    break
                 # Deliberate work owns the research plan. Do not let a bundled
                 # foreground search or paper lookup race it and speak an
                 # unrelated result before the background report is ready.
@@ -1589,7 +1673,9 @@ class AgentLoop:
             if required_live_fact and _live_fact_step(plan, required_live_fact) is None:
                 if request_live_fact_repair(iteration):
                     continue
-                return plan.finish(response("agent_live_lookup_unavailable"), include_results=bool(evidence.records))
+                if request_memory_framing(iteration):
+                    continue
+                return plan.finish(response(live_lookup_fallback), include_results=bool(evidence.records))
 
             # No further replan requested. NORMAL includes plain-string failures;
             # operation confirmations must therefore preserve actual tool output,
@@ -1610,25 +1696,9 @@ class AgentLoop:
                 spoken = plan.finish(response("agent_translation_unavailable"), include_results=True)
                 host._record_spoken(spoken)
                 return spoken
-            # A lookup is not evidence that an operation occurred. Guard bundled
-            # prose too; never repeat tools merely to repair their confirmation.
-            if claims_execution(bundled_reply or "") or claims_execution(delivery or ""):
-                bundled_reply = None
-                delivery = None
-            if checked_time is not None:
-                if bundled_reply and date_time_conflict(bundled_reply, user_prompt, checked_time):
-                    bundled_reply = None
-                if delivery and date_time_conflict(delivery, user_prompt, checked_time):
-                    delivery = None
-            if bundled_reply and not search.latest and required_live_fact is None:
-                spoken = intents.strip_unfounded_save_claim(bundled_reply, note_written)
-                host._record_spoken(spoken)
-                return spoken
-            parts = plan.output()
-            # `delivery` is the one concise, post-success confirmation. Do not
-            # append it after raw tool results, which would restate the same
-            # completed actions to the user.
-            spoken = delivery if delivery else ". ".join(parts)
+            # All completed batches are rendered from observations, including
+            # read-only tools. Model text bundled with a plan predates execution.
+            spoken = ". ".join(plan.output())
             if not spoken:
                 spoken = response("agent_confirmation_failed")
             spoken = plan.finish(intents.strip_unfounded_save_claim(spoken, note_written))
@@ -1645,6 +1715,54 @@ class AgentLoop:
             host._record_spoken(spoken)
             return spoken
         return response("agent_failed")
+
+    def _generate_agent_reply(self, history, cascade, *, plan_active, **prompt_options):
+        host = self.host
+
+        def generate(model):
+            # Each client gets its own prompt budget and disposable history.
+            return host._generate_with_context_recovery(
+                user_prompt=None, grammar=host.grammar, history=list(history),
+                system_prompt=get_agent_system_prompt(
+                    host.wakeword_name, context_tokens=getattr(model, "context_tokens", None),
+                    **prompt_options,
+                ),
+                cancel_check=self.cancel_check, stats=self.stats,
+                **({"model": model} if cascade is not None else {}),
+            )
+
+        if cascade is None:
+            return generate(getattr(host, "slm_model", None))
+        return cascade.generate(generate, stats=self.stats, cancel_check=self.cancel_check,
+                                allow_retry=not plan_active)
+
+    def _run_basic(self, user_prompt, first_emission):
+        """Try Laya at most once after a deterministic miss, never after a tool."""
+        host, stats = self.host, self.stats
+        routed = False
+        router = getattr(host, "laya_router", None)
+        if first_emission is None and getattr(host, "laya_enabled", False) and not requests_translation(user_prompt):
+            context = None
+            if self.satellite_id in (None, "dashboard-text"):
+                from utils.voice_fastpath import contextual_followup
+
+                context = getattr(host, "_laya_context", None)
+                first_emission = contextual_followup(user_prompt, context)
+            if first_emission is None and router is not None:
+                started = time.monotonic()
+                try:
+                    first_emission = router.route(user_prompt, context=context) if context else router.route(user_prompt)
+                    routed = first_emission is not None
+                except Exception:
+                    logger.exception("Laya routing failed; using CPU fallback")
+                finally:
+                    if stats is not None:
+                        stats.laya_seconds = time.monotonic() - started
+        if self.cancel_check and self.cancel_check():
+            return ""
+        if stats is not None:
+            stats.route = "laya" if routed else ("regex" if first_emission is not None else "no_llm")
+        return self._run_without_llm(user_prompt, first_emission)
 
     def _remote_llm_unavailable_fallback(self, host) -> str:
         fallback = getattr(host, "_remote_llm_unavailable_fallback", None)
@@ -1749,7 +1867,8 @@ class AgentLoop:
             if step.artifact is not None:
                 observation["artifact"] = step.artifact
             host._emit_agent_event("observation", observation, source=source)
-            if step.kind is intents.StepKind.NORMAL and not step.should_replan:
+            if (step.kind is intents.StepKind.NORMAL and not step.should_replan
+                    and self.satellite_id in (None, "dashboard-text")):
                 record_context = getattr(host, "_record_laya_action", None)
                 if record_context is not None:
                     record_context(user_prompt, action, step.text)

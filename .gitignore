@@ -88,6 +88,7 @@ data/models/**
 !data/models/grammars/
 !data/models/grammars/agent.gbnf
 !data/models/wakeword/
+!data/models/wakeword/atticus_v0.9.onnx
 !data/models/wakeword/hey_atticus_v*.onnx
 data/cache/
 *.gguf

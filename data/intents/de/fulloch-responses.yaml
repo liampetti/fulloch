@@ -224,6 +224,7 @@ responses:
   agent_compose_failed: {success: ["Ich konnte die abschließende Antwort nicht formulieren."]}
   agent_translation_unavailable: {success: ["Ich konnte die Antwort nicht in der gewünschten Sprache wiedergeben."]}
   agent_live_lookup_unavailable: {success: ["Ich konnte diese Information mit den verfügbaren Werkzeugen nicht überprüfen."]}
+  agent_sports_score_unverified: {success: ["Ich konnte den Spielstand nicht bestätigen. Den aktuellen Stand findest du auf der offiziellen Ergebnisseite der Liga oder im Spielticker des Teams."]}
   agent_no_progress: {success: ["Nach einer Korrektur kam ich nicht weiter; der Plan wiederholte sich ohne neues Ergebnis."]}
   agent_failed: {success: ["Entschuldigung, ich konnte das nicht abschließen."]}
   agent_research_unavailable: {success: ["Die Hintergrundrecherche ist derzeit nicht verfügbar; ich habe keine Untersuchung eingereiht."]}
@@ -393,7 +394,12 @@ responses:
   device_room_brightness: {success: ["Helligkeit der Lichter in {area} auf {value} Prozent eingestellt."]}
   device_brightness: {success: ["Helligkeit von {target} auf {value} Prozent eingestellt."]}
   device_color: {success: ["Farbe von {target} auf {color} eingestellt."]}
-  device_climate: {success: ["Temperatur von {target} auf {value} Grad eingestellt."]}
+  device_room_color: {success: ["Farbe der Lichter in {area} auf {color} eingestellt."]}
+  light_target_ambiguous: {success: ['Für "{target}" gibt es mehrere Treffer. Welche Leuchte, welchen Raum oder welche Etage meinst du?']}
+  light_target_denied: {success: ['"{target}" ist nicht per Sprachsteuerung verfügbar.']}
+  device_climate:
+    success: ["Temperatur von {target} auf {value} Grad eingestellt."]
+    error: ["Home Assistant hat die Anfrage angenommen, aber ich konnte die Solltemperatur von {value} Grad für {target} nicht bestätigen."]
   device_invalid_brightness: {success: ["Ich habe den Helligkeitswert nicht verstanden."]}
   ack_generic: {success: ["In Ordnung."]}
   ack_music: {success: ["Ich suche danach."]}

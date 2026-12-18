@@ -224,6 +224,7 @@ responses:
   agent_compose_failed: {success: ["Je n'ai pas pu formuler la réponse finale."]}
   agent_translation_unavailable: {success: ["Je n'ai pas pu fournir la réponse dans la langue demandée."]}
   agent_live_lookup_unavailable: {success: ["Je n'ai pas pu vérifier cette information avec les outils disponibles."]}
+  agent_sports_score_unverified: {success: ["Je n’ai pas pu vérifier ce score. Consulte les résultats officiels de la ligue ou le suivi du match sur le site de l’équipe."]}
   agent_no_progress: {success: ["Je n'ai pas pu avancer après une correction : le plan s'est répété sans nouveau résultat."]}
   agent_failed: {success: ["Désolé, je n'ai pas pu terminer."]}
   agent_research_unavailable: {success: ["La recherche en arrière-plan est indisponible pour le moment ; aucune recherche n'a été mise en attente."]}
@@ -393,7 +394,12 @@ responses:
   device_room_brightness: {success: ["Luminosité des lumières dans {area} réglée à {value} pour cent."]}
   device_brightness: {success: ["Luminosité de {target} réglée à {value} pour cent."]}
   device_color: {success: ["Couleur de {target} réglée sur {color}."]}
-  device_climate: {success: ["Température de {target} réglée à {value} degrés."]}
+  device_room_color: {success: ["Couleur des lumières dans {area} réglée sur {color}."]}
+  light_target_ambiguous: {success: ['Plusieurs résultats correspondent à « {target} ». Quelle lumière, quelle pièce ou quel étage veux-tu dire ?']}
+  light_target_denied: {success: ['« {target} » ne peut pas être commandé à la voix.']}
+  device_climate:
+    success: ["Température de {target} réglée à {value} degrés."]
+    error: ["Home Assistant a accepté la demande, mais je n’ai pas pu confirmer la consigne de {value} degrés pour {target}."]
   device_invalid_brightness: {success: ["Je n'ai pas compris ce pourcentage de luminosité."]}
   ack_generic: {success: ["D'accord."]}
   ack_music: {success: ["Je cherche."]}

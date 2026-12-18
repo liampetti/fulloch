@@ -1,0 +1,49 @@
+# Full-utterance candidates. Device targets still require normal resolution.
+light_clarification:
+  bare: '\s*(?:свет|лампы)\s*[.!?。！？]*\s*'
+  on: '\s*включи\s*[.!?。！？]*\s*'
+  off: '\s*выключи\s*[.!?。！？]*\s*'
+  room: '\s*(?P<room>[\w -]+?)\s*[.!?。！？]*\s*'
+  question: "Включить или выключить свет?"
+  missing_room: "В какой комнате?"
+routes:
+  - {operation: time, pattern: '\s*(?:который час|сколько сейчас времени|сколько времени)\s*[.!?。！？]*\s*'}
+  - {operation: date, pattern: '\s*(?:какое сегодня число|какая сегодня дата)\s*[.!?。！？]*\s*'}
+  - {operation: weather, pattern: '\s*(?:какая сегодня погода|какая сейчас погода|какая погода)\s*[.!?。！？]*\s*'}
+  - {operation: pause, pattern: '\s*(?:поставь музыку на паузу|останови музыку)\s*[.!?。！？]*\s*'}
+  - {operation: resume, pattern: '\s*продолжи музыку\s*[.!?。！？]*\s*'}
+  - {operation: skip, pattern: '\s*следующий трек\s*[.!?。！？]*\s*'}
+  - {operation: volume_up, pattern: '\s*увеличь громкость\s*[.!?。！？]*\s*'}
+  - {operation: volume_down, pattern: '\s*уменьши громкость\s*[.!?。！？]*\s*'}
+  - {operation: timer_cancel, pattern: '\s*отмени таймер\s*[.!?。！？]*\s*'}
+  - {operation: timer_status, pattern: '\s*сколько осталось на таймере\s*[.!?。！？]*\s*'}
+  - {operation: light_on, pattern: '\s*включи свет\s*[.!?。！？]*\s*'}
+  - {operation: light_off, pattern: '\s*выключи свет\s*[.!?。！？]*\s*'}
+  - {operation: light_dim, pattern: '\s*приглуши свет\s*[.!?。！？]*\s*'}
+  - {operation: light_brighten, pattern: '\s*сделай свет ярче\s*[.!?。！？]*\s*'}
+  - {operation: light_on, pattern: '\s*включи свет (?:в|на) (?P<area>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: light_off, pattern: '\s*выключи свет (?:в|на) (?P<area>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: light_brightness, pattern: '\s*установи яркость на (?P<value>\d{1,3})\s*(?:процент(?:а|ов)?|%)\s*[.!?。！？]*\s*'}
+  - {operation: lock, pattern: '\s*запри (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: unlock, pattern: '\s*отопри (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: cover_open, pattern: '\s*открой (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: cover_close, pattern: '\s*закрой (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: deep_think, pattern: '\s*подумай (?:о|об|над) (?P<topic>.+?)\s*[.!?。！？]*\s*'}
+  - {operation: satellite_message, pattern: '\s*скажи (?P<target>[\w -]+?),? что (?P<message>.+?)\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: red, pattern: '\s*установи цвет (?P<name>[\w -]+?) на красный\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: blue, pattern: '\s*установи цвет (?P<name>[\w -]+?) на синий\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: green, pattern: '\s*установи цвет (?P<name>[\w -]+?) на зел[её]ный\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: yellow, pattern: '\s*установи цвет (?P<name>[\w -]+?) на ж[её]лтый\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: white, pattern: '\s*установи цвет (?P<name>[\w -]+?) на белый\s*[.!?。！？]*\s*'}
+hassil:
+  media_location_guard: '\s(?:в|во|на|через)\s'
+  local:
+    HassMediaSearchAndPlay: ["воспроизведи {search_query}"]
+    FullochVolumeUp: ["увеличь громкость"]
+    FullochVolumeDown: ["уменьши громкость"]
+followups:
+  - {operation: brightness, value: capture, pattern: '\s*(?P<value>\d{1,3})\s*(?:процент(?:а|ов)?|%)\s*[.!?。！？]*\s*'}
+  - {operation: brightness_step, value: 20, pattern: '\s*ярче\s*[.!?。！？]*\s*'}
+  - {operation: brightness_step, value: -20, pattern: '\s*тусклее\s*[.!?。！？]*\s*'}
+  - {operation: on, pattern: '\s*включи их\s*[.!?。！？]*\s*'}
+  - {operation: off, pattern: '\s*выключи их\s*[.!?。！？]*\s*'}

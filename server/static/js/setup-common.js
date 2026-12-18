@@ -16,8 +16,8 @@ function normalizeEndpointUrl(raw) {
   let u = (raw || '').trim();
   if (!u) return u;
   if (!/^https?:\/\//i.test(u)) u = 'http://' + u;
-  if (!/\/v1\/?$/.test(u)) u = u.replace(/\/$/, '') + '/v1';
-  return u;
+  u = u.replace(/\/+$/, '');
+  return u.split('://')[1].includes('/') ? u : u + '/v1';
 }
 
 // Placeholder hint for a secret field: masks whether a value already exists
@@ -84,13 +84,8 @@ function cpuVariantNotice(schema) {
   if (!schema || schema.variant !== 'cpu') return null;
   return el(`<div class="variant-notice">
     <h3>Running on the CPU image</h3>
-    <p>Audio (speech recognition + text-to-speech) runs fully local. The language model is either regex-only (simple commands) or off-box via an OpenAI-compatible server you already run.</p>
+    <p>Speech recognition and text-to-speech run locally. Use Fast Commands and Laya for local control, or add OpenAI-compatible API endpoints for conversation.</p>
     <p>For the full stack (voice cloning + 9B SLM on one NVIDIA box), stop this container and run a new one with the <code>:latest</code> tag and <code>--gpus all</code> — see the <strong>GPU</strong> block in the README. The wizard is the same on both images; only the model download differs.</p>
   </div>`);
 }
-function setBranding(remote) {
-  const img = document.getElementById('brand-logo');
-  if (img) img.src = remote ? '/logo.png?remote=1' : '/logo.png';
-}
-
-export { getJSON, postJSON, putJSON, $, el, screen, normalizeEndpointUrl, credPlaceholder, showAlert, clearAlert, showPreflightErrors, wakewordModelDatalist, renderSteps, cpuVariantNotice, setBranding };
+export { getJSON, postJSON, putJSON, $, el, screen, normalizeEndpointUrl, credPlaceholder, showAlert, clearAlert, showPreflightErrors, wakewordModelDatalist, renderSteps, cpuVariantNotice };

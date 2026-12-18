@@ -115,6 +115,62 @@ def get_credential(key: str, path: str = DEFAULT_PATH) -> str:
     return load(path).get(key, "")
 
 
+def endpoint_key(key: str, url: str, creds: dict | None = None) -> str:
+    """A saved key belongs to both the stable row ID and the exact destination."""
+    creds = load() if creds is None else creds
+    saved = creds.get("llm_endpoints", {}).get(key, {})
+    return saved.get("key", "") if saved.get("url") == url.rstrip("/") else ""
+
+
+def legacy_endpoint_key(llm: dict, url: str) -> str:
+    from core.llm_openai import DEFAULT_BASE_URL
+    from core.url_utils import normalize_url
+
+    old_url = normalize_url(llm.get("base_url") or DEFAULT_BASE_URL)
+    if llm.get("backend") in ("external", "openai") and old_url == url.rstrip("/"):
+        return os.getenv("LLM_API_KEY") or os.getenv("OPENAI_API_KEY") or get_credential("llm_api_key")
+    return ""
+
+
+def save_priority(models: dict, keys: dict[str, str], config_path: str) -> None:
+    """Commit validated settings and keep only credentials for retained endpoints."""
+    from core.backends import resolve_models
+
+    from .config_store import read_config, write_models
+
+    llm = models.get("llm")
+    if not isinstance(llm, dict) or "priority" not in llm:
+        write_models(models, config_path)
+        return
+    with _WRITE_LOCK:
+        previous = read_config(config_path).get("models") or {}
+        old_llm = previous.get("llm") or {}
+        path = Path(DEFAULT_PATH)
+        creds = json.loads(path.read_text()) if path.exists() else {}
+        saved = {}
+        for tier in resolve_models({"llm": llm})["llm"]["priority"]:
+            if tier["backend"] != "openai":
+                continue
+            key, url = tier["id"], tier["opts"]["base_url"].rstrip("/")
+            if key in keys:
+                value = keys[key].strip()
+            elif key == "legacy-api" and "priority" not in old_llm:
+                value = legacy_endpoint_key(old_llm, url)
+            else:
+                value = endpoint_key(key, url, creds)
+            if value:
+                saved[key] = {"url": url, "key": value}
+        if saved == creds.get("llm_endpoints", {}):
+            write_models(models, config_path)
+            return
+        _write({**creds, "llm_endpoints": saved}, path)
+        try:
+            write_models(models, config_path)
+        except Exception:
+            _write(creds, path)
+            raise
+
+
 def _write(creds: dict, p: Path) -> None:
     p.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=str(p.parent), suffix=".tmp")

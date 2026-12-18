@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 
-from .backends import DOMAINS, LLM, resolve_models, variant
+from .backends import LLM, resolve_models, selected_models, variant
 from .bootstrap import agent_grammar_path
 
 logger = logging.getLogger(__name__)
@@ -216,9 +216,9 @@ def detect_setup_state(
     # the user picks CPU backends instead.
     if variant() == "cpu":
         gpu_only = [
-            f"{d}:{resolved[d]['backend']}"
-            for d in DOMAINS
-            if getattr(resolved[d].get("spec"), "gpu_only", False)
+            f"{d}:{cfg['backend']}"
+            for d, cfg in selected_models(resolved)
+            if getattr(cfg.get("spec"), "gpu_only", False)
         ]
         if gpu_only:
             return SetupDecision(
@@ -228,16 +228,14 @@ def detect_setup_state(
             )
 
     missing_assets = []
-    for domain in DOMAINS:
-        if not _asset_present(resolved[domain], models_dir):
-            cfg = resolved[domain]
+    for domain, cfg in selected_models(resolved):
+        if not _asset_present(cfg, models_dir):
             missing_assets.append(f"{domain}:{cfg['backend']} ({cfg['model']})")
-    # Local llama-server backends use the shipped GBNF grammar; external OpenAI
-    # endpoints may not recognise it and fall back to JSON mode.
-    if resolved[LLM]["spec"].loader == "core.slm:load_slm":
+        if domain != LLM or cfg["spec"].loader != "core.slm:load_slm":
+            continue
         if not agent_grammar_path(models_dir).is_file():
             missing_assets.append("grammar (agent.gbnf)")
-        if projector := resolved[LLM].get("projector_download"):
+        if projector := cfg.get("projector_download"):
             _, path = projector
             if not path.is_file():
                 missing_assets.append(f"llm:vision ({path})")

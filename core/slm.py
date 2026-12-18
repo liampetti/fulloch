@@ -44,6 +44,12 @@ SERVER_EVENT_LOG_PATH = Path("./data/logs/llama-server-events.log")
 DIAGNOSTIC_LOG_MAX_BYTES = 10 * 1024 * 1024
 DIAGNOSTIC_LOG_BACKUP_COUNT = 5
 MEMORY_COOLDOWN_SECONDS = 300
+# A memory-safety recovery that could not restart the server (memory still
+# under pressure when the cooldown expired) is retried on a growing backoff
+# instead of staying down forever; every retry re-checks live memory first,
+# so a retried restart can never re-trigger the OOM loop it recovers from.
+MEMORY_RETRY_BACKOFF_SECONDS = 600
+MEMORY_RETRY_MAX_BACKOFF_SECONDS = 3600
 
 
 class ContextExhaustedError(RuntimeError):
@@ -396,6 +402,7 @@ def _load_local_slm(
         model="default",
         base_url=f"http://{LOCAL_SERVER_HOST}:{port}/v1",
         generation_timeout=generation_timeout,
+        bundled=True,
     )
     client.image_input = bool(vision_projector)
     client._fulloch_local_server = True
@@ -451,10 +458,18 @@ def _load_local_slm(
                             logger.exception("Could not cancel research after memory safety stop")
                     _stop_local_server(current)
                     if recovery_number > 1:
-                        raise RuntimeError("Repeated memory emergencies; refusing automatic restart")
+                        # Repeated emergencies are no longer a permanent
+                        # refusal: the post-cooldown memory re-check below
+                        # decides, and a failed recovery schedules a delayed
+                        # retry (schedule_memory_retry) instead of latching
+                        # the backend down for the life of the process.
+                        logger.error(
+                            "Memory emergency recovery #%d; relying on the post-cooldown memory re-check",
+                            recovery_number,
+                        )
                     time.sleep(MEMORY_COOLDOWN_SECONDS)
                     if memory_guard.snapshot().overloaded():
-                        raise RuntimeError("Memory pressure persists after cooldown; refusing automatic restart")
+                        raise RuntimeError("Memory pressure persists after cooldown; retrying on backoff")
                 telemetry_event(
                     "local_inference_recovery_started", pid=getattr(current, "pid", None),
                     process_generation=client._fulloch_process_generation,
@@ -478,10 +493,53 @@ def _load_local_slm(
             except Exception:
                 client._fulloch_backend_state = "FAILED"
                 logger.exception("Could not restart local llama-server")
+                if memory_emergency:
+                    schedule_memory_retry(reason)
             finally:
                 restart_in_progress.clear()
 
         threading.Thread(target=recover, daemon=True, name="llama-server-recovery").start()
+
+    def schedule_memory_retry(reason: str) -> None:
+        """Keep retrying a memory-safety recovery that could not complete.
+
+        The previous policy latched `_fulloch_memory_cooldown` (and refused
+        repeated emergencies) forever after a failed recovery, turning a
+        transient memory crunch into a permanently FAILED backend that only
+        a container restart could clear. Instead: wait on a growing backoff
+        and re-check live memory before every attempt, so the server is only
+        restarted once the system is no longer under pressure.
+        """
+
+        def retry_later() -> None:
+            backoff = MEMORY_RETRY_BACKOFF_SECONDS
+            while True:
+                time.sleep(backoff)
+                try:
+                    if client._fulloch_backend_state != "FAILED":
+                        return  # recovered through another path (e.g. a request-triggered restart)
+                    if restart_in_progress.is_set():
+                        logger.info("Memory retry skipped: another recovery is already in progress")
+                        return
+                    if memory_guard.snapshot().overloaded():
+                        next_backoff = min(backoff * 2, MEMORY_RETRY_MAX_BACKOFF_SECONDS)
+                        logger.warning(
+                            "Memory retry deferred: system still under pressure; retrying in %d seconds",
+                            next_backoff,
+                        )
+                        backoff = next_backoff
+                        continue
+                    logger.info("Memory pressure cleared; retrying local llama-server recovery")
+                    client._fulloch_memory_cooldown = False
+                    restart(f"{reason} (memory retry)", expected_process=client._fulloch_local_process)
+                    return
+                except Exception:  # noqa: BLE001 - a lost retry means a permanently down backend
+                    logger.exception("Memory retry attempt failed; will retry again on backoff")
+                    backoff = min(backoff * 2, MEMORY_RETRY_MAX_BACKOFF_SECONDS)
+
+        threading.Thread(
+            target=retry_later, daemon=True, name="llama-server-memory-retry"
+        ).start()
 
     def stop_current() -> None:
         _stop_local_server(client._fulloch_local_process)

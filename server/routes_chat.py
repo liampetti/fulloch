@@ -24,9 +24,17 @@ from pydantic import BaseModel, Field
 from ruamel.yaml.error import YAMLError
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
+from starlette.staticfiles import StaticFiles
 
 from core.chat_attachments import ImageTurnBusy
-from core.language_learning import LANGUAGES, LearningSettings, tutor_reply, tutor_speech
+from core.language_learning import (
+    LearningSettings,
+    learning_phrases,
+    tutor_reply,
+    tutor_speech,
+)
+from core.learning_languages import LANGUAGES, SPEECH_BACKENDS, Language, voice_languages
+from core.learning_stickers import CATALOGUE
 from core.satellite_context import current_conversation_id
 from core.tts_session import TtsSession
 
@@ -38,6 +46,7 @@ _SERVER_DIR = Path(__file__).resolve().parent
 _LOGO_PATH = _SERVER_DIR.parent / "fulloch.png"
 _PARLOCH_PATH = _SERVER_DIR.parent / "parloch.png"
 _ANIMATION_PATH = _SERVER_DIR.parent / "utils" / "fulloch_animate.png"
+_ANIMATION_FILES = StaticFiles(directory=_ANIMATION_PATH.parent, check_dir=False)
 _SERVER_INSTANCE_ID = uuid.uuid4().hex
 logger = logging.getLogger(__name__)
 HISTORY_LIMIT = 200
@@ -159,6 +168,19 @@ class ChatRequest(BaseModel):
 class LearningTurn(BaseModel):
     session: str = Field(min_length=1, max_length=64)
     text: str | None = Field(default=None, max_length=4000)
+    turn_number: int | None = Field(default=None, ge=0)
+    resume: bool = False
+
+
+class StickerGoal(BaseModel):
+    target: Language
+    sticker: str | None = Field(max_length=64)
+
+
+class LearningReplay(BaseModel):
+    session: str = Field(min_length=1, max_length=64)
+    text: str = Field(min_length=1, max_length=4000)
+    language: str = Field(min_length=2, max_length=8)
 
 
 class ExclusiveEnd(BaseModel):
@@ -327,12 +349,14 @@ def register_chat_routes(
         nonlocal active_learning
         active_learning = {
             "id": session_id, "tab": tab, "chat": active_chat_id, "timer": None, "turn": None,
-            "pending": None, "notice": "",
+            "pending": None, "notice": "", "unlocks": [],
         }
         arm_learning_idle(active_learning)
         assistant = context.assistant
-        if getattr(assistant, "_tts_backend", None) == "pocket-tts-pytorch":
-            settings = store.learning(active_chat_id)["settings"]
+        state = store.learning(active_chat_id)
+        assistant.set_learning_phrases(session_id, learning_phrases(state))
+        settings = state["settings"]
+        if getattr(assistant, "_tts_backend", None) == "pocket-tts-pytorch" and supports_lesson(settings):
             try:
                 assistant._tts_module.prepare_languages(settings["primary"], settings["target"])
             except OSError:
@@ -511,24 +535,46 @@ def register_chat_routes(
             chat_id = event.get("conversation_id")
             if event["role"] == "thinking" and not chat_id:
                 return
+            proactive_text = event["role"] == "assistant" and event.get("source") == "proactive"
             if chat_id and chat_id != active_chat_id:
-                try:
-                    store.append_archived(chat_id, event)
-                except Exception:
-                    logger.exception("Could not persist an event for an archived conversation")
-                return
+                if proactive_text and store.title_info(chat_id) is None:
+                    # The conversation it targeted is gone; keep the text in
+                    # the active one instead of dropping it.
+                    chat_id = None
+                else:
+                    try:
+                        if store.append_archived(chat_id, event):
+                            broadcast_event({"role": "conversation_history_changed"})
+                    except Exception:
+                        logger.exception("Could not persist an event for an archived conversation")
+                    return
             event = {**event, "conversation_id": active_chat_id}
             if active_is_learning:
+                if proactive_text:
+                    # Learning owns the voice, so the announcement cannot be
+                    # spoken. Persist it as text — live and across reloads —
+                    # so it is readable when the lesson ends.
+                    try:
+                        store.append_learning(active_chat_id, [event], store.learning(active_chat_id))
+                    except Exception:
+                        logger.exception("Could not persist proactive speech during a lesson")
+                        conversation_storage_healthy = False
+                    history_log.append(event)
+                    broadcast_event({**event, "revision": conversation_revision})
                 return
             history_log.append(event)
+            history_changed = False
             if event.get("role") != "reset":
                 saved = assistant_context() if event.get("role") == "assistant" and event.get("source") in {"text", "voice"} else None
                 try:
-                    store.append(event, saved)
+                    history_changed = store.append(event, saved)
                 except Exception:
                     logger.exception("Could not persist the active conversation")
                     conversation_storage_healthy = False
-            broadcast_event({**event, "revision": conversation_revision})
+            broadcast_event({
+                **event, "revision": conversation_revision,
+                **({"conversation_history_changed": True} if history_changed else {}),
+            })
             if not conversation_storage_healthy:
                 broadcast_event({"role": "conversation_storage_error", "ts": time.time(),
                                  "revision": conversation_revision})
@@ -613,10 +659,10 @@ def register_chat_routes(
         try:
             config = read_config(context.config_path)
         except (OSError, YAMLError) as error:
-            logger.warning("Could not read experimental configuration: %s", error)
+            logger.warning("Could not read language learning configuration: %s", error)
             config = {}
-        experimental = config.get("experimental") if isinstance(config, dict) else None
-        learn_enabled = isinstance(experimental, dict) and experimental.get("learn_enabled") is True
+        learning_config = config.get("language_learning") if isinstance(config, dict) else None
+        learn_enabled = isinstance(learning_config, dict) and learning_config.get("enabled") is True
         assistant._chat_id_provider = lambda: active_chat_id
         assistant._chat_events_provider = chat_events
         assistant._chat_turn_start = begin_chat_turn
@@ -645,23 +691,19 @@ def register_chat_routes(
             )
         return html
 
-    def _is_remote_llm() -> bool:
-        a = context.assistant
-        return a is not None and getattr(a, "llm_backend", None) == "openai"
-
     @app.get("/logo.png")
     def logo(request: Request) -> FileResponse:
-        # Wizard previews can force branding before the backend is running.
+        # The canvas requests a specific sprite; the default follows live health.
         q = request.query_params.get("remote")
-        remote = (q == "1") if q is not None else _is_remote_llm()
+        remote = (q == "1") if q is not None else getattr(context.assistant, "endpoint_location", None) == "external"
         path = _PARLOCH_PATH if remote and _PARLOCH_PATH.is_file() else _LOGO_PATH
         return FileResponse(path, media_type="image/png", headers={"Cache-Control": "no-cache"})
 
     @app.get("/fulloch_animate.png")
-    def animation_sheet() -> FileResponse:
-        return FileResponse(
-            _ANIMATION_PATH, media_type="image/png", headers={"Cache-Control": "no-cache"},
-        )
+    async def animation_sheet(request: Request) -> Response:
+        response = await _ANIMATION_FILES.get_response(_ANIMATION_PATH.name, request.scope)
+        response.headers["Cache-Control"] = "no-cache"
+        return response
 
     @app.get("/config")
     def get_config() -> JSONResponse:
@@ -835,6 +877,34 @@ def register_chat_routes(
             clear_chat()
             return conversation_changed("reset")
 
+    @app.get("/learn/stickers")
+    def sticker_book(target: Language, request: Request) -> dict:
+        require_ready()
+        require_learn_enabled()
+        with history_lock:
+            guard_chat(request)
+            return store.stickers(target, full=True)
+
+    @app.post("/learn/goal")
+    def sticker_goal(req: StickerGoal, request: Request) -> dict:
+        require_ready()
+        require_learn_enabled()
+        with history_lock:
+            guard_chat(request)
+            try:
+                store.set_sticker_goal(req.target, req.sticker)
+            except ValueError as error:
+                raise HTTPException(status_code=422, detail=str(error)) from error
+            return {"ok": True}
+
+    @app.get("/learn/sessions")
+    def saved_lessons(request: Request, offset: int = Query(0, ge=0, le=2**63 - 1)) -> dict:
+        require_ready()
+        require_learn_enabled()
+        with history_lock:
+            guard_chat(request)
+            return store.lessons(offset)
+
     @app.post("/learn/start")
     def start_learning(settings: LearningSettings, request: Request) -> dict:
         require_ready()
@@ -842,7 +912,10 @@ def register_chat_routes(
         with manage_conversation(), history_lock:
             guard_chat(request)
             assistant = context.assistant
-            if not assistant.llm_enabled or assistant.slm_model is None:
+            available = voice_languages(assistant)
+            if available and not {settings.primary, settings.target}.issubset(available):
+                raise HTTPException(status_code=422, detail="Choose languages supported by the current speech models.")
+            if not assistant.llm_enabled or getattr(assistant, "active_model", assistant.slm_model) is None:
                 raise HTTPException(status_code=503, detail="Language practice needs an available AI model.")
             if not conversation_storage_healthy:
                 raise HTTPException(status_code=503, detail="The active conversation could not be fully persisted.")
@@ -850,7 +923,8 @@ def register_chat_routes(
             try:
                 store.start_new(
                     assistant_context(), title=f"{LANGUAGES[settings.target]} practice",
-                    learning={"settings": settings.model_dump(), "task": "", "completed": 0},
+                    learning={"settings": settings.model_dump(exclude_none=True), "task": "",
+                              "completed": 0, "turn_number": 0},
                 )
             except Exception:
                 assistant.release_learning(reservation[0])
@@ -874,8 +948,48 @@ def register_chat_routes(
             if not session or session["tab"] != browser_tab(request) or session["id"] != req.session:
                 raise HTTPException(status_code=409, detail="This learning session has ended or is open elsewhere.")
             text = (req.text or "").strip()
-            work = begin_learning_turn(session, text)
-        return run_learning_turn(session, text, work) if work else {"ok": True}
+            work = begin_learning_turn(session, text, req.turn_number, resume=req.resume)
+        return run_learning_turn(session, text, work, resume=req.resume) if work else {"ok": True}
+
+    def _start_learning_speech(text: str, language: str, satellite_id: str) -> bool:
+        """Replay one learning bubble without growing request threads."""
+        if not proactive_slots.acquire(blocking=False):
+            return False
+
+        def run() -> None:
+            try:
+                if not context.assistant.speak_learning(text, language, satellite_id):
+                    logger.info("Learning replay skipped: this backend cannot play %s", language)
+            finally:
+                proactive_slots.release()
+
+        threading.Thread(target=run, daemon=True, name="learn-replay").start()
+        return True
+
+    @app.post("/learn/replay")
+    def learning_replay(req: LearningReplay, request: Request) -> dict:
+        require_ready()
+        require_learn_enabled()
+        with history_lock:
+            session = active_learning
+            if not session or session["tab"] != browser_tab(request) or session["id"] != req.session:
+                raise HTTPException(status_code=409, detail="This learning session has ended or is open elsewhere.")
+            sat = learning_satellite(session)
+            if sat is None or sat.tts_sink is None:
+                raise HTTPException(status_code=409, detail="Voice playback is not connected for this session.")
+            text = (req.text or "").strip()
+            if not text:
+                raise HTTPException(status_code=400, detail="empty text")
+            if req.language not in SPEECH_BACKENDS.get(getattr(context.assistant, "_tts_backend", None), ()):
+                raise HTTPException(status_code=400, detail="unsupported language")
+            if session["turn"] is not None:
+                # A replay replaces whatever the tutor is speaking right now;
+                # the bubbles are already saved, so stopping the turn only
+                # cuts off the remaining speech.
+                session["turn"].stop()
+        if not _start_learning_speech(text, req.language, sat.id):
+            raise HTTPException(status_code=429, detail="too many pending speech requests")
+        return {"ok": True}
 
     def learning_satellite(session):
         return next(
@@ -883,13 +997,17 @@ def register_chat_routes(
             None,
         )
 
-    def begin_learning_turn(session, text):
+    def begin_learning_turn(session, text, turn_number=None, *, resume=False):
         if session["turn"]:
             raise HTTPException(status_code=409, detail="Wait for the current practice turn to finish.")
         state = store.learning(session["chat"])
         if not state:
             raise HTTPException(status_code=409, detail="This learning chat no longer exists.")
-        if not text and state["task"]:
+        if turn_number is not None and turn_number != state.get("turn_number", 0):
+            raise HTTPException(status_code=409, detail="This practice turn has already changed.")
+        if resume and (text or not state["task"]):
+            raise HTTPException(status_code=400, detail="Only an existing task can be replayed.")
+        if not resume and not text and state["task"]:
             return None
         if text and not state["task"]:
             raise HTTPException(status_code=409, detail="Start the first practice task before answering.")
@@ -897,7 +1015,8 @@ def register_chat_routes(
         session["notice"] = ""
         session["timer"].cancel()
         broadcast_event({"role": "exclusive_changed"})
-        return turn, state, history_log[-12:]
+        # Snapshot under the lock; the tutor fits this to the active model.
+        return turn, state, history_log.copy()
 
     def on_learning_transcript(event):
         with history_lock:
@@ -905,10 +1024,10 @@ def register_chat_routes(
             if not session or session["id"] != event["session"]:
                 return
             sat = learning_satellite(session)
-            if not sat or sat.id != event["satellite_id"] or sat.user_muted or not learning_voice_available():
+            if not sat or sat.id != event["satellite_id"] or sat.user_muted:
                 return
             state = store.learning(session["chat"])
-            if not state or not state["task"]:
+            if not state or not state["task"] or not learning_voice_available(state["settings"]):
                 return
             session["pending"] = (event["text"][:4000], sat.id)
             if session["turn"]:
@@ -937,12 +1056,33 @@ def register_chat_routes(
         threading.Thread(target=respond, name="learn-voice", daemon=True).start()
         return True
 
-    def run_learning_turn(session, text, work, *, voice=False):
+    def speak_turn(session, turn, sat, parts, settings):
+        assistant = context.assistant
+        if not sat or sat.tts_sink is None or turn.cancelled or not supports_lesson(settings):
+            return
+        # Stop the producer on disconnect before draining its bounded queue.
+        sat.turn_session = turn
+        try:
+            all_spoken = assistant.satellites.get(sat.id) is sat and tutor_speech(assistant, sat, parts, turn)
+        except Exception:  # noqa: BLE001 - the saved text remains available
+            logger.exception("Practice speech synthesis failed")
+            all_spoken = False
+        finally:
+            sat.turn_session = None
+        if not all_spoken and not turn.cancelled:
+            session["notice"] = "Some speech audio is unavailable in the selected language. Read the reply in chat."
+
+    def run_learning_turn(session, text, work, *, voice=False, resume=False):
         assistant = context.assistant
         turn, state, events = work
         try:
             if turn.cancelled:
                 return {"ok": False}
+            if resume:
+                parts = [(e["content"], e["language"]) for e in events
+                         if e.get("source") == "learn" and e.get("role") == "assistant" and e.get("language")][-2:]
+                speak_turn(session, turn, learning_satellite(session), parts, state["settings"])
+                return {"ok": not turn.cancelled}
             try:
                 reply = tutor_reply(assistant, state, events, text, lambda: turn.cancelled, voice=voice)
             except Exception as error:  # noqa: BLE001 - no normal assistant fallback
@@ -976,20 +1116,26 @@ def register_chat_routes(
                     messages.append({**metadata, "role": "assistant", "ts": now,
                                      "content": part, "language": language})
                     now = nextafter(now, inf)
-                store.append_learning(session["chat"], messages, state)
+                state["turn_number"] = state.get("turn_number", 0) + 1
+                history_changed, awards = store.append_learning(
+                    session["chat"], messages, state, outcome=reply.outcome,
+                )
+                # Ephemeral: reloading a saved chat starts with an empty notification list.
+                session["unlocks"].extend(
+                    {"id": key, "name": CATALOGUE[key].name, "reason": CATALOGUE[key].requirement}
+                    for key in awards
+                )
+                assistant.set_learning_phrases(session["id"], learning_phrases(state))
                 history_log.extend(messages)
                 for event in messages:
-                    broadcast_event({**event, "revision": conversation_revision})
+                    broadcast_event({
+                        **event, "revision": conversation_revision,
+                        **({"conversation_history_changed": True}
+                           if history_changed and event["role"] == "user" else {}),
+                    })
                 broadcast_event({"role": "exclusive_changed"})
                 sat = learning_satellite(session)
-            if sat and sat.tts_sink is not None and not turn.cancelled:
-                try:
-                    all_spoken = tutor_speech(assistant, sat, parts, turn)
-                except Exception:  # noqa: BLE001 - the saved text remains available
-                    logger.exception("Practice speech synthesis failed")
-                    all_spoken = False
-                if not all_spoken and not turn.cancelled:
-                    session["notice"] = "Some speech audio is unavailable in the selected language. Read the reply in chat."
+            speak_turn(session, turn, sat, parts, state["settings"])
             return {"ok": not turn.cancelled}
         finally:
             with history_lock:
@@ -1001,11 +1147,15 @@ def register_chat_routes(
                         arm_learning_idle(session, seconds)
                         broadcast_event({"role": "exclusive_changed"})
 
-    def learning_voice_available():
+    def supports_lesson(settings):
+        # Saved lessons can outlive a change of model stack. Resume by text
+        # rather than losing the task or speaking in the wrong language.
+        return {settings["primary"], settings["target"]}.issubset(voice_languages(context.assistant))
+
+    def learning_voice_available(settings):
         assistant = context.assistant
         return getattr(assistant, "asr_pipe", None) is not None and (
-            assistant._models.get("asr", {}).get("backend") in {"qwen", "orukeet"}
-            and assistant.audio_capture.mic_globally_enabled
+            supports_lesson(settings) and assistant.audio_capture.mic_globally_enabled
         )
 
     @app.post("/exclusive/end")
@@ -1165,8 +1315,18 @@ def register_chat_routes(
             learning = store.learning(chat_id) if active_is_learning else None
             if learning:
                 learning["session"] = owner[2] if own_exclusive and owner[0] == "learn" else None
-                learning["voice"] = learn_enabled and learning_voice_available()
+                learning["voice"] = learn_enabled and learning_voice_available(learning["settings"])
+                if learning["voice"]:
+                    # An explicit explanation may use a third, text-only language.
+                    learning["replay_languages"] = sorted(SPEECH_BACKENDS[context.assistant._tts_backend])
+                if learn_enabled and (not owner or own_exclusive):
+                    settings = learning["settings"]
+                    learning["stickers"] = store.stickers(
+                        settings["target"], level=settings["level"], voice=learning["voice"],
+                        scenario=learning.get("scenario"),
+                    )
                 if learning["session"]:
+                    learning["unlocks"] = active_learning["unlocks"].copy()
                     learning["busy"] = bool(active_learning["turn"])
                     learning["notice"] = active_learning["notice"]
             for event in reversed(history_log):
@@ -1179,15 +1339,20 @@ def register_chat_routes(
                     break
         owner_id = context.assistant._turn_arbiter.owner
         owner_sat = context.assistant.satellites.get(owner_id) if owner_id else None
+        location = getattr(context.assistant, "endpoint_location", None)
+        cascade = getattr(context.assistant, "model_cascade", None)
         payload.update({
             "state": context.assistant.get_state(),
             "mic_enabled": context.assistant.audio_capture.mic_globally_enabled,
             "last_utterance": last_utterance,
             "last_response": last_response,
-            "remote_llm": _is_remote_llm(),
+            "remote_llm": location == "external",
+            "lan_llm": location == "lan",
+            "endpoint_configured": (cascade.remote is not None if cascade is not None
+                                    else getattr(context.assistant, "llm_backend", None) == "openai"),
+            "model_cascade": cascade.status() if cascade is not None else [],
             "image_attachments": getattr(context.assistant, "supports_image_attachments", False) is True,
-            "llm_unreachable": _is_remote_llm()
-            and bool(getattr(context.assistant, "remote_llm_unreachable", False)),
+            "llm_unreachable": getattr(context.assistant, "remote_llm_unreachable", False) is True,
             "satellite_count": sum(1 for sid in context.assistant.satellites if sid != "dashboard-text"),
             "active_owner_id": owner_id,
             "active_owner_label": (owner_sat.label or owner_sat.ha_area_name) if owner_sat is not None else None,
@@ -1204,6 +1369,9 @@ def register_chat_routes(
             "conversation_id": chat_id,
             "thinking_job": context.assistant.active_thinking_task(chat_id),
             "learn_enabled": learn_enabled,
+            "learning_languages": LANGUAGES if learn_enabled or learning else {},
+            "learning_voice_languages": voice_languages(context.assistant) if learn_enabled else [],
+            "learning_tts_supported": getattr(context.assistant, "_tts_backend", None) in SPEECH_BACKENDS,
             "learning": learning,
             "exclusive": (
                 {"mode": owner[0], "own": own_exclusive, "label": owner[3],
@@ -1313,6 +1481,9 @@ def register_chat_routes(
                 "area": session.ha_area_name or "",
                 "transport": transport,
                 "device_id": session.device_id or "",
+                "device_info": session.device_info,
+                "connected_at": session.connected_at,
+                "half_duplex": context.assistant.barge_in != "wakeword" and not session.conversation_mode,
                 "conversation_mode": session.conversation_mode,
                 "conversation_owner": satellite_id == owner_id,
                 "muted": session.user_muted,
@@ -1555,6 +1726,8 @@ def register_chat_routes(
 
         async def gen():
             try:
+                # Flush a first chunk even when there are no chat events yet.
+                yield ": connected\n\n"
                 next_keepalive = time.monotonic() + SUBSCRIBER_IDLE_KEEPALIVE_S
                 while True:
                     if await request.is_disconnected():
@@ -1586,4 +1759,7 @@ def register_chat_routes(
                 if tab and not count:
                     stop_learning(tab=tab)
 
-        return StreamingResponse(gen(), media_type="text/event-stream")
+        return StreamingResponse(
+            gen(), media_type="text/event-stream",
+            headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        )

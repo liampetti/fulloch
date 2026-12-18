@@ -101,6 +101,8 @@ class TurnStats:
 
     # LLM generation, aggregated across every agent-loop call this turn.
     llm_calls: int = 0
+    llm_model: Optional[str] = None
+    model_route: list[str] = field(default_factory=list)
     tool_dispatches: int = 0
     llm_ttft: Optional[float] = None  # first token, first call
     llm_gen_seconds: float = 0.0
@@ -187,9 +189,11 @@ class TurnStats:
 
         if self.route is not None:
             payload["route"] = self.route
+        if self.model_route:
+            payload["model_route"] = list(self.model_route)
 
         if self.laya_seconds is not None:
-            payload["laya"] = {"seconds": round(self.laya_seconds, 2), "model": _LABELS["llm"]}
+            payload["laya"] = {"seconds": round(self.laya_seconds, 2), "model": "Laya (semantic commands)"}
 
         if self.retrieval_seconds is not None:
             payload["retrieval"] = {
@@ -206,7 +210,7 @@ class TurnStats:
             )
             payload["llm"] = {
                 "seconds": round(self.llm_gen_seconds, 2),
-                "model": _LABELS["llm"],
+                "model": self.llm_model or _LABELS["llm"],
                 "ttft": round(self.llm_ttft, 2) if self.llm_ttft is not None else None,
                 "tps": round(end_to_end_tps, 1) if end_to_end_tps is not None else None,
                 # No backend currently exposes a decode-only duration reliably.

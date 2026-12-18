@@ -633,6 +633,293 @@ export function createArtifactCards({ submitCommand }) {
     return card;
   };
 
+  const externalUrl = (value) => {
+    if (typeof value !== 'string' || !value) return null;
+    try {
+      const url = new URL(value);
+      return ['http:', 'https:'].includes(url.protocol) ? url : null;
+    } catch { return null; }
+  };
+  const appendExternalLink = (parent, value, label) => {
+    const url = externalUrl(value);
+    if (!url) return;
+    const link = document.createElement('a');
+    link.href = url.href;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = label;
+    parent.append(link);
+  };
+  const isoDate = (value) => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) ? value : '';
+  const scorePattern = /^\d{1,4}(?:\s*[-/–]\s*\d{1,4})?(?:\s*\(\d{1,4}(?:\.\d)?\))?$/;
+  const validScore = (value) => typeof value === 'string' && value.split(' & ').every(part => scorePattern.test(part));
+  const cardHeading = (className, svg, title) => {
+    const heading = document.createElement('div');
+    heading.className = className;
+    heading.innerHTML = svg;
+    const strong = document.createElement('strong');
+    strong.textContent = title;
+    heading.append(strong);
+    return heading;
+  };
+
+  const renderSportsCard = (data) => {
+    if (!data || data.type !== 'sports_scores' || typeof data.query !== 'string'
+        || !Array.isArray(data.matches) || !data.matches.length || data.matches.length > 3) return null;
+    const matches = data.matches.filter(match => Array.isArray(match?.teams) && match.teams.length === 2
+        && match.teams.every(team => typeof team?.name === 'string' && team.name && validScore(team?.score))
+        && ['live', 'break', 'paused', 'finished'].includes(match?.status)
+        && typeof match?.started_at === 'string');
+    if (!matches.length) return null;
+    const card = document.createElement('section');
+    card.className = 'artifact sports-card';
+    card.append(cardHeading('sports-heading',
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 4c-2.8 2-4.4 4.8-4.4 8S9.2 18 12 20c2.8-2 4.4-4.8 4.4-8S14.8 6 12 4M4.3 9.2c2.4 1.4 5 2 7.7 2s5.3-.6 7.7-2"/></svg>',
+      `Scores: ${data.query}`));
+    for (const match of matches) {
+      const row = document.createElement('div');
+      row.className = 'sport-match';
+      const top = document.createElement('div');
+      top.className = 'sport-match-top';
+      if (typeof match.league === 'string' && match.league) {
+        const league = document.createElement('span');
+        league.textContent = match.league;
+        top.append(league);
+      }
+      const live = match.status !== 'finished';
+      const badge = document.createElement('span');
+      badge.className = live ? 'sport-status live' : 'sport-status';
+      const dot = document.createElement('i');
+      dot.setAttribute('aria-hidden', 'true');
+      badge.append(dot, live ? 'Live' : 'Final');
+      top.append(badge);
+      row.append(top);
+      const notes = [match.stage, match.summary].filter(value => typeof value === 'string' && value).join(' · ');
+      if (notes) {
+        const note = document.createElement('div');
+        note.className = 'sport-note';
+        note.textContent = notes;
+        row.append(note);
+      }
+      for (const team of match.teams) {
+        const line = document.createElement('div');
+        line.className = 'sport-team';
+        const name = document.createElement('span');
+        name.textContent = team.name;
+        const score = document.createElement('strong');
+        score.textContent = String(team.score);
+        line.append(name, score);
+        if (Number.isInteger(team.penalties) && team.penalties >= 0) {
+          const pens = document.createElement('small');
+          pens.textContent = `${team.penalties} pens`;
+          line.append(pens);
+        }
+        row.append(line);
+      }
+      const start = new Date(match.started_at);
+      if (!Number.isNaN(start.getTime())) {
+        const time = document.createElement('time');
+        time.dateTime = start.toISOString();
+        time.textContent = `Start ${start.toLocaleString(undefined, {
+          weekday: 'short', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+        })}`;
+        row.append(time);
+      }
+      appendExternalLink(row, match.source_url, 'Google Sports');
+      card.append(row);
+    }
+    return card;
+  };
+
+  const renderHotelCard = (data) => {
+    if (!data || data.type !== 'hotel_search' || typeof data.location !== 'string' || !data.location
+        || !Array.isArray(data.offers) || !data.offers.length) return null;
+    const offers = data.offers.filter(offer => typeof offer?.name === 'string' && offer.name).slice(0, 5);
+    if (!offers.length) return null;
+    const card = document.createElement('section');
+    card.className = 'artifact hotel-card';
+    card.append(cardHeading('hotel-heading',
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 18v-8m0 4h18v4m0-4v-3a3 3 0 0 0-3-3h-7v6M6.5 11a1.8 1.8 0 1 0 0-3.6 1.8 1.8 0 0 0 0 3.6"/></svg>',
+      `Hotels in ${data.location}`));
+    const checkIn = isoDate(data.check_in), checkOut = isoDate(data.check_out);
+    if (checkIn && checkOut) {
+      const dates = document.createElement('p');
+      dates.className = 'hotel-dates';
+      dates.textContent = `${checkIn} → ${checkOut}`;
+      card.append(dates);
+    }
+    const sources = Array.isArray(data.sources) ? data.sources : [];
+    offers.forEach((offer, index) => {
+      const row = document.createElement('div');
+      row.className = 'hotel-offer';
+      const details = document.createElement('div');
+      details.className = 'hotel-details';
+      const name = document.createElement('strong');
+      name.className = 'hotel-name';
+      name.textContent = offer.name;
+      details.append(name);
+      if (typeof offer.address === 'string' && offer.address && offer.address !== 'address unavailable') {
+        const address = document.createElement('span');
+        address.className = 'hotel-address';
+        address.textContent = offer.address;
+        details.append(address);
+      }
+      const chips = document.createElement('div');
+      chips.className = 'hotel-chips';
+      const rating = offer.rating;
+      if ((typeof rating === 'number' && Number.isFinite(rating))
+          || (typeof rating === 'string' && rating && rating !== 'rating unavailable')) {
+        const chip = document.createElement('span');
+        chip.className = 'hotel-chip';
+        chip.textContent = `★ ${rating}`;
+        chips.append(chip);
+      }
+      if (offer.free_cancellation === true) {
+        const chip = document.createElement('span');
+        chip.className = 'hotel-chip';
+        chip.textContent = 'Free cancellation';
+        chips.append(chip);
+      }
+      if (chips.childElementCount) details.append(chips);
+      const price = document.createElement('div');
+      price.className = 'hotel-price';
+      if (typeof offer.total === 'string' && offer.total && offer.total !== 'price unavailable') {
+        price.textContent = offer.total;
+      }
+      row.append(details, price);
+      appendExternalLink(row, sources[index]?.url, 'View offer');
+      card.append(row);
+    });
+    return card;
+  };
+
+  const renderPricesCard = (data) => {
+    if (!data || data.type !== 'product_prices' || typeof data.query !== 'string'
+        || !Array.isArray(data.sources) || !data.sources.length) return null;
+    const rows = data.sources.filter(source => typeof source?.title === 'string' && source.title
+        && typeof source?.seller === 'string' && source.seller
+        && typeof source?.listed_price === 'string' && source.listed_price).slice(0, 3);
+    if (!rows.length) return null;
+    const card = document.createElement('section');
+    card.className = 'artifact prices-card';
+    card.append(cardHeading('prices-heading',
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h7l9 9-7 7-9-9V5Z"/><circle cx="8.5" cy="8.5" r="1.2"/></svg>',
+      `Prices: ${data.query}`));
+    for (const source of rows) {
+      const item = document.createElement('div');
+      item.className = 'prices-item';
+      const title = document.createElement('strong');
+      title.textContent = source.title;
+      const seller = document.createElement('span');
+      seller.className = 'prices-seller';
+      seller.textContent = source.seller;
+      const amount = document.createElement('strong');
+      amount.className = 'prices-amount';
+      amount.textContent = source.listed_price;
+      item.append(title, seller, amount);
+      appendExternalLink(item, source.url, 'Open listing');
+      card.append(item);
+    }
+    return card;
+  };
+
+  const renderEventsCard = (data) => {
+    if (!data || data.type !== 'event_list' || typeof data.query !== 'string'
+        || !Array.isArray(data.sources) || !data.sources.length) return null;
+    const rows = data.sources.filter(source => typeof source?.title === 'string' && source.title
+        && isoDate(source?.event_date)).slice(0, 3);
+    if (!rows.length) return null;
+    const card = document.createElement('section');
+    card.className = 'artifact events-card';
+    card.append(cardHeading('events-heading',
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="16" rx="2"/><path d="M8 3v4m8-4v4M4 10h16m-11 4h6"/></svg>',
+      `Events: ${data.query}`));
+    for (const source of rows) {
+      const item = document.createElement('div');
+      item.className = 'event-item';
+      const top = document.createElement('div');
+      top.className = 'event-top';
+      const title = document.createElement('strong');
+      title.textContent = source.title;
+      const date = document.createElement('span');
+      date.className = 'event-date';
+      date.textContent = source.event_date;
+      top.append(title, date);
+      item.append(top);
+      const venue = [typeof source.venue === 'string' ? source.venue : '',
+                     typeof source.address === 'string' ? source.address : ''].filter(Boolean).join(', ');
+      if (venue) {
+        const place = document.createElement('span');
+        place.className = 'event-venue';
+        place.textContent = venue;
+        item.append(place);
+      }
+      appendExternalLink(item, source.url, 'View event');
+      card.append(item);
+    }
+    return card;
+  };
+
+  const renderPlaceCard = (data) => {
+    if (!data || data.type !== 'place_hours' || typeof data.query !== 'string'
+        || !Array.isArray(data.sources) || !data.sources.length) return null;
+    const rows = data.sources.filter(source => typeof source?.title === 'string' && source.title).slice(0, 3);
+    if (!rows.length) return null;
+    const card = document.createElement('section');
+    card.className = 'artifact place-card';
+    card.append(cardHeading('place-heading',
+      '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path d="M12 7.5V12l3 2"/></svg>',
+      `Hours: ${data.query}`));
+    for (const source of rows) {
+      const item = document.createElement('div');
+      item.className = 'place-item';
+      const top = document.createElement('div');
+      top.className = 'place-top';
+      const title = document.createElement('strong');
+      title.textContent = source.title;
+      top.append(title);
+      if (typeof source.open_state === 'string' && source.open_state) {
+        const state = document.createElement('span');
+        state.className = /^open/i.test(source.open_state) ? 'place-state open' : 'place-state';
+        state.textContent = source.open_state;
+        top.append(state);
+      }
+      item.append(top);
+      if (typeof source.address === 'string' && source.address) {
+        const address = document.createElement('span');
+        address.className = 'place-address';
+        address.textContent = source.address;
+        item.append(address);
+      }
+      const hours = source.hours;
+      if (hours && typeof hours === 'object' && !Array.isArray(hours)) {
+        const days = Object.entries(hours)
+          .filter(([day, value]) => typeof day === 'string' && typeof value === 'string').slice(0, 7);
+        if (days.length) {
+          const details = document.createElement('details');
+          const summary = document.createElement('summary');
+          summary.textContent = 'Weekly hours';
+          const list = document.createElement('div');
+          list.className = 'place-hours';
+          for (const [day, value] of days) {
+            const line = document.createElement('div');
+            const label = document.createElement('span');
+            label.textContent = `${day.charAt(0).toUpperCase()}${day.slice(1)}`;
+            const valueEl = document.createElement('span');
+            valueEl.textContent = value;
+            line.append(label, valueEl);
+            list.append(line);
+          }
+          details.append(summary, list);
+          item.append(details);
+        }
+      }
+      appendExternalLink(item, source.url, 'Google Maps');
+      card.append(item);
+    }
+    return card;
+  };
+
   const validReportUrl = value => typeof value === 'string'
     && /^\/reports\/fulloch-reports\/(?:[0-9]{8}T[0-9]{12}Z-[a-z0-9-]{1,64}-[0-9a-f]{8}(?:-partial)?|[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9a-f]{8})$/.test(value);
 
@@ -932,6 +1219,11 @@ export function createArtifactCards({ submitCommand }) {
     if (artifact?.type === 'notes_search') return renderNotesSearchCard(artifact);
     if (artifact?.type === 'todos') return renderTodosCard(artifact);
     if (artifact?.type === 'web_research') return renderWebResearchCard(artifact);
+    if (artifact?.type === 'sports_scores') return renderSportsCard(artifact);
+    if (artifact?.type === 'hotel_search') return renderHotelCard(artifact);
+    if (artifact?.type === 'product_prices') return renderPricesCard(artifact);
+    if (artifact?.type === 'event_list') return renderEventsCard(artifact);
+    if (artifact?.type === 'place_hours') return renderPlaceCard(artifact);
     if (artifact?.type === 'finance_exchange_rate') return renderCurrencyConversionCard(artifact);
     if (artifact?.type === 'finance_quote') return renderStockQuoteCard(artifact);
     if (artifact?.type === 'research_report') return renderDomainReportCard(artifact, 'research_report', '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 4h12a2 2 0 0 1 2 2v14l-4-2-4 2-4-2-2 1Z"/><path d="M8 9h8m-8 4h6"/></svg>');

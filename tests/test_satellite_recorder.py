@@ -420,13 +420,15 @@ class TestVadEndpointing:
         assert len(worker.frames) == 1
         assert len(worker.finals) == 1
 
-    def test_live_asr_waits_for_an_idle_wakeword_match(self):
+    @pytest.mark.parametrize("use_vad", [True, False])
+    def test_live_asr_waits_for_an_idle_wakeword_match(self, use_vad):
         ac = AudioCapture(use_vad=False, min_utterance_ms=100, max_utterance_ms=10000)
-        ac._use_vad_enabled = True
+        ac._use_vad_enabled = use_vad
         ac.vad_min_speech_samples = 100
+        ac.silence_chunks_needed = 1
         ac._build_endpointer = lambda: _ScriptedEndpointer(
             [{"speech_started": True}, {}, {"endpointed": True, "last_speech_samples": 5000}]
-        )
+        ) if use_vad else None
 
         class WakewordBackend:
             def feed_pcm(self, _satellite_id, _pcm):
@@ -459,8 +461,9 @@ class TestVadEndpointing:
         ac.set_wakeword_backend(WakewordBackend())
         session = SatelliteSession(id="sat-a", chunk_q=queue.Queue())
         chunk = np.ones(2000, dtype=np.float32) * 0.1
-        for _ in range(3):
-            session.chunk_q.put(chunk)
+        session.chunk_q.put(chunk)
+        session.chunk_q.put(chunk)
+        session.chunk_q.put(np.zeros_like(chunk))
         session.chunk_q.put(None)
 
         ac.satellite_recorder_thread(session)
@@ -495,6 +498,56 @@ class TestVadEndpointing:
         assert buf.shape == (4000,)
         assert np.allclose(buf, 0.5)
         assert np.allclose(endpointer.processed[0], 0.5)
+
+    def test_wakeword_receives_preroll_and_each_speech_chunk_once(self):
+        received = []
+
+        class Backend:
+            def feed_pcm(self, _satellite_id, samples):
+                received.append(samples.copy())
+                return WakewordResult(False, 0.0)
+
+            def reset(self, _satellite_id):
+                pass
+
+        ac = AudioCapture(use_vad=False)
+        ac._use_vad_enabled = True
+        ac._build_endpointer = lambda: _ScriptedEndpointer([{}, {"speech_started": True}, {}, {}])
+        ac.set_wakeword_backend(Backend())
+        session = SatelliteSession(id="sat-a", chunk_q=queue.Queue())
+        chunks = [np.full(3200, value, dtype=np.float32) for value in (0, 0.1, 0.2, 0.3)]
+        for chunk in chunks:
+            session.chunk_q.put(chunk)
+        session.chunk_q.put(None)
+        ac.satellite_recorder_thread(session)
+
+        np.testing.assert_array_equal(np.concatenate(received), np.concatenate(chunks))
+
+    @pytest.mark.parametrize("candidate,verify", [(True, True), (True, False), (False, True)])
+    def test_short_voiced_name_reaches_final_asr_only_for_verification(self, candidate, verify):
+        ac = AudioCapture(use_vad=False)
+        ac._use_vad_enabled = True
+        ac._build_endpointer = lambda: _ScriptedEndpointer([
+            {"speech_started": True}, {"endpointed": True, "last_speech_samples": 3008},
+        ])
+        session = SatelliteSession(id="sat-a", chunk_q=queue.Queue())
+        if candidate:
+            class Backend:
+                def reset(self, _satellite_id):
+                    pass
+
+            ac.set_wakeword_backend(Backend())
+            ac.wake_candidates.verify_asr_wakeword = verify
+            session.kws_candidate = True
+        for _ in range(2):
+            session.chunk_q.put(np.full(4800, 0.1, dtype=np.float32))
+        session.chunk_q.put(None)
+        ac.satellite_recorder_thread(session)
+
+        if candidate and verify:
+            final = ac.audio_queue.get_nowait()
+            assert final[7] and not final[3] and not final[10]
+        assert ac.audio_queue.empty()
 
     def test_wakeword_match_discards_pre_wake_room_audio(self):
         class Endpointer:

@@ -1286,24 +1286,6 @@ def test_announcement_fallback_keeps_verbatim_and_safety_messages_literal():
     assert emission == raw
 
 
-def test_delivery_is_not_spoken_for_lock_actions():
-    from core.agent_emission import can_speak_delivery
-    from tools.capabilities import native_access_class
-
-    assert not can_speak_delivery("wry", [{"intent": "ha_lock", "args": ["front door"]}], access_class=native_access_class)
-    assert can_speak_delivery("wry", [{"intent": "turn_on", "args": ["lamp"]}], access_class=native_access_class)
-
-
-def test_delivery_is_not_spoken_for_read_actions():
-    from core.agent_emission import can_speak_delivery
-    from tools.capabilities import native_access_class
-
-    assert not can_speak_delivery(
-        "wry", [{"intent": "days_between", "args": ["today", "2026-10-03"]}],
-        access_class=native_access_class,
-    )
-
-
 def test_execution_results_replace_model_delivery(monkeypatch):
     import core.agent_loop as al
 
@@ -1342,6 +1324,7 @@ def test_read_action_delivery_cannot_hide_the_tool_result(monkeypatch):
         lambda _prompt: {
             "actions": [{"intent": "days_between", "args": ["2026-08-26", "2026-10-03"]}],
             "delivery": "Calculating the days until departure.",
+            "reply": "There are two days left.",
         },
     )
     monkeypatch.setattr(al.intents, "is_registered_tool", lambda name: name == "days_between")

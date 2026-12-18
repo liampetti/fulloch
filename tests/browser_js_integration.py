@@ -17,6 +17,8 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from core.backends import TTS_MODEL_LANGUAGES  # noqa: E402
+from core.learning_languages import LANGUAGES  # noqa: E402
+from core.learning_stickers import CATALOGUE, collection  # noqa: E402
 from server.config_schema import (  # noqa: E402
     schema_as_dicts,
     tier_presets_as_dicts,
@@ -46,7 +48,11 @@ window.clearInterval = id => { b.intervals.delete(id); clear(id); };
 const revoke = URL.revokeObjectURL.bind(URL);
 URL.revokeObjectURL = url => { b.revoked.push(url); revoke(url); };
 window.EventSource = class {
-  constructor(url) { this.url = url; b.streams.push(this); queueMicrotask(() => this.onopen?.()); }
+  constructor(url) {
+    this.url = url;
+    b.streams.push(this);
+    if (!window.deferStreamOpen) queueMicrotask(() => this.onopen?.());
+  }
   emit(event) { this.onmessage?.({data: JSON.stringify(event)}); }
   close() { this.closed = true; }
 };
@@ -134,7 +140,8 @@ class BrowserModules(unittest.TestCase):
         for backends in self.schema["backends"].values():
             for backend in backends:
                 backend["offerable"] = not backend["gpu_only"]
-        self.status = {"phase": "READY", "state": "idle", "server_instance_id": "test"}
+        self.status = {"phase": "READY", "state": "idle", "server_instance_id": "test",
+                       "learning_languages": LANGUAGES, "learning_voice_languages": [c for c in LANGUAGES if c != "nl"]}
         self.documents = {"documents": [{"path": "Fulloch/example-report.md", "title": "example report"}]}
         self.progress = {"state": "downloading", "assets": []}
         self.intent_prepare_error = False
@@ -161,6 +168,8 @@ class BrowserModules(unittest.TestCase):
         if path.startswith("/static/"):
             file = STATIC / path.removeprefix("/static/")
             mime = "text/javascript" if file.suffix == ".js" else "text/css"
+            if file.suffix == ".webp":
+                mime = "image/webp"
             return route.fulfill(path=file, content_type=mime)
         if path == "/logo.png":
             image = "parloch.png" if "remote=1" in route.request.url else "fulloch.png"
@@ -197,7 +206,7 @@ class BrowserModules(unittest.TestCase):
                          "conversation_id": self.chat_id, "title": self.chat_title,
                          "revision": self.revision, "persisted": True},
             "/conversations": {"conversations": [], "next_offset": None},
-            "/config": {"wakeword": "hey atticus", "restart_required": False},
+            "/config": {"wakeword": "atticus", "restart_required": False},
             "/api/obsidian/status": {}, "/api/obsidian/show-token": {"token": "test-token"},
             "/api/documents": self.documents,
             "/ha/areas": {"available": True, "areas": [{"id": "kitchen", "name": "Kitchen"}]},
@@ -214,6 +223,39 @@ class BrowserModules(unittest.TestCase):
 
     def emit(self, event):
         self.page.evaluate("ev => boundary.streams.at(-1).emit(ev)", {"revision": self.revision, **event})
+
+    def test_transcript_loads_before_the_stream_and_catches_up_on_connect(self):
+        self.page.add_init_script("window.deferStreamOpen = true;")
+        self.page.goto("http://localhost/")
+        self.page.get_by_text("Hello", exact=True).wait_for()
+        self.assertTrue(self.page.locator("#send").is_disabled())
+
+        self.history.append({"role": "assistant", "source": "text", "ts": 2, "content": "Missed reply"})
+        self.page.evaluate("boundary.streams[0].onopen()")
+        self.page.wait_for_function("!document.querySelector('#send').disabled")
+        self.assertEqual(self.page.locator(".msg .bubble").all_text_contents(), ["Hello", "Missed reply"])
+
+    def test_stream_events_survive_an_in_flight_startup_snapshot(self):
+        self.page.add_init_script("window.deferStreamOpen = true;")
+        self.history.append({"role": "assistant", "source": "text", "ts": 2,
+                             "content": "Reply", "stats": {"total": 1.0}})
+        first_request = []
+
+        def hold_first_history(route):
+            if not first_request:
+                first_request.append(route)
+            else:
+                self.route(route)
+
+        self.page.route("**/history?state=true", hold_first_history)
+        with self.page.expect_request("**/history?state=true"):
+            self.page.goto("http://localhost/")
+        self.page.evaluate("boundary.streams[0].onopen()")
+        self.emit({"role": "stats", "ref_ts": 2, "patch": {"total": 2.5}})
+        self.route(first_request[0])
+        self.page.wait_for_function("!document.querySelector('#send').disabled")
+        self.assertEqual(self.page.locator(".stats-btn").inner_text(), "2.50s")
+        self.assertEqual(sum(path == "/history" for path, _, _ in self.requests), 2)
 
     def test_image_attachment_preview_retry_and_chat_switch(self):
         self.open_chat()
@@ -275,6 +317,34 @@ class BrowserModules(unittest.TestCase):
         self.emit({"role": "exclusive_changed"})
         self.page.locator("#attachment-add").wait_for(state="hidden")
 
+    def test_learning_language_choices_follow_running_stack_and_keep_sticker_profiles(self):
+        shared = ["en", "de", "fr", "es", "it", "pt"]
+        self.status.update(learn_enabled=True, learning_voice_languages=[*shared, "nl"])
+        self.open_chat()
+        self.page.get_by_role("button", name="Learn", exact=True).click()
+        dialog = self.page.get_by_role("dialog", name="Practise a language")
+        primary = dialog.get_by_label("Primary language")
+        target = dialog.get_by_label("Learning language")
+        self.assertEqual(target.locator("option").all_text_contents(),
+                         ["Choose a language", "English", "German", "French", "Spanish", "Italian", "Portuguese", "Dutch"])
+        primary.select_option("it")
+        target.select_option("nl")
+        self.status["learning_voice_languages"] = [*shared, "zh", "ja", "ko", "ru"]
+        self.emit({"role": "exclusive_changed"})
+        target.locator("option[value=ja]").wait_for(state="attached")
+        self.assertEqual(primary.input_value(), "it")
+        self.assertEqual(target.input_value(), "")
+        self.assertEqual(primary.locator("option[value=nl]").count(), 0)
+        self.assertEqual(target.locator("option").all_text_contents()[-4:], ["Chinese", "Japanese", "Korean", "Russian"])
+        target.select_option("ko")
+        self.status["learning_voice_languages"] = []
+        self.emit({"role": "exclusive_changed"})
+        target.locator("option[value=nl]").wait_for(state="attached")
+        self.assertEqual(target.input_value(), "ko")
+        self.assertEqual(target.locator("option").count(), 12)
+        self.assertEqual(self.page.locator("#sticker-target option").count(), 11)
+        self.assertIsNone(self.page.locator("#learning-voice-notice").get_attribute("hidden"))
+
     def test_learn_dialog_typed_turn_and_exclusive_lock(self):
         self.open_chat()
         self.assertFalse(self.page.locator("#learn-button").is_visible())
@@ -306,7 +376,12 @@ class BrowserModules(unittest.TestCase):
         dialog = self.page.get_by_role("dialog", name="Practise a language")
         dialog.get_by_label("Primary language").select_option("en")
         dialog.get_by_label("Learning language").select_option("de")
-        dialog.get_by_role("button", name="Continue").click()
+        dialog.get_by_label("Level").select_option("advanced")
+        self.assertEqual(dialog.get_by_label("Scenario").input_value(), "restaurant")
+        dialog.get_by_label("Scenario").select_option("hotel")
+        dialog.get_by_label("Level").select_option("beginner")
+        self.assertFalse(dialog.get_by_label("Scenario").is_visible())
+        dialog.get_by_role("button", name="Start new lesson").click()
         self.page.locator("#learn-settings").get_by_text("German practice", exact=False).wait_for()
         self.page.wait_for_function("boundary.sockets.length === 1")
         self.assertIn("learning=learn-test", self.page.evaluate("boundary.sockets[0].url"))
@@ -337,6 +412,169 @@ class BrowserModules(unittest.TestCase):
         self.page.get_by_text("Saved practice. This conversation is read-only.").wait_for()
         self.assertFalse(self.page.locator("#learn-button").is_visible())
         self.assertTrue(self.page.locator("#send").is_disabled())
+
+    def test_sticker_book_goals_celebrations_and_language_switch(self):
+        self.open_chat()
+        stats = {"tasks": 1, "repairs": 1}
+        earned = {"fulloch-headset": 100, "turtle": 100}
+        calls = []
+
+        def book(route):
+            target = parse_qs(urlparse(route.request.url).query)["target"][0]
+            calls.append(target)
+            data = (stats, earned) if target == "de" else ({}, {})
+            route.fulfill(json=collection(*data, full=True))
+
+        def goal(route):
+            calls.append(route.request.post_data_json)
+            stats["goal"] = calls[-1]["sticker"]
+            lesson["stickers"] = collection(stats, earned, level="beginner")
+            route.fulfill(json={"ok": True})
+
+        self.page.route("**/learn/stickers?*", book)
+        self.page.route("**/learn/goal", goal)
+        lesson = {
+            "settings": {"target": "de", "primary": "en", "level": "beginner", "correction": "important"},
+            "task": "Guten Tag!", "completed": 0, "session": "lesson", "voice": False,
+            "stickers": collection({}, {}, level="beginner"),
+        }
+        self.status.update(learn_enabled=True, learning=lesson, exclusive={"own": True, "mode": "learn"})
+        self.emit({"role": "exclusive_changed"})
+        self.page.locator("#sticker-open").wait_for()
+        self.assertEqual(calls, [])
+        lesson.update(stickers=collection(stats, earned, level="beginner"), completed=1, turn_number=1,
+                      unlocks=[{"id": k, "name": CATALOGUE[k].name, "reason": CATALOGUE[k].requirement}
+                               for k in earned])
+        self.emit({"role": "exclusive_changed"})
+        self.page.get_by_text("Earned: Study buddies · Keep trying").wait_for()
+        self.assertEqual(self.page.locator("#sticker-open").inner_text(), "German stickers · 2 / 64")
+        self.page.locator("#sticker-notice").evaluate("el => el.replaceChildren()")
+        self.page.locator("#sticker-open").click()
+        dialog = self.page.locator("#sticker-book")
+        dialog.get_by_text("Study buddies · 2 / 64").wait_for()
+        self.assertEqual(dialog.locator(".sticker-grid .earned small").all_text_contents(), ["German", "German"])
+        self.page.wait_for_function("""() => {
+            const images = [...document.querySelectorAll('#sticker-groups img')];
+            return images.length === 64 && images.every(img => img.naturalWidth === 256);
+        }""")
+        earned_tile = dialog.get_by_role("button", name="Keep trying, earned in German")
+        self.assertEqual(earned_tile.locator("span").inner_text(), "Keep trying")
+        earned_tile.click()
+        dialog.get_by_text("Earned ", exact=False).first.wait_for()
+        locked = dialog.locator(".sticker-grid .locked")
+        self.assertEqual(locked.all_text_contents(), [""] * 62)
+        sprout = locked.and_(dialog.locator('[data-id="sprout"]'))
+        self.assertRegex(sprout.get_attribute("aria-label"), r"^Locked sticker \d+$")
+        sprout.click()
+        dialog.get_by_text("Complete 5 tasks", exact=True).wait_for()
+        self.assertNotIn("Taking root", dialog.inner_text())
+        dialog.get_by_role("button", name="Set as goal").click()
+        dialog.get_by_role("button", name="Use auto goal").wait_for()
+        self.assertEqual(calls[-1], {"target": "de", "sticker": "sprout"})
+        self.page.set_viewport_size({"width": 360, "height": 700})
+        dialog.get_by_label("Sticker language").select_option("fr")
+        dialog.get_by_text("Newcomer · 0 / 64").wait_for()
+        self.assertEqual(locked.all_text_contents(), [""] * 64)
+        self.assertTrue(dialog.evaluate("d => d.scrollWidth === d.clientWidth"))
+        self.page.keyboard.press("Escape")
+        self.page.get_by_role("button", name="Details", exact=True).click()
+        self.page.locator("#sticker-goal").get_by_text("1 / 5").wait_for()
+        self.assertNotIn("Taking root", self.page.locator("#sticker-goal").inner_text())
+        self.assertFalse(self.page.locator("#sticker-notice").is_visible())
+        lesson.update(stickers=collection(stats, dict.fromkeys(CATALOGUE, 101)), session=None)
+        self.status["exclusive"] = None
+        self.emit({"role": "exclusive_changed"})
+        self.page.get_by_text("Collection complete!").wait_for()
+        self.assertFalse(self.page.locator("#sticker-notice").is_visible())
+
+    def test_lesson_cards_stay_above_a_scrolling_transcript(self):
+        self.status.update(learn_enabled=True, exclusive={"own": True, "mode": "learn"}, learning={
+            "settings": {"target": "de", "primary": "en", "level": "beginner", "correction": "important"},
+            "task": "Guten Tag!", "completed": 12, "session": "lesson", "voice": False,
+            "stickers": collection({"tasks": 12}, {"fulloch-headset": 100}, level="beginner"),
+        })
+        self.history = [
+            {"role": "assistant", "source": "learn", "language": "de", "ts": i, "content": f"Frage {i}?"}
+            for i in range(1, 26)
+        ]
+        self.page.goto("http://localhost/")
+        self.page.get_by_text("Frage 25?").wait_for()
+        self.page.locator("#learn-stop").wait_for()
+        for width, height in [(1280, 800), (360, 700)]:
+            self.page.set_viewport_size({"width": width, "height": height})
+            chat = self.page.locator("#chat")
+            chat.evaluate("el => el.scrollTop = el.scrollHeight")
+            self.assertTrue(chat.evaluate("""el => {
+                const {top, bottom} = el.getBoundingClientRect();
+                const rect = selector => el.querySelector(selector).getBoundingClientRect();
+                const cards = rect('#learn-cards');
+                const latest = rect('.msg:last-child .bubble');
+                return el.scrollTop > el.clientHeight && cards.top >= top &&
+                    rect('#learn-stop').bottom <= cards.bottom && rect('#learn-progress').bottom <= cards.bottom &&
+                    latest.top >= cards.bottom && latest.bottom <= bottom && el.scrollWidth === el.clientWidth;
+            }"""), f"Lesson cards or latest message out of view at {width}px")
+
+    def test_choose_saved_lesson_without_reentering_settings(self):
+        self.status.update(learn_enabled=True)
+        self.open_chat()
+        settings = {"primary": "en", "target": "ja", "level": "beginner", "correction": "important"}
+        self.page.route("**/learn/sessions?offset=0", lambda route: route.fulfill(json={
+            "lessons": [{"id": "saved", "updated": 100, "completed": 5, "settings": settings}], "next_offset": None,
+        }))
+
+        def load(route):
+            self.revision += 1
+            self.status.update(learning={"settings": settings, "completed": 5, "session": "back",
+                                         "task": "こんにちは！", "voice": False})
+            route.fulfill(json={"revision": self.revision})
+
+        self.page.route("**/conversations/saved/load", load)
+        self.page.get_by_role("button", name="Learn", exact=True).click()
+        self.page.get_by_role("button", name="Continue a saved lesson").click()
+        with self.page.expect_request("**/conversations/saved/load") as opened:
+            self.page.get_by_role("button", name="Japanese · beginner", exact=False).click()
+        self.assertEqual(opened.value.post_data_json, {"current": "archive"})
+        self.page.get_by_text("5 tasks completed", exact=False).wait_for()
+        self.assertFalse(self.page.locator("#learn-setup").is_visible())
+
+    def test_resumed_quiz_replays_revealed_answer_only_with_a_live_voice_stream(self):
+        self.status.update(
+            learn_enabled=True, learning_tts_supported=True, exclusive={"own": True, "mode": "learn"},
+            learning={
+                "settings": {"primary": "en", "target": "de", "level": "beginner", "correction": "important"},
+                "session": "resumed", "voice": True, "replay_languages": ["en", "de", "ja"],
+                "task_kind": "question", "task": "Was sagst du?",
+                "completed": 8, "questions_answered": 4,
+            },
+        )
+        self.history = [
+            {"role": "assistant", "source": "learn", "language": language, "content": text, "ts": ts}
+            for ts, (language, text) in enumerate([
+                ("nl", "Een uitleg."), ("en", "Here's the answer."), ("de", "Vielen Dank!"),
+                ("en", "Try another phrase."), ("de", "Was sagst du?"),
+            ], 1)
+        ]
+        self.page.goto("http://localhost/")
+        self.page.get_by_text("Round 1 · Recall", exact=False).wait_for()
+        self.page.get_by_text("Vielen Dank!", exact=True).wait_for()
+        self.page.wait_for_function("boundary.sockets.length === 1")
+        controls = self.page.locator(".msg-play:visible")
+        self.assertEqual(controls.count(), 0)
+        with self.page.expect_request("**/learn/turn") as resumed:
+            self.page.evaluate("""boundary.sockets[0].emit({
+              type: 'session', satellite_id: 'learn:speaker', conversation_mode: true, half_duplex: false
+            })""")
+        self.assertEqual(resumed.value.post_data_json, {"session": "resumed", "resume": True})
+        controls.nth(3).wait_for()
+        self.assertEqual(controls.count(), 4)
+        with self.page.expect_request("**/learn/replay") as replay:
+            controls.nth(1).click()
+        self.assertEqual(replay.value.post_data_json, {"session": "resumed", "text": "Vielen Dank!", "language": "de"})
+        self.status.update(exclusive=None)
+        self.status["learning"]["session"] = None
+        self.emit({"role": "exclusive_changed"})
+        self.page.get_by_text("Session stopped.", exact=False).wait_for()
+        self.assertEqual(controls.count(), 0)
 
     def test_entity_groups_bulk_search_and_failure(self):
         self.entities = [
@@ -475,7 +713,8 @@ class BrowserModules(unittest.TestCase):
         search.press("Enter")
         result.click()
         self.page.wait_for_function("document.querySelector('#chat-title').textContent === 'Chat 23'")
-        self.assertTrue(panel.is_hidden())
+        # The transcript title renders before the sidebar finishes syncing status.
+        panel.wait_for(state="hidden")
         self.page.locator("#history-list").evaluate("el => { el.scrollTop = el.scrollHeight; }")
         selected = self.page.locator("#history-list [aria-current=true]")
         selected.wait_for()
@@ -497,6 +736,36 @@ class BrowserModules(unittest.TestCase):
         self.assertEqual(self.page.locator('.msg.undefined').count(), 0)
         self.assertEqual(self.page.locator('.msg.assistant .bubble').all_text_contents(),
                          ["Hello", "Reminder"])
+
+    def test_sidebar_reorders_after_a_query_in_an_older_chat(self):
+        self.active_conversation = self.chat_id = "older"
+        self.chat_title = "Older chat"
+        snapshots = [
+            {"id": "newer", "title": "Newer chat", "created_at": 1700000001, "last_query_at": 1700000100},
+            {"id": "older", "title": "Older chat", "created_at": 1700000000, "last_query_at": 1700000050},
+        ]
+
+        def route_conversations(route):
+            route.fulfill(json={
+                "conversations": sorted(snapshots, key=lambda row: row["last_query_at"], reverse=True),
+                "next_offset": None,
+            })
+
+        self.page.route("**/conversations?offset=0", route_conversations)
+        self.open_chat()
+        first = self.page.locator("#history-rows .history-button").first
+        self.page.get_by_role("button", name="Open Newer chat").wait_for()
+        self.assertEqual(first.get_attribute("aria-label"), "Open Newer chat")
+
+        snapshots[1]["last_query_at"] = 1700000200
+        self.emit({
+            "role": "user", "source": "voice", "content": "A new question", "ts": 1700000200,
+            "conversation_id": "older", "conversation_history_changed": True,
+        })
+        self.page.wait_for_function(
+            "document.querySelector('#history-rows .history-button')?.getAttribute('aria-label') === 'Open Older chat'"
+        )
+        self.assertEqual(first.get_attribute("aria-current"), "true")
 
     def test_thinking_close_confirmation_and_next_job(self):
         job = {"id": "first", "status": "RUNNING", "task": "First job"}
@@ -569,6 +838,34 @@ class BrowserModules(unittest.TestCase):
         self.assertLessEqual(subtitle.bounding_box()["x"] + subtitle.bounding_box()["width"], indicator["x"])
         self.assertLess(indicator["x"] + indicator["width"], header["width"])
         self.assertEqual(self.page.locator("#status").get_attribute("title"), "Connected")
+        # Without a configured cascade no model name competes for header space.
+        self.assertTrue(self.page.locator("#model-label").is_hidden())
+
+    def test_model_status_popover_shows_health_and_dismisses(self):
+        self.status["model_cascade"] = [
+            {"id": "a", "model": "Home server", "state": "active", "kind": "api"},
+            {"id": "b", "model": "Cloud", "state": "offline", "kind": "api"},
+            {"id": "l", "model": "Laya", "state": "disabled", "kind": "laya"},
+        ]
+        self.open_chat()
+        self.assertEqual(self.page.locator("#model-label").inner_text(), "Home server")
+        self.assertEqual(self.page.locator("#llm-banner").count(), 0)
+        self.page.locator("#model-status").click()
+        popover = self.page.locator("#model-popover")
+        popover.wait_for(state="visible")
+        self.assertEqual(popover.locator(".mp-row").count(), 3)
+        self.assertIn("offline", popover.inner_text())
+        colors = popover.locator(".mp-dot").evaluate_all(
+            "els => els.map(e => getComputedStyle(e).backgroundColor)")
+        self.assertEqual(colors[1], "rgb(239, 68, 68)")
+        self.assertNotEqual(colors[0], colors[1])
+        self.page.keyboard.press("Escape")
+        popover.wait_for(state="hidden")
+        self.assertEqual(self.page.locator("#model-status").get_attribute("aria-expanded"), "false")
+        self.page.locator("#model-status").click()
+        popover.wait_for(state="visible")
+        self.page.locator("#brand-name").click()
+        popover.wait_for(state="hidden")
 
     def test_mobile_drawer_has_location_tag_and_composer_shows_attachment_button(self):
         self.page.set_viewport_size({"width": 320, "height": 700})
@@ -1187,7 +1484,9 @@ class BrowserModules(unittest.TestCase):
         self.page.goto("http://localhost/setup")
         self.assertEqual(self.page.locator('#tier-select').input_value(), 'lite')
         self.assertEqual(self.page.locator('#tier-select option').count(), 1)
-        self.assertEqual(self.page.locator('#wizard-ai option[value="qwen4"]').count(), 0)
+        self.page.locator('.ai-add').click()
+        self.assertEqual(self.page.locator('#ai-kind option[value="local"]').count(), 0)
+        self.page.locator('#ai-cancel').click()
         self.page.locator('#wizard-wakeword').select_option('alexa')
         self.assertIn('not gating', self.page.locator('#wakeword-warning').inner_text())
         self.page.locator("#next1").click()
@@ -1219,18 +1518,82 @@ class BrowserModules(unittest.TestCase):
         self.page.goto("http://localhost/setup")
         self.page.locator("#save-cfg").wait_for()
         self.page.locator("details.settings-card").evaluate_all("nodes => nodes.forEach(n => n.open = true)")
-        self.page.locator("#sm-ai").select_option("custom")
-        self.page.locator("#sm-ai-address").fill("localhost:11434")
-        self.page.locator("#sm-api-model").fill("test-model")
+        self.page.locator(".ai-add").click()
+        self.page.locator("#ai-url").fill("localhost:11434")
+        self.page.locator("#ai-model").fill("test-model")
+        self.page.locator("#ai-apply").click()
+        self.assertEqual(self.page.locator(".ai-row").count(), 2)
         self.page.locator("#save-cfg").click()
         self.page.wait_for_timeout(50)
         models = [json.loads(body)["models"] for path, _, body in self.requests if path == "/setup/models"]
-        self.assertEqual(models[0]["llm"]["base_url"], "http://localhost:11434/v1")
-        self.assertEqual(models[0]["llm"]["model"], "test-model")
+        api, laya = models[0]["llm"]["priority"]
+        self.assertEqual(api["base_url"], "http://localhost:11434/v1")
+        self.assertEqual(api["model"], "test-model")
+        self.assertEqual(laya["backend"], "laya")
         self.page.locator("#voice-sel").select_option("af_bella")
         self.page.locator("#save-cfg").click()
         self.page.wait_for_timeout(50)
         self.assertTrue(any(path == "/config" and 'af_bella' in (body or '') for path, _, body in self.requests))
+
+    def test_model_cascade_settings_and_lan_branding(self):
+        self.schema["variant"] = "gpu"
+        for model in self.schema["backends"]["llm"]:
+            model["offerable"] = True
+        self.schema["models"] = {"llm": {
+            "backend": "external", "base_url": "http://192.168.1.10:8080/v1", "model": "strata",
+            "fallbacks": {"local": "ornith", "laya": True},
+        }}
+        self.page.goto("http://localhost/setup")
+        self.page.locator('[data-section="AI & Model Priority"]').evaluate("node => node.open = true")
+        self.assertIn("Ornith", self.page.locator('.ai-row').nth(1).inner_text())
+        self.page.locator('.ai-row').last.locator('[data-action="remove"]').click()
+        self.page.locator("#save-cfg").click()
+        self.page.wait_for_function("document.querySelector('#save-note')?.textContent.includes('Restart')")
+        saved = [json.loads(body)["models"]["llm"] for path, _, body in self.requests if path == "/setup/models"]
+        self.assertEqual(len(saved[0]["priority"]), 2)
+        self.assertEqual(saved[0]["priority"][1]["local_model"], "ornith")
+        self.status.update(lan_llm=True, model_cascade=[
+            {"id": "legacy-api", "model": "Strata", "state": "active", "kind": "api"},
+            {"id": "legacy-local", "model": "Ornith", "state": "standby", "kind": "local"},
+        ])
+        self.open_chat()
+        self.assertEqual(self.page.locator("#model-label").inner_text(), "Strata")
+        self.page.locator("#model-status").click()
+        popover = self.page.locator("#model-popover")
+        self.assertTrue(popover.is_visible())
+        self.assertIn("Ornith", popover.inner_text())
+        self.assertEqual(self.page.locator("#brand-name").inner_text(), "Fulloch")
+        self.assertIn("on your network", self.page.locator("#brand-sub").inner_text())
+
+    def test_priority_reorder_discovery_and_preset_keeps_endpoints(self):
+        self.page.route("**/setup/list-llm-models", lambda r: r.fulfill(json={"ok": True, "models": ["chat"]}))
+        self.page.route("**/setup/test-llm", lambda r: r.fulfill(json={"ok": True}))
+        self.page.goto("http://localhost/setup?section=ai")
+        for name in ("First", "Second"):
+            self.page.locator(".ai-add").click()
+            self.page.locator("#ai-name").fill(name)
+            self.page.locator("#ai-url").fill(f"http://{name.lower()}.lan")
+            self.page.locator("#ai-key").fill(name + "-key")
+            self.page.locator("#ai-list").click()
+            self.page.wait_for_function("document.querySelector('#ai-model').value === 'chat'")
+            self.page.locator("#ai-test").click()
+            self.page.get_by_text("Connected successfully.").wait_for()
+            self.page.locator("#ai-apply").click()
+        rows = self.page.locator(".ai-row")
+        rows.nth(1).locator(".ai-grip").drag_to(rows.first)
+        self.assertIn("Second", rows.first.inner_text())
+        rows.first.locator('[data-action="down"]').click()
+        rows.first.locator('[data-action="toggle"]').click()
+        self.assertIn("Disabled", rows.first.inner_text())
+        self.page.locator('.preset-pill[data-tier="lite"]').click()
+        with self.page.expect_request("**/setup/models") as saved:
+            self.page.locator("#save-cfg").click()
+        body = saved.value.post_data_json
+        self.assertNotIn("-key", json.dumps(body["models"]))
+        first, second, laya = body["models"]["llm"]["priority"]
+        self.assertFalse(first["enabled"])
+        self.assertEqual([first["name"], second["name"], laya["backend"]], ["First", "Second", "laya"])
+        self.assertEqual(body["endpoint_keys"], {first["id"]: "First-key", second["id"]: "Second-key"})
 
     def test_qwen4_selection_from_wizard_and_settings(self):
         self.schema["variant"] = "gpu"
@@ -1238,10 +1601,13 @@ class BrowserModules(unittest.TestCase):
             model["offerable"] = True
         self.status["phase"] = "NEEDS_SETUP"
         self.page.goto("http://localhost/setup")
-        self.page.locator("#wizard-ai").select_option("qwen4")
+        self.page.locator(".ai-add").click()
+        self.page.locator("#ai-kind").select_option("local")
+        self.page.locator("#ai-local").select_option("qwen4")
+        self.page.locator("#ai-apply").click()
         self.page.locator("#next1").click()
         self.page.locator("#ha-back").click()
-        self.assertEqual(self.page.locator("#wizard-ai").input_value(), "qwen4")
+        self.assertIn("Qwen", self.page.locator(".ai-row").first.inner_text())
         self.page.locator("#next1").click()
         self.page.locator("#ha-next").click()
         self.page.locator("#get-started").click()
@@ -1249,12 +1615,15 @@ class BrowserModules(unittest.TestCase):
 
         self.status["phase"] = "READY"
         self.page.goto("http://localhost/setup")
-        self.page.locator('[data-section="Models"]').evaluate("node => node.open = true")
-        self.page.locator("#sm-ai").select_option("qwen4")
+        self.page.locator('[data-section="AI & Model Priority"]').evaluate("node => node.open = true")
+        self.page.locator(".ai-add").click()
+        self.page.locator("#ai-kind").select_option("local")
+        self.page.locator("#ai-local").select_option("qwen4")
+        self.page.locator("#ai-apply").click()
         self.page.locator("#save-cfg").click()
         self.page.wait_for_function("document.querySelector('#save-note')?.textContent.includes('Restart')")
         saved = [json.loads(body)["models"]["llm"] for path, _, body in self.requests if path == "/setup/models"]
-        self.assertEqual(saved, [{"backend": "local", "local_model": "qwen4"}] * 2)
+        self.assertEqual([s["priority"][0]["local_model"] for s in saved], ["qwen4"] * 2)
 
     def test_wizard_language_selection_prepares_and_persists(self):
         self.status["phase"] = "NEEDS_SETUP"
@@ -1428,6 +1797,26 @@ class BrowserModules(unittest.TestCase):
             {"type": "finance_quote", "quote": {"name": "Stock", "price": "123"}},
             *[{"type": kind, **report} for kind in ["research_report", "travel_report", "finance_report", "generated_report"]],
             {"type": "flight_plan", "route": {"origin": "A", "destination": "B"}, "offer": {"price": 123}},
+            {"type": "sports_scores", "query": "Lakers", "matches": [
+                {"teams": [{"name": "Jazz", "score": "94"}, {"name": "Lakers", "score": "109"}],
+                 "league": "NBA", "status": "finished", "started_at": "2026-12-11T16:00-08:00",
+                 "retrieved_at": "2026-12-11T18:00:00-08:00", "source_url": "https://example.com/game"},
+                {"teams": [{"name": "Australia", "score": "379 (112.5)"},
+                           {"name": "New Zealand", "score": "4–207 (85)"}],
+                 "status": "live", "started_at": "not-a-date", "source_url": "javascript:bad()",
+                 "stage": "Test 1 of 4 · Day 3 · Session 1", "summary": "NZ trail by 172 runs"}]},
+            {"type": "hotel_search", "location": "Lisbon", "check_in": "2026-12-20", "check_out": "2026-12-22",
+             "offers": [{"name": "Hotel <b>x</b>", "total": "EUR 200", "rating": "8.4", "address": "Rua 1",
+                         "free_cancellation": True}],
+             "sources": [{"url": "https://example.com/hotel", "title": "Hotel"}]},
+            {"type": "product_prices", "query": "Kettle", "sources": [
+                {"title": "Kettle", "url": "https://example.com/p", "seller": "Shop", "listed_price": "EUR 25"}]},
+            {"type": "event_list", "query": "Jazz in Lisbon", "sources": [
+                {"title": "Gig", "url": "https://example.com/e", "event_date": "2026-12-20",
+                 "venue": "Hall", "address": "Rua 2"}]},
+            {"type": "place_hours", "query": "Pharmacy, Lisbon", "sources": [
+                {"title": "Pharmacy", "url": "https://example.com/m", "address": "Rua 3",
+                 "open_state": "Open", "hours": {"monday": "9-5"}}]},
         ]
         for ts, artifact in enumerate(artifacts, 2):
             self.emit({"role": "assistant", "source": "text", "ts": ts, "content": "Result", "artifact": artifact})
@@ -1435,6 +1824,15 @@ class BrowserModules(unittest.TestCase):
         self.assertEqual(self.page.locator(".artifact script, .note-card p b, a[href^='javascript:']").count(), 0)
         self.assertIn("<script>bad()</script>", self.page.locator(".weather-title").inner_text())
         self.assertEqual(self.page.locator(".web-source a").get_attribute("rel"), "noopener noreferrer")
+        self.assertEqual(self.page.locator(".sports-card .sport-match").count(), 2)
+        self.assertEqual(self.page.locator(".sport-status.live").count(), 1)
+        self.assertEqual(self.page.locator(".sport-note").inner_text(),
+                         "Test 1 of 4 · Day 3 · Session 1 · NZ trail by 172 runs")
+        self.assertEqual(self.page.locator(".sport-team strong").nth(2).inner_text(), "379 (112.5)")
+        self.assertEqual(self.page.locator(".hotel-card .hotel-chip").count(), 2)
+        self.assertEqual(self.page.locator(".hotel-name").inner_text(), "Hotel <b>x</b>")
+        self.assertEqual(self.page.locator(".event-date").inner_text(), "2026-12-20")
+        self.assertEqual(self.page.locator(".place-state.open").count(), 1)
 
     def test_note_artifacts_link_to_exact_documents(self):
         self.open_chat()
@@ -1523,12 +1921,14 @@ class BrowserModules(unittest.TestCase):
         self.assertTrue(self.page.locator('#custom-voice').is_hidden())
         self.assertEqual(self.page.locator('#wakeword-custom-fields, #sm-wakeword-model, #cf-general_wakeword_pattern, #sec-obs-section').count(), 0)
         self.assertEqual(self.page.locator('[data-section="Advanced"]').count(), 0)
-        self.assertEqual(self.page.locator('[data-section]').count(), 7)
+        self.assertEqual(self.page.locator('[data-section]').count(), 8)
 
     def test_cpu_settings_never_offer_gpu_models(self):
         self.page.goto('http://localhost/setup')
         self.page.locator('#save-cfg').wait_for()
-        for domain, selector in [('asr', '#sm-asr'), ('tts', '#sm-tts'), ('llm', '#sm-ai')]:
+        self.page.locator('[data-section="AI & Model Priority"]').evaluate("node => node.open = true")
+        self.page.locator(".ai-add").click()
+        for domain, selector in [('asr', '#sm-asr'), ('tts', '#sm-tts'), ('llm', '#ai-local')]:
             values = self.page.locator(selector + ' option').evaluate_all('nodes => nodes.map(n => n.value)')
             gpu = [b['backend'] for b in self.schema['backends'][domain] if b['gpu_only']]
             self.assertFalse(set(values) & set(gpu))
@@ -1571,7 +1971,7 @@ class BrowserModules(unittest.TestCase):
         self.page.goto('http://localhost/setup')
         self.page.locator('#save-cfg').wait_for()
         self.assertEqual(self.page.locator('#preset-access .access-notice').count(), 0)
-        self.page.locator('[data-section="Models"]').evaluate('node => node.open = true')
+        self.page.locator('[data-section="Audio Models"]').evaluate('node => node.open = true')
         self.page.locator('#sm-tts').select_option('pocket-tts-pytorch')
         self.assertEqual(self.page.locator('#model-access .access-notice').count(), 0)
         self.page.locator('[data-section="Voice"]').evaluate('node => node.open = true')
@@ -1588,7 +1988,7 @@ class BrowserModules(unittest.TestCase):
         self.page.locator('[data-section="Voice"]').evaluate('node => node.open = true')
         self.assertTrue(self.page.locator('#tts-language-field').is_visible())
         self.page.locator('#tts-language').select_option('french')
-        self.page.locator('[data-section="Models"]').evaluate('node => node.open = true')
+        self.page.locator('[data-section="Audio Models"]').evaluate('node => node.open = true')
         self.page.locator('#sm-tts').select_option('kokoro-onnx')
         self.assertFalse(self.page.locator('#tts-language-field').is_visible())
         self.page.locator('#sm-tts').select_option('pocket-tts-onnx')
@@ -1615,10 +2015,26 @@ class BrowserModules(unittest.TestCase):
         self.page.locator('#assets').wait_for(state='attached')
         models = [json.loads(body)['models'] for path, _, body in self.requests if path == '/setup/models'][0]
         self.assertEqual(models['llm']['backend'], 'laya')
-        self.assertEqual(models['wakeword']['backend'], 'openwakeword')
-        self.assertIn('hey_atticus', models['wakeword']['model'])
-        self.assertNotIn('verify_asr', models['wakeword'])  # Runtime selects the safe backend default.
+        self.assertEqual(models['wakeword'], {
+            'backend': 'openwakeword', 'model': 'data/models/wakeword/atticus_v0.9.onnx',
+            'threshold': 0.875, 'smoothing_frames': 3, 'cooldown_ms': 1500,
+        })
+        updates = next(json.loads(body)['updates'] for path, method, body in self.requests
+                       if path == '/config' and method == 'PUT')
+        self.assertEqual(updates['general.wakeword'], 'atticus')
+        self.assertRegex('atticus turn on the lights', updates['general.wakeword_pattern'])
         self.assertFalse(any('obsidian' in path for path, _, _ in self.requests))
+
+    def test_seeded_wakeword_does_not_override_hardware_tier(self):
+        self.schema['models'] = {'wakeword': {
+            'backend': 'openwakeword', 'model': 'data/models/wakeword/atticus_v0.9.onnx',
+            'threshold': 0.875, 'smoothing_frames': 3, 'cooldown_ms': 1500,
+        }}
+        self.status['phase'] = 'NEEDS_SETUP'
+        self.page.goto('http://localhost/setup')
+        self.assertEqual(self.page.locator('#tier-select').input_value(), 'lite')
+        self.assertEqual(self.page.locator('#wizard-wakeword option:checked').inner_text(), 'Atticus')
+        self.assertNotIn('Hey Atticus', self.page.locator('#wizard-wakeword').inner_text())
 
     def test_home_assistant_token_flow_in_wizard_and_settings(self):
         self.page.route('**/setup/integration-token', lambda route: route.fulfill(
@@ -1666,12 +2082,35 @@ class BrowserModules(unittest.TestCase):
         self.page.goto('http://localhost/setup')
         self.page.locator('#save-cfg').wait_for()
         self.page.locator('details.settings-card').evaluate_all('nodes => nodes.forEach(n => n.open = true)')
-        self.page.locator('#sm-api-key').fill('new-key')
+        self.page.locator('[data-action="edit"]').click()
+        self.page.locator('#ai-key').fill('new-key')
+        self.page.locator('#ai-apply').click()
         self.page.locator('#save-cfg').click()
         self.page.wait_for_timeout(50)
-        self.assertFalse(any(path == '/setup/models' for path, _, _ in self.requests))
-        credentials = [json.loads(body) for path, _, body in self.requests if path == '/setup/credential']
-        self.assertIn({'key': 'llm_api_key', 'value': 'new-key'}, credentials)
+        saved = next(json.loads(body) for path, _, body in self.requests if path == '/setup/models')
+        self.assertEqual(saved['endpoint_keys'], {'legacy-api': 'new-key'})
+        self.assertEqual(saved['models']['llm']['priority'][0], {**self.schema['models']['llm'], 'id': 'legacy-api'})
+
+    def test_information_search_saves_toggle_and_key_separately(self):
+        self.schema["credentials"]["serpapi_api_key"] = True
+        self.page.goto("http://localhost/setup")
+        self.page.locator('#save-cfg').wait_for()
+        section = self.page.locator('[data-section="Information Search"]')
+        section.locator("summary").first.click()
+        key = section.locator("#serpapi-key")
+        self.assertEqual(key.get_attribute("type"), "password")
+        self.assertEqual(key.get_attribute("placeholder"), "Key configured")
+        self.assertEqual(key.input_value(), "")
+        section.locator("#serpapi-enabled").select_option("false")
+        key.fill("replacement-key")
+        self.page.locator("#save-cfg").click()
+        self.page.locator("#save-note").get_by_text("Saved.", exact=True).wait_for()
+        config = [json.loads(body)["updates"] for path, method, body in self.requests
+                  if path == "/config" and method == "PUT"]
+        credentials = [json.loads(body) for path, _, body in self.requests if path == "/setup/credential"]
+        self.assertIn({"serpapi.enabled": "false"}, config)
+        self.assertEqual(credentials, [{"key": "serpapi_api_key", "value": "replacement-key"}])
+        self.assertEqual(key.input_value(), "")
 
     def test_settings_image_attachment_toggle_preserves_advanced_options(self):
         llm = {"backend": "local", "local_model": "gemma", "vision_on_cpu": True}
@@ -1683,18 +2122,44 @@ class BrowserModules(unittest.TestCase):
         }
         self.page.goto("http://localhost/setup")
         self.page.locator("#save-cfg").wait_for()
-        self.page.locator('[data-section="Models"]').evaluate("node => node.open = true")
-        toggle = self.page.locator("#sm-image-attachments")
+        self.page.locator('[data-section="AI & Model Priority"]').evaluate("node => node.open = true")
+        self.page.locator('[data-action="edit"]').click()
+        toggle = self.page.locator("#ai-vision")
         self.assertFalse(toggle.is_checked())
         toggle.check()
+        self.page.locator('#ai-apply').click()
         with self.page.expect_request("**/setup/models") as saved:
             self.page.locator("#save-cfg").click()
-        self.assertEqual(saved.value.post_data_json["models"]["llm"], {**llm, "vision": True})
+        self.assertEqual(saved.value.post_data_json["models"]["llm"]["priority"][0],
+                         {**llm, "vision": True, "id": "legacy-local"})
         self.page.get_by_text("Saved. Restart Fulloch to apply these changes.").wait_for()
+        self.page.locator('[data-action="edit"]').click()
         toggle.uncheck()
+        self.page.locator('#ai-apply').click()
         with self.page.expect_request("**/setup/models") as saved:
             self.page.locator("#save-cfg").click()
-        self.assertEqual(saved.value.post_data_json["models"]["llm"], llm)
+        self.assertEqual(saved.value.post_data_json["models"]["llm"]["priority"][0], {**llm, "id": "legacy-local"})
+
+    def test_laya_entry_hides_image_attachment_option(self):
+        self.schema["models"] = {"llm": {"backend": "laya"}}
+        self.page.goto("http://localhost/setup")
+        self.page.locator("#save-cfg").wait_for()
+        self.page.locator('[data-section="AI & Model Priority"]').evaluate("node => node.open = true")
+        row = self.page.locator(".ai-row").first
+        self.assertIn("Commands only", row.inner_text())
+        self.assertNotIn("Images", row.inner_text())
+        # The add dialog only asks about images for models that can use them.
+        self.schema["models"] = {"llm": {"backend": "external", "base_url": "http://x/v1", "model": "m"}}
+        self.page.goto("http://localhost/setup")
+        self.page.locator("#save-cfg").wait_for()
+        self.page.locator('[data-section="AI & Model Priority"]').evaluate("node => node.open = true")
+        self.page.locator(".ai-add").click()
+        self.page.locator("#ai-kind").select_option("laya")
+        self.assertFalse(self.page.locator("#ai-vision-field").is_visible())
+        self.assertFalse(self.page.locator("#ai-clear").is_visible())
+        self.page.locator("#ai-kind").select_option("api")
+        self.assertTrue(self.page.locator("#ai-vision-field").is_visible())
+        self.page.locator("#ai-cancel").click()
 
     def test_settings_preset_and_tts_changes_keep_voice_compatible(self):
         self.schema['variant'] = 'gpu'
@@ -1709,8 +2174,10 @@ class BrowserModules(unittest.TestCase):
         self.page.wait_for_function("!document.querySelector('#save-cfg').disabled")
         self.assertEqual(self.page.locator('#sm-asr').input_value(), 'orukeet')
         self.assertEqual(self.page.locator('#sm-tts').input_value(), 'pocket-tts-pytorch')
-        self.assertEqual(self.page.locator('#sm-ai').input_value(), 'ornith')
-        self.page.locator('#sm-image-attachments').check()
+        self.page.locator('[data-action="edit"]').click()
+        self.assertEqual(self.page.locator('#ai-local').input_value(), 'ornith')
+        self.page.locator('#ai-vision').check()
+        self.page.locator('#ai-apply').click()
         self.assertTrue(self.page.locator('#custom-voice').is_hidden())
         self.page.locator('#voice-sel').select_option('__custom__')
         self.assertTrue(self.page.locator('#custom-voice').is_visible())
@@ -1722,7 +2189,7 @@ class BrowserModules(unittest.TestCase):
         self.page.locator('.preset-pill[data-tier="economy"]').click()
         self.page.wait_for_function("!document.querySelector('#save-cfg').disabled")
         self.assertTrue(self.page.locator('#custom-voice').is_hidden())
-        self.assertFalse(self.page.locator('#sm-image-attachments').is_checked())
+        self.assertNotIn('Images', self.page.locator('.ai-list').inner_text())
         self.assertEqual(self.page.locator('#voice-sel').input_value(), 'af_heart')
         self.page.locator('#save-cfg').click()
         self.page.wait_for_timeout(50)
@@ -1734,11 +2201,11 @@ class BrowserModules(unittest.TestCase):
         self.page.goto('http://localhost/setup')
         self.page.locator('#save-cfg').wait_for()
         self.page.locator('details.settings-card').evaluate_all('nodes => nodes.forEach(n => n.open = true)')
-        self.page.locator('#sm-ai').select_option('custom')
-        self.page.locator('#sm-ai-address').fill('/local/model.gguf')
-        self.page.locator('#save-cfg').click()
-        self.page.wait_for_timeout(50)
-        self.assertIn('require the GPU image', self.page.locator('#save-note').inner_text())
+        self.page.locator('.ai-add').click()
+        self.assertEqual(self.page.locator('#ai-kind option[value="custom"]').count(), 0)
+        self.page.locator('#ai-url').fill('/local/model.gguf')
+        self.page.locator('#ai-apply').click()
+        self.assertIn('HTTP(S)', self.page.locator('#ai-result').inner_text())
         self.assertFalse(any(path == '/setup/models' for path, _, _ in self.requests))
 
     def test_settings_info_popovers_are_keyboard_accessible_on_mobile(self):
@@ -1754,12 +2221,9 @@ class BrowserModules(unittest.TestCase):
         self.assertGreaterEqual(bounds['x'], 0)
         self.assertLessEqual(bounds['x'] + bounds['width'], 375)
         help_button.press('Enter')
-        self.page.locator('[data-section="Models"]').evaluate('node => node.open = true')
-        self.page.locator('#sm-ai').select_option('custom')
-        help_button = self.page.locator('#sm-ai-custom label .info-popover > summary').first
-        help_button.focus()
-        help_button.press('Enter')
-        bounds = self.page.locator('#sm-ai-custom .info-popover[open] > p').bounding_box()
+        self.page.locator('[data-section="AI & Model Priority"]').evaluate('node => node.open = true')
+        self.page.locator('.ai-add').click()
+        bounds = self.page.locator('.ai-dialog').bounding_box()
         self.assertGreaterEqual(bounds['x'], 0)
         self.assertLessEqual(bounds['x'] + bounds['width'], 375)
 

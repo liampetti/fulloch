@@ -48,6 +48,8 @@ from .breeze_controls import extract_delivery_request as extract_breeze_delivery
 from .chat_attachments import ChatImage, ImageTurnBusy
 from .higgs_controls import apply_delivery, extract_delivery_request
 from .idle_summaries import IdleSummaryQueue
+from .model_cascade import ModelCascade, Tier
+from .query_firewall import FILLER_TOKENS, RepeatGate, has_request_signal, screen_query
 from .research_task import (
     is_unresolved_task_reference,
     match_research_task,
@@ -77,6 +79,7 @@ from .turn_history import (
     CONTEXT_EXHAUSTED_REPLY as CONTEXT_EXHAUSTED_REPLY,
 )
 from .turn_stats import TurnStats, set_model_labels
+from .url_utils import is_local_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -178,10 +181,9 @@ _ASR_NOISE_TOKENS: frozenset[str] = frozenset(
     }
 )
 
-# Conversation mode may use a brief acknowledgement as a real reply, but only
-# after the assistant's audio ended. The same words that began during playback
-# remain ASR/AEC residue and stay in the global noise filter above.
-_CONVERSATION_ACK_TOKENS = frozenset({"yeah", "yep", "yup", "okay", "ok", "sure"})
+# An acknowledgement can answer a prompt after playback. Without that
+# context the same tokens are common ASR hallucinations or side talk.
+_VOICE_ACK_TOKENS = frozenset({"yeah", "yep", "yup", "okay", "ok", "sure"})
 
 # Bare stop commands that interrupt an active turn without any wakeword.
 # Kept separate from _barge_re so the idle wakeword detector stays strict.
@@ -201,6 +203,7 @@ _STOP_FILLER_TOKENS = frozenset(
     {
         "talking",
         "speaking",
+        "listening",
         "now",
         "please",
         "it",
@@ -216,14 +219,16 @@ _STOP_FILLER_TOKENS = frozenset(
         "be",
     }
 )
+_POLITE_STOP_PREFIX_RE = re.compile(r"^(?:please )?(?:can|could|would|will) you\s+")
 
 # Only complete, unambiguous dismissals: trailing instructions must reach the
 # agent. Normalize punctuation before matching to tolerate ASR contractions.
 _FOLLOW_UP_DISMISSAL_RE = re.compile(
     r"(?:no\s+)?(?:never\s*mind|dont worry about (?:it|that)|"
-    r"do not worry about (?:it|that)|forget (?:it|that))"
+    r"do not worry about (?:it|that)|forget (?:it|that)|stop listening|im done|were done)"
     r"(?:\s+(?:please|thanks|thank you))?"
 )
+_FOLLOW_UP_THANKS = frozenset({"thanks", "thank you", "thank you very much"})
 _DECLINED_OFFER_RE = re.compile(
     r"\b(?:would you like|do you want|shall i|should i|can i|may i)\b[^?]*\?\s*$",
     re.IGNORECASE,
@@ -234,7 +239,7 @@ def _build_wakeword_pattern(wakeword: str) -> str:
     """Compile a tolerant wakeword matcher pattern.
 
     Tolerates two ASR foibles:
-      - Punctuation / whitespace runs between tokens ("Hey, Atticus") via
+      - Punctuation / whitespace runs between tokens ("Hey, Jarvis") via
         a `\\W+` join between words.
       - The s↔z swap that names like "Atticus" / "Atticuz" trigger — any
         `s` or `z` in the wakeword is matched by `[sz]`, so the same
@@ -250,9 +255,7 @@ def _build_wakeword_pattern(wakeword: str) -> str:
     return r"\b" + r"\W+".join(tokens) + r"\b"
 
 
-# Greeting tokens that conventionally lead a wakeword ("hey atticus"). Users
-# drop them when interrupting mid-speech — "Atticus, stop" is far more natural
-# than "Hey Atticus, stop" — so the barge-in matcher accepts the bare name too.
+# Optional greetings before the name, including during barge-in.
 _WAKE_GREETINGS = ("hey", "hay", "hi", "hello", "ok", "okay")
 
 
@@ -261,12 +264,8 @@ def _build_barge_pattern(wakeword: str, base_pattern: str) -> str:
 
     Returns `base_pattern` OR-ed with a bare-name matcher built by stripping
     any leading greeting tokens off `wakeword` and applying the same tolerant
-    builder as `_build_wakeword_pattern`. So while the assistant is speaking,
-    "Hey Atticus" still matches via `base_pattern` and "Atticus" alone matches
-    via the bare-name branch — but the strict prefix-requiring `base_pattern`
-    stays in force for *idle* wakeword detection, keeping idle false-positives
-    low. If the wakeword has no greeting prefix the bare name equals the full
-    name and the extra branch is a harmless duplicate.
+    builder as `_build_wakeword_pattern`. This lets a user interrupt a
+    multi-word preset with just the name. Idle detection uses `base_pattern`.
     """
     tokens = wakeword.split()
     while len(tokens) > 1 and tokens[0] in _WAKE_GREETINGS:
@@ -316,7 +315,7 @@ DEFAULT_MAX_VOICE_SATELLITES = 6
 # A bare wakeword (no command following) is the shape the ASR decoder most
 # readily fabricates from voiced non-speech: the `asr_context_hint` prompt primes
 # the wakeword spelling with nothing to anchor it, so a cough/sigh/TV burst
-# decodes to "hey atticus". `_verify_bare_wakeword` gates opening the follow-up
+# decodes to "Atticus". `_verify_bare_wakeword` gates opening the follow-up
 # window on one. The loudness gate rejects a bare wakeword that sits at or below
 # the background-speech baseline by this margin (dBFS) — a genuine wakeword is
 # the user, closer/louder than ambient media. 0.0 = must be at least as loud as
@@ -414,7 +413,7 @@ class Assistant:
         self.wakeword = wakeword.lower()
         self.max_voice_satellites = max(1, int(max_voice_satellites))
         # Spoken name for self-introduction: the bare wakeword with any
-        # leading greeting token stripped ("hey atticus" -> "Atticus"), so
+        # leading greeting token stripped ("hey jarvis" -> "Jarvis"), so
         # the greeting introduces it by what the user actually calls it.
         _name_tokens = self.wakeword.split()
         while len(_name_tokens) > 1 and _name_tokens[0] in _WAKE_GREETINGS:
@@ -435,8 +434,8 @@ class Assistant:
             pattern = _build_wakeword_pattern(self.wakeword)
             self._wakeword_re = re.compile(pattern, re.IGNORECASE)
         # Barge-in matcher: same pattern, but with the greeting prefix made
-        # optional so a mid-speech "Atticus, stop" interrupts. Used ONLY in
-        # `_check_barge_in`; idle detection keeps the strict `_wakeword_re`.
+        # optional so a mid-speech "Atticus, stop" interrupts. Idle detection
+        # keeps the strict `_wakeword_re`.
         self._barge_re = re.compile(
             _build_barge_pattern(self.wakeword, pattern),
             re.IGNORECASE,
@@ -568,21 +567,17 @@ class Assistant:
         self._models = resolve_models(models, tts_language)
         self.llm_enabled = self._models[LLM]["backend"] not in {"none", "laya"}
         self.laya_enabled = self._models[LLM]["backend"] == "laya"
-        # The resolved LLM backend name (e.g. "llama"/"openai"/"none"). The
-        # dashboard reads this to swap to the "Parloch" branding when the model
-        # runs off-device over a remote OpenAI-compatible endpoint.
+        self.model_cascade = None
+        # Keep the configured primary stable for live endpoint/key changes.
         self.llm_backend = self._models[LLM]["backend"]
         # Remote-LLM reachability, for the dashboard's "Parloch unreachable" banner.
         # Only meaningful when llm_backend == "openai". None = not yet probed;
         # True/False = last known reachability. Set by a startup probe and updated
         # on every turn (a RemoteUnreachable catch flips it False, a successful
-        # remote generation flips it True). The branding (Parloch) keys off the
-        # *configured* backend, not this — an off-device LLM that's down is still
-        # Parloch, just degraded to regex/fast-path only.
+        # remote generation flips it True). Cascades track their own probe state.
         self._llm_remote_ok: bool | None = None
         self._llm_remote_error: str = ""
         self._llm_remote_retry_at = 0.0
-        self._llm_remote_outage_announced = False
         self._llm_remote_lock = threading.Lock()
         # Optional startup-lifecycle handle (server.lifecycle.Lifecycle). When
         # present, `_load_models` advances it LOADING -> READY so the dashboard
@@ -651,6 +646,7 @@ class Assistant:
         self._conversation_owner_token: str | None = None
         self._conversation_browser_tab: str | None = None
         self._learning_owner_id: str | None = None
+        self._learning_phrases: tuple[str, ...] = ()
         self._learning_browser_tab: str | None = None
         # Dashboard text turns (`handle_text_turn`) aren't a satellite at all,
         # but need the same per-turn state (active_session, last_turn_end for
@@ -812,7 +808,7 @@ class Assistant:
             if any(m in low for m in ("illegal memory access", "memory fault", "mmu fault", "xid")):
                 return True, (
                     f"{name} triggered a GPU memory fault. This is not a normal out-of-memory error; "
-                    "disable experimental MTP and Flash Attention, then retry. "
+                    "disable MTP and Flash Attention, then retry. "
                     "For an NVIDIA Xid, inspect the kernel log on the system that owns the GPU. "
                     f"Server details: {msg}{vram}"
                 )
@@ -910,7 +906,8 @@ class Assistant:
                     # The full phrase helps a clean decode, while the final
                     # wakeword token recovers phonetic greeting variants such
                     # as "Hi, Atticus" without needing a regex-like prompt.
-                    wakeword_terms = (self.wakeword, *self.wakeword.split()[-1:])
+                    tokens = self.wakeword.split()
+                    wakeword_terms = [self.wakeword, tokens[-1]] if len(tokens) > 1 else [self.wakeword]
                     nemo_terms = [*wakeword_terms, *extras]
                     self.asr_pipe.set_context_phrases(nemo_terms)
                     logger.info("NeMo ASR context phrase boosting enabled: %r", nemo_terms)
@@ -918,7 +915,7 @@ class Assistant:
                 self.asr_pipe.context = "Technical terms: " + ", ".join(terms)
                 logger.info(f"ASR context hint enabled: {self.asr_pipe.context!r}")
                 # The decoder sometimes regurgitates the prompt scaffolding verbatim
-                # off non-speech ("Technical terms: hey atticus, <garbage>") — that
+                # off non-speech ("Technical terms: atticus, <garbage>") — that
                 # carries the wakeword plus a non-term tail, so neither
                 # _is_context_echo nor the bare-wakeword guard catches it. The leading
                 # marker (everything before the first colon) is an unambiguous tell a
@@ -953,7 +950,7 @@ class Assistant:
                 backend.self_test()
                 self.audio_capture.set_wakeword_backend(backend)
                 self.wakeword_metrics["status"] = "openwakeword"
-                logger.info("Experimental openWakeWord idle gate enabled: %s", wakeword_settings)
+                logger.info("openWakeWord idle gate enabled: %s", wakeword_settings)
             except Exception as exc:  # A gate must never make voice control unavailable.
                 # If acoustic initialization failed, restore transcript gating;
                 # the fallback must not treat arbitrary speech as activation.
@@ -1004,52 +1001,16 @@ class Assistant:
         self.replan_stall_cache: list = []
 
         # --- LLM -----------------------------------------------------------
-        if self.laya_enabled:
-            self._loading_backend = llm_cfg["spec"]
-            self._set_loading_detail(LLM, llm_cfg)
-            from .laya import load_laya
-
-            self.laya_router = load_laya(model_path=llm_cfg["model"], **llm_cfg["opts"])
-        elif self.llm_enabled:
-            self._loading_backend = llm_cfg["spec"]
-            self._set_loading_detail(LLM, llm_cfg)
-            logger.info("Using %s", self._loading_display_name(llm_cfg))
-            backend = llm_cfg["backend"]
-            if backend == "openai":
-                from .llm_openai import load_openai
-
-                self.grammar, self.slm_model = load_openai(
-                    model=llm_cfg["model"], **llm_cfg["opts"]
-                )
-                # External endpoints have no portable context-discovery API;
-                # use an explicit configured per-call limit or a conservative
-                # fallback. Two slots never multiply this allowance.
-                self.slm_model.context_tokens = int(llm_cfg.get("n_context") or 12288)
-            else:  # local llama.cpp (default)
-                load_kwargs = {
-                    "model_path": llm_cfg["model"],
-                }
-                if llm_cfg["n_context"]:
-                    load_kwargs["n_ctx"] = llm_cfg["n_context"]
-                load_kwargs["server_slots"] = self.thinking_server_slots
-                self.grammar, self.slm_model = load_slm(
-                    **load_kwargs,
-                    **llm_cfg["opts"],
-                    persistent_logging_enabled=self.persistent_logging_enabled,
-                )
-                self.slm_model._fulloch_on_memory_emergency = self.thinking_jobs.cancel_for_memory_pressure
+        self._load_language_models(llm_cfg)
+        if self.llm_enabled:
             self.greeting_prompt = get_greeting_system_prompt(
                 self.wakeword_name, self._personality_for_prompt()
             )
             self.web_summary_prompt = get_web_summary_system_prompt()
-        else:
-            logger.info("No LLM backend — running regex-only (basic commands)")
 
+        # Start checks before warmup; readiness never waits for a remote probe.
+        self.model_cascade.start()
         self.models_ready.set()
-        # Probe the remote LLM (if any) in the background so a down/misconfigured
-        # endpoint surfaces the dashboard banner without waiting for a first turn.
-        if self.llm_backend == "openai":
-            threading.Thread(target=self._probe_remote_llm, daemon=True).start()
         if self.lifecycle is not None:
             self.lifecycle.set("LOADING", "warming up prompts (usually 10-20 seconds)")
         self._warm_and_announce()
@@ -1064,6 +1025,66 @@ class Assistant:
             set_speak_callback(self.speak_proactive)
         except ImportError:
             pass
+
+    def _load_language_models(self, primary: dict) -> None:
+        from urllib.parse import urlsplit
+
+        configs = primary.get("priority", [primary, *primary.get("fallbacks", {}).values()])
+        enabled = sum(cfg.get("enabled", True) for cfg in configs)
+        tiers = []
+        for cfg in configs:
+            backend = cfg["backend"]
+            if backend == "none":
+                continue
+            kind = {"openai": "api", "laya": "laya"}.get(backend, "local")
+            if kind == "api":
+                name = cfg.get("name") or urlsplit(cfg["opts"].get("base_url", "")).hostname or "OpenAI"
+            else:
+                name = cfg.get("name") or ("Laya" if kind == "laya" else self._llm_stat_label(cfg))
+            tier = Tier(cfg.get("id", f"legacy-{kind}"), kind, name, enabled=cfg.get("enabled", True),
+                        interval=cfg.get("health_interval", REMOTE_LLM_RETRY_COOLDOWN_S))
+            tiers.append(tier)
+            if not tier.enabled:
+                continue
+            self._loading_backend = cfg["spec"]
+            self._set_loading_detail(LLM, cfg)
+            logger.info("Using %s", self._loading_display_name(cfg))
+            try:
+                if backend == "laya":
+                    from .laya import load_laya
+
+                    self.laya_router = load_laya(model_path=cfg["model"], **cfg["opts"])
+                    self.laya_enabled = True
+                    tier.client = self.laya_router
+                elif backend == "openai":
+                    from .llm_openai import load_openai
+
+                    grammar, remote = load_openai(model=cfg["model"], endpoint_id=cfg.get("id"), **cfg["opts"])
+                    remote.context_tokens = int(cfg.get("n_context") or 12288)
+                    tier.client = remote
+                else:
+                    opts = dict(cfg["opts"])
+                    if cfg["n_context"]:
+                        opts["n_ctx"] = cfg["n_context"]
+                    grammar, local = load_slm(
+                        model_path=cfg["model"], server_slots=self.thinking_server_slots,
+                        persistent_logging_enabled=self.persistent_logging_enabled, **opts,
+                    )
+                    local._fulloch_on_memory_emergency = self.thinking_jobs.cancel_for_memory_pressure
+                    tier.client = local
+                    tier.ok = True
+                if kind != "laya" and self.slm_model is None:
+                    self.grammar, self.slm_model = grammar, tier.client
+            except Exception:
+                if enabled <= 1:
+                    raise
+                logger.exception("Cascade tier %s could not load; continuing with remaining tiers", backend)
+        self.model_cascade = ModelCascade(tiers)
+
+    @property
+    def active_model(self):
+        cascade = getattr(self, "model_cascade", None)
+        return cascade.active if cascade is not None else getattr(self, "slm_model", None)
 
     def _set_loading_detail(self, domain: str, cfg: dict) -> None:
         """Expose the current model and a conservative load estimate to the UI."""
@@ -1090,14 +1111,13 @@ class Assistant:
         loop (failure on a RemoteUnreachable catch, success after a generation)
         and the startup probe, so the dashboard reflects live reachability.
         """
-        if self.llm_backend != "openai":
+        if self.llm_backend != "openai" or getattr(self, "model_cascade", None) is not None:
             return
         with self._llm_remote_lock:
             self._llm_remote_ok = ok
             self._llm_remote_error = "" if ok else (error or "unreachable")
             if ok:
                 self._llm_remote_retry_at = 0.0
-                self._llm_remote_outage_announced = False
             else:
                 self._llm_remote_retry_at = time.monotonic() + REMOTE_LLM_RETRY_COOLDOWN_S
 
@@ -1111,46 +1131,40 @@ class Assistant:
     def _remote_llm_unavailable_fallback(
         self, session: Optional[TtsSession], source: str, satellite_id: Optional[str] = None
     ) -> str:
-        """Announce a remote outage once per voice outage episode.
+        """Answer every turn that lands while the LLM endpoint is unreachable.
 
-        The dashboard remains visibly degraded through `_llm_remote_ok`. Voice
-        requests after the first notice stay quiet until a later request probes
-        and restores the endpoint; text callers still receive a visible reply.
+        An outage must never look like silence: each query that cannot reach
+        the model is answered with the "AI server unreachable" phrase, so the
+        user knows it was heard and why it could not be fulfilled. (The old
+        once-per-episode notice left every later voice turn mute — which read
+        as the assistant being broken, not the endpoint being down.) The
+        dashboard remains visibly degraded through `_llm_remote_ok`.
         """
-        if source != "voice":
-            return self._speak_llm_error_fallback(session, source, satellite_id=satellite_id)
-        with self._llm_remote_lock:
-            if self._llm_remote_outage_announced:
-                return ""
-            self._llm_remote_outage_announced = True
         return self._speak_llm_error_fallback(session, source, satellite_id=satellite_id)
 
     @property
     def remote_llm_unreachable(self) -> bool:
-        """True when the off-device LLM is configured but not reachable — the
-        dashboard shows a red 'regex/fast-path only' banner. False while
-        reachable or not yet probed (None), so the banner never flashes on a
-        healthy or still-starting endpoint."""
+        """Reachability is independent of whether the endpoint is on the LAN."""
+        if self.model_cascade is not None:
+            return any(t.kind == "api" and t.ok is False for t in self.model_cascade.models)
         return self.llm_backend == "openai" and self._llm_remote_ok is False
 
     @property
-    def supports_image_attachments(self) -> bool:
-        return getattr(self.slm_model, "image_input", False) is True
+    def endpoint_location(self) -> str | None:
+        """Brand only a confirmed, active off-network endpoint as Parloch."""
+        if self.model_cascade is not None:
+            client = self.model_cascade.active_endpoint
+        else:
+            client = self.slm_model if self.llm_backend == "openai" and self._llm_remote_ok is True else None
+        if client is None:
+            return None
+        return "lan" if is_local_endpoint(client.base_url) else "external"
 
-    def _probe_remote_llm(self) -> None:
-        """One-shot reachability probe so the dashboard banner reflects a down
-        endpoint *before* the user speaks. Runs on a daemon thread (the 1-token
-        ping can block on a dead connect)."""
-        client = self.slm_model
-        if client is None or not getattr(client, "_fulloch_remote", False):
-            return
-        try:
-            ok, error = client.ping()
-        except Exception as e:  # noqa: BLE001 — never let the probe crash startup
-            ok, error = False, f"{type(e).__name__}: {e}"
-        self._note_llm_remote_status(ok, error)
-        if not ok:
-            logger.warning("Remote LLM probe failed (%s) — regex/fast-path only", error)
+    @property
+    def supports_image_attachments(self) -> bool:
+        if self.model_cascade is not None:
+            return any(t.ready and getattr(t.client, "image_input", False) is True for t in self.model_cascade.models)
+        return getattr(self.active_model, "image_input", False) is True
 
     def _personality_for_prompt(self) -> str | None:
         """Return the configured conversational personality."""
@@ -1174,7 +1188,8 @@ class Assistant:
         try:
             self._render_phrase_caches()
 
-            if self.llm_enabled:
+            model = self.active_model
+            if self.llm_enabled and model is not None:
                 # Prime the agent prompt's KV-cache so the first real user
                 # request reuses the prefilled prefix. A remote endpoint that's
                 # down at startup mustn't crash boot — skip the prime and carry
@@ -1182,7 +1197,7 @@ class Assistant:
                 logger.info("Priming agent cache...")
                 try:
                     generate_slm(
-                        self.slm_model,
+                        model,
                         user_prompt=CACHE_PRIMING_USER_PROMPT,
                         grammar=self.grammar,
                         system_prompt=get_agent_system_prompt(
@@ -1191,7 +1206,7 @@ class Assistant:
                             higgs_tts=self._tts_backend == "higgs-gguf",
                             breeze_tts=self._tts_backend == "breeze-tts-2-gguf",
                             obsidian_edit_enabled=notes._obsidian_edit_allowed(),
-                            context_tokens=getattr(self.slm_model, "context_tokens", None),
+                            context_tokens=getattr(model, "context_tokens", None),
                         ),
                     )
                 except RemoteUnreachable:
@@ -1213,12 +1228,13 @@ class Assistant:
 
             # Greeting comes last — last audible event of startup.
             cleaned = None
-            if self.llm_enabled:
+            model = self.active_model
+            if self.llm_enabled and model is not None:
                 topic = random.choice(GREETING_TOPICS)
                 logger.info(f"Preparing startup prompt (topic: {topic})...")
                 try:
                     greeting = generate_slm(
-                        self.slm_model,
+                        model,
                         user_prompt=get_greeting_user_prompt(topic),
                         system_prompt=self.greeting_prompt,
                         temperature=1.0,
@@ -1234,6 +1250,8 @@ class Assistant:
                     "without an AI model, so I can handle simple commands like "
                     "lights, timers, and music."
                 )
+                if self.model_cascade and any(t.ok is None and t.client for t in self.model_cascade.models):
+                    cleaned = "Hello, I'm ready for commands while I check the AI servers."
             self.greeting_text = cleaned
             self._startup_greeting_response = cleaned if self.llm_enabled else None
 
@@ -1352,8 +1370,6 @@ class Assistant:
                 satellite.last_turn_end = last_turn_end
         if satellite_id != "dashboard-text" and history and last_turn_end and time.monotonic() - last_turn_end > CHAT_SESSION_TIMEOUT_S:
             history.clear()
-            if satellite is not None:
-                satellite.skip_followup_self_echo = False
             return True
         if satellite_id == "dashboard-text" and not history:
             self._laya_context = None
@@ -1413,7 +1429,7 @@ class Assistant:
 
     def generate_conversation_title(self, messages: list[str]) -> str | None:
         """Name a chat when the model is free, yielding its single slot to foreground turns."""
-        model = self.slm_model
+        model = self.active_model
         if not self.llm_enabled or model is None or self._remote_llm_retry_blocked():
             return None
         cancel_check = None
@@ -1458,14 +1474,16 @@ class Assistant:
         """Shed context under the caller-owned turn lock."""
         return turn_history.shed_oldest(_active_conversation_history(self), CONTEXT_TRIM_KEEP_MIN)
 
-    def _generate_with_context_recovery(self, **kwargs) -> str:
+    def _generate_with_context_recovery(self, *, model=None, **kwargs) -> str:
         """Generate/recover under the caller-owned foreground turn lock."""
+        if model is None:
+            model = self.slm_model
         thinking_jobs = getattr(self, "thinking_jobs", None)
         satellite_id = _current_satellite_id.get() or "dashboard-text"
         status_event = getattr(self, "_backend_status_events", {}).get(satellite_id)
-        backend_state = getattr(self.slm_model, "_fulloch_backend_state", "READY")
+        backend_state = getattr(model, "_fulloch_backend_state", "READY")
         if status_event and status_event.get("state") == "OUTAGE" and backend_state == "READY":
-            generation = getattr(self.slm_model, "_fulloch_process_generation", 0)
+            generation = getattr(model, "_fulloch_process_generation", 0)
             if generation >= status_event.get("generation", 0):
                 status_event.update(state="RESOLVED", resolved_at=time.time(), resolved_generation=generation)
                 self._emit_turn_event(
@@ -1479,7 +1497,7 @@ class Assistant:
         if status:
             kwargs["system_prompt"] = (str(kwargs.get("system_prompt") or "")
                                        + "\n\nCurrent backend status (authoritative): " + status)
-        context_tokens = getattr(self.slm_model, "context_tokens", None)
+        context_tokens = getattr(model, "context_tokens", None)
         if isinstance(context_tokens, int) and context_tokens > 0:
             output_reserve = min(int(kwargs.get("max_new_tokens") or 1024), 1024)
             kwargs["max_new_tokens"] = output_reserve
@@ -1501,7 +1519,7 @@ class Assistant:
                 user_prompt=kwargs.get("user_prompt"),
             )
         return turn_history.generate_with_recovery(
-            self.slm_model,
+            model,
             conversation=kwargs.get("history") or _active_conversation_history(self),
             generate=generate_slm,
             keep_minimum=CONTEXT_TRIM_KEEP_MIN,
@@ -1513,7 +1531,8 @@ class Assistant:
         """Optionally compact old chat turns during a genuinely idle interval."""
         if not getattr(self, "idle_summaries_enabled", False):
             return
-        context_tokens = getattr(self.slm_model, "context_tokens", 0)
+        model = self.active_model
+        context_tokens = getattr(model, "context_tokens", 0)
         if not isinstance(context_tokens, int) or context_tokens < 1024:
             return
         history = self._history_for_id(satellite_id) if satellite_id else self._history_for(None)
@@ -1525,8 +1544,8 @@ class Assistant:
             value = json.dumps({
                 "history": history,
                 "backend_status": self._backend_status_events,
-                "backend_state": getattr(self.slm_model, "_fulloch_backend_state", "READY"),
-                "process_generation": getattr(self.slm_model, "_fulloch_process_generation", 0),
+                "backend_state": getattr(model, "_fulloch_backend_state", "READY"),
+                "process_generation": getattr(model, "_fulloch_process_generation", 0),
             }, ensure_ascii=True, sort_keys=True)
             return hashlib.sha256(value.encode()).hexdigest()
 
@@ -1538,6 +1557,7 @@ class Assistant:
         def idle():
             return (
                 getattr(self, "_turn_arbiter", None) is not None
+                and self.active_model is model
                 and self._turn_arbiter.owner is None
                 and not any(session.turn_active for session in self.satellites.values())
                 and (self.thinking_jobs is None or self.thinking_jobs.active() is None)
@@ -1548,7 +1568,7 @@ class Assistant:
                 if not idle():
                     return None
                 response = generate_slm(
-                    self.slm_model,
+                    model,
                     user_prompt=snapshot,
                     system_prompt=get_idle_conversation_summary_prompt(),
                     max_new_tokens=256,
@@ -1728,7 +1748,9 @@ class Assistant:
         """Queue a Markdown report from conversation or the integration API."""
         if self.thinking_jobs is None:
             raise RuntimeError("thinking is not ready")
-        if getattr(getattr(self, "slm_model", None), "_fulloch_memory_cooldown", False):
+        cascade = getattr(self, "model_cascade", None)
+        model = self.active_model or (cascade.local if cascade else None)
+        if getattr(model, "_fulloch_memory_cooldown", False):
             raise RuntimeError("System memory protection is cooling down. Please try again later.")
         chat_id = current_conversation_id.get()
         thread_id = chat_id or origin_satellite_id
@@ -1896,15 +1918,23 @@ class Assistant:
         self, satellite_id: str | None, question: str, cancel_check, stats=None
     ) -> str | None:
         """Answer a report follow-up without exposing it to normal agent context."""
-        return thinking_reports.answer_report(
-            self._completed_thinking_report_entry(satellite_id),
-            question,
-            model=self.slm_model,
-            generate=generate_slm,
-            max_new_tokens=SUMMARY_MAX_NEW_TOKENS,
-            cancel_check=cancel_check,
-            stats=stats,
-        )
+        entry = self._completed_thinking_report_entry(satellite_id)
+        if entry is None:
+            return None
+
+        def answer(model):
+            return thinking_reports.answer_report(
+                entry, question, model=model, generate=generate_slm,
+                max_new_tokens=SUMMARY_MAX_NEW_TOKENS, cancel_check=cancel_check, stats=stats,
+            )
+
+        cascade = getattr(self, "model_cascade", None)
+        if cascade is None:
+            return answer(self.slm_model)
+        try:
+            return cascade.generate(answer, stats=stats, cancel_check=cancel_check)
+        except RemoteUnreachable:
+            return None  # Continue through the normal basic-command path.
 
     def _run_background_thinking_job(
         self, job: BackgroundJob, cancelled: Callable[[], bool]
@@ -1918,10 +1948,11 @@ class Assistant:
             return saved, ""
         if job.snapshot.origin_source == "conversation" and is_unresolved_task_reference(job.snapshot.task):
             raise deep_think.ReporterError("I need the research topic this refers to before I can continue.")
-        if self.slm_model is None:
+        model = self.active_model
+        if model is None:
             raise deep_think.ReporterError("No language model is available for Deep Think.")
         reporter = deep_think.Reporter(
-            self.slm_model,
+            model,
             home_only=is_home_request(
                 job.snapshot.task, home_scopes=(*ha_client._AREA_MAP.values(), *ha_client._FLOOR_MAP.values()),
             ),
@@ -2164,12 +2195,17 @@ class Assistant:
         if not model:
             return {"ok": False, "error": "model name required"}
         handle = self.slm_model
-        if not getattr(handle, "_fulloch_remote", False):
+        cascade = getattr(self, "model_cascade", None)
+        if (not getattr(handle, "_fulloch_remote", False) or getattr(handle, "_fulloch_local_server", False)
+                or (cascade is not None and handle is not cascade.models[0].client)):
             return {"ok": False, "error": "live LLM backend is not OpenAI; restart to apply"}
         with self._turn_lock:
             handle.set_model(model)
+            if cascade is not None:
+                cascade.recheck(handle)
         logger.info("Live LLM model switched to %s", model)
-        return {"ok": True, "model": model}
+        endpoint_id = getattr(handle, "_priority_id", None)
+        return {"ok": True, "model": model, **({"endpoint_id": endpoint_id} if endpoint_id else {})}
 
     def connect_satellite(
         self,
@@ -2250,6 +2286,8 @@ class Assistant:
                     "The maximum number of voice satellites is connected."
                 )
             self.satellites[satellite_id] = session
+            if learning_session and self._learning_phrases:
+                self._set_learning_decoder(self._learning_phrases)
         requested_mode = (
             self.conversation_mode_default if conversation_mode is None else conversation_mode
         )
@@ -2350,10 +2388,38 @@ class Assistant:
             raise
         return True
 
+    def _set_learning_decoder(self, phrases: tuple[str, ...]) -> None:
+        # NeMo decodes live frames before the ASR queue. Qwen instead gets
+        # its hints per capture in the queue drainer below.
+        configure = getattr(self.asr_pipe, "set_learning_phrases", None)
+        if configure is not None:
+            try:
+                configure(phrases)
+            except Exception:
+                logger.exception("Could not update lesson speech recognition hints")
+
+    def set_learning_phrases(self, owner_id: str, phrases: tuple[str, ...]) -> None:
+        with self._conversation_lock:
+            if not self.asr_context_hint or owner_id != self._learning_owner_id or phrases == self._learning_phrases:
+                return
+            self._learning_phrases = phrases
+            if any(sat.learning_session == owner_id for sat in self.satellites.copy().values()):
+                self._set_learning_decoder(phrases)
+
+    def _learning_context(self, satellite_id: str) -> str:
+        sat = self.satellites.get(satellite_id)
+        phrases = self._learning_phrases
+        if not sat or not phrases or sat.learning_session != self._learning_owner_id:
+            return ""
+        return "Technical terms: " + ", ".join(phrases)
+
     def release_learning(self, owner_id: str) -> None:
         with self._conversation_lock:
             if self._learning_owner_id != owner_id:
                 return
+            if self._learning_phrases:
+                self._set_learning_decoder(())
+                self._learning_phrases = ()
             self._learning_owner_id = None
             self._learning_browser_tab = None
             voice_ids = [sat.id for sat in self.satellites.values() if sat.learning_session == owner_id]
@@ -2363,6 +2429,8 @@ class Assistant:
     def route_learning_transcript(self, sat, text, onset, capture_id):
         """Accept final learner speech before it can enter assistant routing."""
         if not re.search(r"\w", text) or sat.learning_session != self._learning_owner_id:
+            return
+        if self._context_prompt_marker and self._context_prompt_marker in text.lower():
             return
         # Learners may deliberately repeat the prompt verbatim after it ends.
         if (sat.tts_active.is_set() or onset < sat.last_turn_end) and self._is_self_echo(sat.id, text.lower()):
@@ -2464,7 +2532,6 @@ class Assistant:
         window = 10.0
         sat.last_turn_end = now
         sat.manual_listen_deadline = now + window
-        sat.skip_followup_self_echo = True
         self.audio_capture.arm_follow_up(sat, window, start_at=now)
         self._begin_satellite_follow_up_turn(sat)
         self._schedule_satellite_follow_up(sat, now, window)
@@ -2850,9 +2917,7 @@ class Assistant:
                 current_response_language.reset(language_token)
 
         # Strip a leading wakeword if the user typed "Computer, ..." — keeps
-        # parity with the voice path's pre-handle wakeword stripping. Uses
-        # the tolerant regex so "Hey, Atticus ..." strips the same as
-        # "Hey Atticus ...".
+        # parity with the voice path's pre-handle wakeword stripping.
         lowered = prompt.lower()
         leading = self._wakeword_re.match(lowered)
         if leading is not None and image is None:
@@ -2887,10 +2952,19 @@ class Assistant:
             stats = TurnStats()  # text turns have no ASR/TTS
             if image is not None:
                 stats.route = "image"
-                answer = self.slm_model.generate(
-                    user_prompt=prompt, system_prompt=IMAGE_ANALYSIS_SYSTEM_PROMPT,
-                    image_url=image.data_url, cancel_check=lambda: session.cancelled, stats=stats,
-                )
+
+                def analyse(model):
+                    return model.generate(
+                        user_prompt=prompt, system_prompt=IMAGE_ANALYSIS_SYSTEM_PROMPT,
+                        image_url=image.data_url, cancel_check=lambda: session.cancelled, stats=stats,
+                    )
+
+                if self.model_cascade is not None:
+                    answer = self.model_cascade.generate(
+                        analyse, stats=stats, cancel_check=lambda: session.cancelled, image=True,
+                    )
+                else:
+                    answer = analyse(self.slm_model)
             else:
                 user_event_ts = self._emit_turn_event("user", prompt, "text", satellite_id="dashboard-text")
                 self._maybe_reset_session()
@@ -3132,14 +3206,16 @@ class Assistant:
         so the agent's next call sees a clean 2-4 sentence summary instead
         of kilobytes of HTML.
         """
-        return generate_slm(
-            self.slm_model,
-            user_prompt=payload,
-            system_prompt=self.web_summary_prompt,
-            cancel_check=cancel_check,
-            max_new_tokens=SUMMARY_MAX_NEW_TOKENS,
-            stats=stats,
-        )
+        def summarise(model):
+            return generate_slm(
+                model, user_prompt=payload, system_prompt=self.web_summary_prompt,
+                cancel_check=cancel_check, max_new_tokens=SUMMARY_MAX_NEW_TOKENS, stats=stats,
+            )
+
+        cascade = getattr(self, "model_cascade", None)
+        if cascade is not None:
+            return cascade.generate(summarise, stats=stats, cancel_check=cancel_check)
+        return summarise(self.slm_model)
 
     def _context_exhausted_reply(self) -> str:
         """Clear irrecoverable context under the caller-owned turn lock."""
@@ -3603,7 +3679,10 @@ class Assistant:
         live_asr_worker = getattr(self.asr_pipe, "live_worker", None)
         if live_asr_worker is not None:
             live_asr_worker.close()
-        process = getattr(self.slm_model, "_fulloch_local_process", None)
+        cascade = getattr(self, "model_cascade", None)
+        if cascade is not None:
+            cascade.stop()
+        process = getattr(cascade.local if cascade else self.slm_model, "_fulloch_local_process", None)
         if process is not None:
             from .slm import _stop_local_server
 
@@ -3646,13 +3725,102 @@ class Assistant:
         else:
             self._satellite_idle(sat)
 
+    def _query_firewall_reject(
+        self,
+        sat: SatelliteSession,
+        text_lower: str,
+        user_prompt: str,
+        wakeword_match: Optional[re.Match],
+        *,
+        provisional: bool = False,
+        reply_to: str = "",
+    ) -> Optional[str]:
+        """Query-firewall screen for one transcript; None means "let it through".
+
+        Outside Conversation mode, check that any wakeword is used as an
+        address and that the request passes the speech and repetition screens.
+
+        The repetition gate only counts *hard* endpoints: one utterance arrives
+        as a rolling provisional and then again as its hard endpoint, so
+        recording partials would double-count a single command and reject a
+        legitimate second repetition.
+        """
+        if sat.conversation_mode:
+            return None
+        if wakeword_match is not None:
+            if any(
+                word not in FILLER_TOKENS and word not in _WAKE_GREETINGS
+                for word in re.findall(r"\w+", text_lower[:wakeword_match.start()])
+            ):
+                return "wakeword embedded in other speech"
+        reason = screen_query(user_prompt).reason
+        if not reason and user_prompt and not self._has_voice_request_signal(user_prompt, reply_to):
+            reason = "no clear question, instruction, or prompted reply"
+        if not reason and not provisional and self._note_query_repeat(sat, user_prompt):
+            reason = "same transcript repeated within the repeat window"
+        # The multilingual command matcher is authoritative for recognized
+        # instructions, even when the text screen finds no signal.
+        return reason if reason and not self._catches_deterministic_command(sat, user_prompt) else None
+
+    def _has_voice_request_signal(self, text: str, reply_to: str = "") -> bool:
+        language = (self.asr_language or "").casefold().split("-")[0]
+        return has_request_signal(
+            text, reply_to=reply_to,
+            allow_question_mark=language not in {"", "auto", "en", "eng", "english"},
+        )
+
+    def _catches_deterministic_command(self, sat: SatelliteSession, user_prompt: str) -> bool:
+        """True when the regex/hassil fast-path resolves `user_prompt` to a command.
+
+        Used as the query firewall's safety valve: the firewall screens with an
+        English marker vocabulary, but the deterministic matcher is multilingual
+        and is the authority on whether text is a recognised command. Matching
+        is side-effect free (it returns a plan; dispatch happens elsewhere), so
+        this is safe to call on the transcript hot path — and only runs when the
+        firewall is about to reject, never on allowed transcripts.
+        """
+        text = (user_prompt or "").strip()
+        if not text:
+            return False
+        try:
+            matcher = getattr(self, "_hassil_fastpath", None)
+            if matcher is not None:
+                from core.satellite_context import current_satellite_ha_area
+                from utils.intent_catch import catch_with_hassil
+
+                area_token = current_satellite_ha_area.set(sat.ha_area)
+                try:
+                    caught = catch_with_hassil(text, matcher, voice=True,
+                                               context=sat.fastpath_light_context,
+                                               ha_area=sat.ha_area)
+                finally:
+                    current_satellite_ha_area.reset(area_token)
+            else:
+                caught = catchAll(text)
+        except Exception:  # noqa: BLE001 — a matcher failure must never crash routing
+            logger.warning("Query firewall deterministic catch failed", exc_info=True)
+            return False
+        return isinstance(caught, dict)
+
+    def _note_query_repeat(self, sat: SatelliteSession, text: str) -> bool:
+        """Record one screened transcript; True once it repeats (firewall R3).
+
+        The tracker lives on the satellite, so one room's chatter never
+        suppresses another room's identical command.
+        """
+        gate = getattr(sat, "query_repeat_gate", None)
+        if gate is None:
+            gate = RepeatGate()
+            sat.query_repeat_gate = gate
+        return gate.hit(text)
+
     def _is_context_echo(self, command: str) -> bool:
         """True if `command` is built solely from ASR context-bias tokens.
 
         The Qwen3-ASR context prompt biases the decoder toward the wakeword and
         `asr_context_terms`. Fed a few seconds of contentless voiced noise (a
         sigh or cough Silero scored as speech), the decoder regurgitates those
-        bias words verbatim — e.g. "Hey Atticus, <term>" from a cough. A genuine
+        bias words verbatim — e.g. "Atticus, <term>" from a cough. A genuine
         command always carries non-bias words, so a wakeword command made
         *entirely* of context tokens is treated as an echo hallucination and
         dropped. Works for any number of terms (single/multi-word): all are
@@ -3783,7 +3951,7 @@ class Assistant:
             # we just said. Catches single-letter residue like the "A"
             # tail of a spoken time ("...12:28 A M."). The wakeword check
             # runs against the un-stripped `spoken` so it still resolves
-            # multi-word wakewords like "hey atticus" (spoken_norm has no
+            # multi-word wakewords like "hey jarvis" (spoken_norm has no
             # whitespace, so a substring check there would always miss).
             return words[0] in spoken_norm or self._wakeword_re.search(spoken) is not None
         # AEC residue always starts from a fragment the assistant actually spoke.
@@ -3850,10 +4018,10 @@ class Assistant:
         Wakeword barge-in deliberately leaves the microphone live. A fast reply
         can therefore leave a short playback/AEC residue whose biased ASR result
         starts with the wakeword but has meaningless trailing text. Explicit stop
-        commands and bare-name redirects keep their current low-latency path;
-        only the strict "hey atticus ..." shape pays an unbiased re-transcribe.
+        commands bypass this check. Only matches of the configured idle
+        wakeword pay for an unbiased re-transcribe.
         """
-        if _BARGE_STOP_RE.search(text_lower) is not None:
+        if self._is_pure_stop(text_lower):
             return True
         if self._wakeword_re.search(text_lower) is None:
             return True
@@ -3877,9 +4045,10 @@ class Assistant:
         if _BARGE_STOP_RE.search(text_lower) is None:
             return False
         stripped = self._barge_re.sub(" ", text_lower)
+        stripped = " ".join(re.sub(r"[^\w\s]", " ", stripped).split())
+        stripped = _POLITE_STOP_PREFIX_RE.sub("", stripped)
         stripped = _BARGE_STOP_RE.sub(" ", stripped)
-        tokens = re.sub(r"[^\w\s]", "", stripped).split()
-        return all(t in _WAKE_GREETINGS or t in _STOP_FILLER_TOKENS for t in tokens)
+        return all(t in _WAKE_GREETINGS or t in _STOP_FILLER_TOKENS for t in stripped.split())
 
     def _is_follow_up_dismissal(self, text: str, spoken: str) -> bool:
         """Recognize complete dismissals, without swallowing corrections or answers."""
@@ -3981,6 +4150,8 @@ class Assistant:
         stream_kwargs = {}
         if "verification_context" in stream_params:
             stream_kwargs["verification_context"] = self._asr_verification_context
+        if "learning_context" in stream_params:
+            stream_kwargs["learning_context"] = self._learning_context
         if "kws_candidate_sink" in stream_params:
             stream_kwargs["kws_candidate_sink"] = self._asr_kws_candidate
         if "kws_wav_path_sink" in stream_params:
@@ -4122,8 +4293,8 @@ class Assistant:
                         self._reject_pending_satellite_wake(sat)
                     continue
 
-                acoustic_wake_accepted = kws_candidate and not self.verify_asr_wakeword
-                if kws_candidate:
+                acoustic_wake_accepted = kws_candidate and not sat.conversation_mode and not self.verify_asr_wakeword
+                if kws_candidate and not sat.conversation_mode:
                     # The recorder only tags an utterance after openWakeWord
                     # fires; this transcript used the normal ASR term context.
                     if self.verify_asr_wakeword and self._wakeword_re.search(text.lower()) is None:
@@ -4150,6 +4321,9 @@ class Assistant:
                     sat.manual_listen_deadline > 0
                     and sat.last_turn_end <= self._asr_onset.get("t", 0.0) < sat.manual_listen_deadline
                 )
+                onset_gap = self._asr_onset.get("t", 0.0) - sat.last_turn_end
+                automatic_follow_up = sat.last_turn_end > 0 and 0 <= onset_gap < self.follow_up_seconds
+                reply_to = sat.last_spoken_text if automatic_follow_up else ""
                 if time.monotonic() < sat.drop_results_until and not manual_onset:
                     logger.debug("Dropping post-cancel ASR result")
                     continue
@@ -4160,13 +4334,11 @@ class Assistant:
                 # trigger the follow-up window. Strip punctuation before matching
                 # so "Yeah." and "yeah" both hit.
                 _text_bare = re.sub(r"[^\w\s]", "", text.lower()).strip()
-                conversation_ack_after_tts = (
-                    sat.conversation_mode
-                    and _text_bare in _CONVERSATION_ACK_TOKENS
-                    and sat.last_turn_end > 0
-                    and self._asr_onset.get("t", 0.0) >= sat.last_turn_end
-                )
-                if _text_bare in _ASR_NOISE_TOKENS and not conversation_ack_after_tts:
+                prompted_ack = _text_bare in _VOICE_ACK_TOKENS and self._has_voice_request_signal(text, reply_to)
+                follow_up_thanks = automatic_follow_up and not sat.conversation_mode and _text_bare in _FOLLOW_UP_THANKS
+                if not sat.conversation_mode and _text_bare in _ASR_NOISE_TOKENS and not (
+                    prompted_ack or follow_up_thanks
+                ):
                     if not provisional:
                         self._reject_pending_satellite_wake(sat)
                     logger.debug("Dropped ASR noise token duration=%s capture=%s", audio_duration, capture_id)
@@ -4174,11 +4346,14 @@ class Assistant:
 
                 # Context-prompt echo: the decoder occasionally regurgitates the
                 # asr_context_hint scaffolding verbatim off non-speech
-                # ("Technical terms: hey atticus, <garbage>"). That carries the
+                # ("Technical terms: atticus, <garbage>"). That carries the
                 # wakeword plus a non-term tail, so neither _is_context_echo nor
                 # the bare-wakeword guard catches it — but the leading marker is
                 # an unambiguous tell a user never utters. Drop the whole result.
-                if self._context_prompt_marker and self._context_prompt_marker in text.lower():
+                if (
+                    not sat.conversation_mode and self._context_prompt_marker
+                    and self._context_prompt_marker in text.lower()
+                ):
                     if not provisional:
                         self._reject_pending_satellite_wake(sat)
                     logger.debug("Dropped context-prompt echo duration=%s capture=%s", audio_duration, capture_id)
@@ -4195,7 +4370,8 @@ class Assistant:
                         else ""
                     )
                     if (
-                        wake_match is not None
+                        not sat.conversation_mode
+                        and wake_match is not None
                         and not self._is_context_echo(probe_command)
                         and not self._is_speaking(turn_satellite_id)
                         and sat.protocol_turn_id is None
@@ -4227,16 +4403,34 @@ class Assistant:
                     continue
 
                 text_lower = text.lower()
-                wakeword_matches = list(self._wakeword_re.finditer(text_lower))
-                # Continuous room speech often contains several attempts while
-                # the user waits for feedback. The last wakeword prefixes the
-                # latest request; stripping the first leaves another wakeword
-                # in the prompt and defeats the anchored regex fast-path.
-                wakeword_match = wakeword_matches[-1] if wakeword_matches else None
-                wakeword_present = wakeword_match is not None or acoustic_wake_accepted
+                wakeword_match = self._wakeword_re.search(text_lower)
+                wakeword_present = not sat.conversation_mode and (
+                    wakeword_match is not None or acoustic_wake_accepted
+                )
+                pure_stop = self._is_pure_stop(text_lower)
                 in_follow_up = False
-                just_barged_in = False
-                bare_barge_wakeword = False
+                speaking = self._is_speaking(turn_satellite_id)
+
+                address = wakeword_match
+                if sat.conversation_mode and address is not None and (
+                    text_lower[:address.start()].strip(_PROMPT_STRIP_CHARS)
+                ):
+                    # Conversation mode can strip an optional greeting, but
+                    # a name inside the utterance is part of what was said.
+                    address = None
+                if address is None and speaking and not sat.conversation_mode:
+                    address = self._barge_re.search(text_lower)
+                prompt_start = address.end() if address is not None else 0
+                if address is not None:
+                    # Consume consecutive wakewords without treating later
+                    # mentions of the name in the request as new activations.
+                    for repeat in self._wakeword_re.finditer(text_lower, prompt_start):
+                        if text_lower[prompt_start:repeat.start()].strip(_PROMPT_STRIP_CHARS):
+                            break
+                        prompt_start = repeat.end()
+                user_prompt = text_lower[prompt_start:].strip(_PROMPT_STRIP_CHARS).replace('"', "")
+                if sat.conversation_mode and not user_prompt and address is not None:
+                    user_prompt = text_lower.strip(_PROMPT_STRIP_CHARS)
 
                 # Tag every transcription with its dBFS volume and the current
                 # background-speech baseline (logged for tuning; the baseline
@@ -4254,7 +4448,18 @@ class Assistant:
                     f"Transcribed: {text} [volume={_vol} dBFS, baseline={baseline_db:.1f} dBFS]"
                 )
 
-                if self._is_speaking(turn_satellite_id):
+                if (
+                    not sat.conversation_mode and not pure_stop
+                    and (wakeword_present or address is not None)
+                    and self._is_context_echo(user_prompt)
+                ):
+                    if not (provisional or speaking):
+                        self._reject_pending_satellite_wake(sat)
+                    logger.debug("Suppressed likely context-bias echo duration=%s capture=%s",
+                                 audio_duration, capture_id)
+                    continue
+
+                if speaking:
                     # Mid-turn (or still-audibly-playing-back) transcriptions
                     # are only acted on as potential barge-ins; otherwise
                     # they're echo of our own voice (or cross-talk during SLM
@@ -4264,12 +4469,20 @@ class Assistant:
                                      audio_duration, capture_id)
                         continue
 
-                    if not self._verify_strict_barge_wakeword(text_lower, loudness_db, baseline_db):
-                        logger.info("Strict wakeword barge-in rejected as playback/context echo")
-                        continue
+                    if not sat.conversation_mode:
+                        if not pure_stop and self._query_firewall_reject(
+                            sat, text_lower, user_prompt, address, provisional=provisional,
+                        ):
+                            logger.debug("Query firewall ignored undirected speech during playback (%s)", sat.id)
+                            continue
+                        if not self._verify_strict_barge_wakeword(text_lower, loudness_db, baseline_db):
+                            logger.info("Strict wakeword barge-in rejected as playback/context echo")
+                            continue
 
                     logger.info(f"BARGE-IN: {text}")
-                    bare_barge_wakeword = self._is_bare_barge_wakeword(text_lower)
+                    bare_barge_wakeword = not sat.conversation_mode and self._is_bare_barge_wakeword(text_lower)
+                    if not (user_prompt or bare_barge_wakeword or pure_stop):
+                        continue
                     self._cancel_turn(turn_satellite_id)
                     # Buffer contains TTS-bleed accumulated during the
                     # cancelled turn; flush so the next user utterance is
@@ -4280,7 +4493,6 @@ class Assistant:
                     if not bare_barge_wakeword:
                         self.audio_capture.flush(turn_satellite_id)
                         sat.drop_results_until = time.monotonic() + DROP_AFTER_CANCEL_S
-                    just_barged_in = True
                 elif not wakeword_present:
                     # A bounded rolling partial eventually drops the opening
                     # wakeword. Its earlier partial already opened a tentative,
@@ -4297,15 +4509,7 @@ class Assistant:
                     # the window means "started replying within N seconds",
                     # and a long answer isn't disqualified by its own length
                     # plus the silence-detection tail and ASR latency.
-                    onset_gap = self._asr_onset["t"] - sat.last_turn_end
-                    in_follow_up = (
-                        self.follow_up_seconds > 0
-                        and sat.last_turn_end > 0
-                        and 0 <= onset_gap < self.follow_up_seconds
-                    ) or sat.conversation_mode or (
-                        sat.manual_listen_deadline > 0
-                        and sat.last_turn_end <= self._asr_onset["t"] < sat.manual_listen_deadline
-                    )
+                    in_follow_up = automatic_follow_up or sat.conversation_mode or manual_onset
                     if not in_follow_up:
                         self._reject_pending_satellite_wake(sat)
                         # Genuine background: non-wakeword, not an accepted
@@ -4322,20 +4526,18 @@ class Assistant:
                             f"[gap={onset_gap:.1f}s, window={self.follow_up_seconds:.0f}s]): {text!r}"
                         )
                         continue
-                    if sat.skip_followup_self_echo:
-                        # One-shot bypass after a wakeword-alone barge-in:
-                        # this utterance is the user's deliberate question,
-                        # even if every word also appears in the cancelled
-                        # response. Consume the flag here.
-                        sat.skip_followup_self_echo = False
-                    elif (
-                        self._is_follow_up_dismissal(text_lower, sat.last_spoken_text)
+                    if provisional and not (sat.conversation_mode or manual_onset):
+                        # Wait for the whole wakeword-free reply. An early
+                        # command-shaped fragment can turn into side talk.
+                        continue
+                if not speaking and (in_follow_up or automatic_follow_up or manual_onset):
+                    # "No" in "know" is not an echo of a declined offer.
+                    declines_offer = (
+                        re.fullmatch(r"no[\s.!?,]*", text_lower)
                         and not re.search(r"\bno\b", sat.last_spoken_text, re.IGNORECASE)
-                        and re.fullmatch(r"no[\s.!?,]*", text_lower)
-                    ):
-                        # "no" in "know" is not an echo of a declined offer.
-                        pass
-                    elif self._is_self_echo(
+                        and self._is_follow_up_dismissal(text_lower, sat.last_spoken_text)
+                    )
+                    if not declines_offer and self._is_self_echo(
                         turn_satellite_id,
                         text_lower,
                         # Conversation mode accepts wakeword-free input forever.
@@ -4350,18 +4552,18 @@ class Assistant:
                         logger.debug("Suppressed follow-up echo duration=%s capture=%s",
                                      audio_duration, capture_id)
                         continue
-                    logger.info(f"FOLLOW-UP: {text}")
+                    if in_follow_up:
+                        logger.info(f"FOLLOW-UP: {text}")
 
-                if just_barged_in:
+                if speaking:
                     if bare_barge_wakeword:
                         # A short barge-in capture can split "Atticus, stop"
                         # into separate ASR results. Stop TTS now, then keep the
                         # queued tail available as the follow-up command.
                         self._mark_turn_end(turn_satellite_id)
-                        sat.skip_followup_self_echo = True
                         logger.info("Barge-in wakeword alone — awaiting follow-up")
                         continue
-                    if self._is_pure_stop(text_lower):
+                    if pure_stop:
                         # Pure "stop"/"cancel": the turn is already cancelled.
                         # Stand down to idle — no follow-up window, no spoken
                         # acknowledgement. A bare stop is an instruction to
@@ -4383,26 +4585,17 @@ class Assistant:
                     # making them repeat it in a follow-up window.
                     logger.info("Barge-in — dispatching replacement request")
 
-                # A dismissal applies only to an actual follow-up, including a
-                # follow-up prefixed with the wakeword. Idle wakeword requests
-                # remain ordinary commands. Wait for the final transcript so
-                # "no ..." can become "no, use the kitchen lights".
-                onset_gap = self._asr_onset["t"] - sat.last_turn_end
+                # Explicit "Atticus, stop" is a local control even when idle.
+                # Dismissals need a completed transcript so "no ..." can still
+                # become "no, use the kitchen lights".
                 follow_up_context = in_follow_up or (
-                    not just_barged_in
-                    and (
-                        sat.conversation_mode
-                        or (
-                            sat.last_turn_end > 0
-                            and self.follow_up_seconds > 0
-                            and 0 <= onset_gap < self.follow_up_seconds
-                        )
-                    )
+                    not speaking and (sat.conversation_mode or automatic_follow_up)
                 )
-                if follow_up_context and (
-                    self._is_pure_stop(text_lower)
+                explicit_stop = wakeword_present and pure_stop and re.search(r"\bstop\b", text_lower)
+                if explicit_stop or (follow_up_context and (
+                    follow_up_thanks or pure_stop
                     or self._is_follow_up_dismissal(text_lower, sat.last_spoken_text)
-                ):
+                )):
                     if provisional:
                         continue
                     if capture_id is not None:
@@ -4410,56 +4603,50 @@ class Assistant:
                         self.audio_capture.commit_capture(sat, capture_id)
                     sat.last_turn_end = 0.0
                     sat.manual_listen_deadline = 0.0
-                    sat.skip_followup_self_echo = False
                     self._clear_pending_conversation_turn(sat)
                     self.audio_capture.clear_follow_up(sat)
                     self._satellite_idle(sat)
-                    logger.info("Follow-up dismissed — standing down")
+                    logger.info("Voice stop or dismissal — standing down")
                     continue
 
-                if wakeword_match is not None:
+                if wakeword_present and wakeword_match is not None:
                     logger.debug(f"WAKEWORD: {text}")
-                    user_prompt = (
-                        text_lower[wakeword_match.end() :]
-                        .strip(_PROMPT_STRIP_CHARS)
-                        .replace('"', "")
-                    )
-                else:
-                    # Follow-up: no wakeword required (within follow_up window).
-                    # Strip a leading wakeword if the user habitually said it anyway.
-                    stripped = text_lower.strip(_PROMPT_STRIP_CHARS)
-                    leading_ww = self._wakeword_re.match(stripped)
-                    if leading_ww:
-                        stripped = stripped[leading_ww.end() :].lstrip(" ,.:;-")
-                    user_prompt = stripped.replace('"', "")
 
-                # Context-bias echo guard: a wakeword utterance whose command is
-                # nothing but ASR context terms (e.g. "Hey Atticus, <term>" from
-                # a cough) is the decoder echoing its bias prompt off non-speech.
-                # Drop it. Wakeword-only (empty command) is handled below; the
-                # follow-up path is exempt — a one-word context-term reply there
-                # can be a legitimate answer.
-                if wakeword_present and self._is_context_echo(user_prompt):
-                    if not provisional:
-                        self._reject_pending_satellite_wake(sat)
-                    logger.debug("Suppressed likely context-bias echo duration=%s capture=%s",
-                                 audio_duration, capture_id)
+                # A wake admits audio for transcription. The resulting
+                # request still needs screening, including after a manual
+                # listen or a wakeword-only follow-up.
+                firewall_reject = None if speaking else self._query_firewall_reject(
+                    sat, text_lower, user_prompt, address, provisional=provisional, reply_to=reply_to,
+                )
+                if firewall_reject is not None:
+                    if provisional:
+                        # A partial may still grow into a real command; only
+                        # the hard endpoint is authoritative enough to act on.
+                        logger.debug("Query firewall holding provisional (%s): %r",
+                                     firewall_reject, text)
+                        continue
+                    logger.info("Query firewall dropped turn (%s): %r", firewall_reject, text)
+                    if capture_id is not None:
+                        sat.committed_capture_id = max(sat.committed_capture_id, capture_id)
+                        self.audio_capture.commit_capture(sat, capture_id)
+                    self._reject_pending_satellite_wake(sat)
+                    sat.last_turn_end = 0.0
+                    sat.manual_listen_deadline = 0.0
+                    self._clear_pending_conversation_turn(sat)
+                    self.audio_capture.clear_follow_up(sat)
+                    self._satellite_idle(sat)
+                    logger.info("Query firewall stand-down — wakeword required again")
                     continue
 
                 # A soft endpoint is an in-progress transcript, not a turn
                 # commit. Once it contains a credible wakeword, notify the
                 # satellite immediately and keep the recorder buffer intact so
                 # the hard endpoint can supply the complete command.
-                onset_gap = self._asr_onset["t"] - sat.last_turn_end
-                started_in_follow_up = (
-                    self.follow_up_seconds > 0
-                    and sat.last_turn_end > 0
-                    and 0 <= onset_gap < self.follow_up_seconds
-                ) or sat.conversation_mode
+                started_in_follow_up = automatic_follow_up or sat.conversation_mode
                 if (
                     provisional
                     and wakeword_present
-                    and not just_barged_in
+                    and not speaking
                     and not started_in_follow_up
                     and not sat.protocol_wake_pending
                 ):
@@ -4467,14 +4654,14 @@ class Assistant:
                     self._set_pending_satellite_wake(sat)
 
                 if not user_prompt:
-                    # A provisional with no command yet (e.g. "Hey Atticus…"
+                    # A provisional with no command yet (e.g. "Atticus…"
                     # mid-pause) must not open the follow-up window early; let
                     # the hard endpoint decide.
                     if provisional:
                         continue
                     if wakeword_present:
                         # A bare wakeword is the ASR's favourite context-bias
-                        # hallucination (a cough decoded as "hey atticus"). Gate
+                        # hallucination (a cough decoded as "Atticus"). Gate
                         # it on loudness + an unbiased re-transcribe before
                         # opening the follow-up window; a rejected one is noise.
                         if not self._verify_bare_wakeword(loudness_db, baseline_db):
@@ -4483,16 +4670,12 @@ class Assistant:
                         # Wakeword said alone (often to barge in and then
                         # pause before asking) — open the follow-up window
                         # from this moment so the next utterance is heard
-                        # without re-saying the wakeword. Also arm the
-                        # one-shot bypass so the user's question isn't
-                        # suppressed as self-echo when it shares words
-                        # with the response we just cancelled.
+                        # without re-saying the wakeword.
                         if sat.protocol_wake_pending:
                             self._clear_pending_satellite_wake(sat)
                         else:
                             self._begin_satellite_turn(sat)
                         self._mark_turn_end(turn_satellite_id)
-                        sat.skip_followup_self_echo = True
                         logger.info("Wakeword alone — awaiting follow-up")
                     else:
                         logger.debug("Nothing in utterance")
@@ -4675,6 +4858,15 @@ class Assistant:
         `requires_current_chat` ties a spoken prompt to the chat that requested it.
         """
         if getattr(self, "_learning_owner_id", None):
+            # A lesson owns the voice, so this announcement cannot be spoken.
+            # Record it as text instead of dropping it, so it stays readable
+            # in the conversation after the lesson ends.
+            if emit_event:
+                cleaned = clean_for_tts(text)
+                if cleaned:
+                    self._emit_turn_event(
+                        "assistant", cleaned, "proactive", satellite_id=satellite_id,
+                    )
             return
         if not self.models_ready.wait(timeout=30):
             logger.warning("speak_proactive: models not ready")
@@ -4687,6 +4879,14 @@ class Assistant:
             time.sleep(0.05)
         with self._turn_lock:
             if getattr(self, "_learning_owner_id", None):
+                # Learning began while this announcement was waiting for the
+                # voice; record the text the same way.
+                if emit_event:
+                    cleaned = clean_for_tts(text)
+                    if cleaned:
+                        self._emit_turn_event(
+                            "assistant", cleaned, "proactive", satellite_id=satellite_id,
+                        )
                 return
             chat_id = current_conversation_id.get()
             if requires_current_chat and self._current_chat_id() != chat_id:
@@ -4763,6 +4963,57 @@ class Assistant:
                     s.transcribing = True
                 self._turn_local.sink = None
                 self._turn_local.tts_active_event = None
+
+    def speak_learning(self, text: str, language: str, satellite_id: str) -> bool:
+        """Replay one learning bubble in its own language on its own stream.
+
+        Learning sessions hold exclusive control of voice, so this bypasses
+        `speak_proactive`'s learning guard and targets exactly one learning
+        satellite. It blocks until playback finishes (or the stream is
+        cancelled) and serialises with that satellite's in-flight tutor
+        speech through the satellite's stream lock. Returns True once audio
+        started; False when the backend, satellite, or text can't speak.
+        """
+        from core.learning_languages import speech_options
+
+        voice = speech_options(self._tts_backend, language)
+        if voice is None:
+            return False
+        sat = self.satellites.get(satellite_id)
+        if sat is None or not sat.learning_session or sat.tts_sink is None:
+            return False
+        from core.text_utils import spoken_for_tts
+
+        spoken = spoken_for_tts(text, language).strip()
+        if not spoken:
+            return False
+        session = TtsSession()
+        sat.active_session = session
+        # Echo screening compares learner speech against what was last spoken
+        # here, so a replayed bubble must register like tutor speech.
+        sat.last_spoken_text = spoken.lower()
+        started = None
+
+        def first_audio():
+            nonlocal started
+            started = time.monotonic()
+
+        playback_end = None
+        try:
+            with sat.tts_stream_lock:
+                # Drop anything still playing on this stream so a replay never
+                # overlaps the tail of the previous bubble.
+                self._tts_module.force_cancel_playback(sat.tts_sink)
+                playback_end = self._tts_module.speak_stream(
+                    spoken, self.voice_clone_prompt, session=session,
+                    sink=_safe_sink(sat.tts_sink), tts_active_event=sat.tts_active,
+                    on_first_audio=first_audio, **voice,
+                )
+            if started is not None and not session.cancelled and playback_end is not None:
+                sat.last_turn_end = max(started, sat.last_turn_end) + max(0, playback_end - started)
+            return started is not None
+        finally:
+            sat.active_session = None
 
     def run(self):
         """Start the transcriber thread and block until Ctrl+C.

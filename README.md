@@ -47,6 +47,7 @@ docker run -d \
   --restart unless-stopped \
   --log-opt max-size=10m \
   --log-opt max-file=5 \
+  --network host \
   -p 8765:8765 \
   -p 8766:8766 \
   -e DASHBOARD_HOST=0.0.0.0 \
@@ -65,6 +66,7 @@ docker run -d \
   --memory=16g \
   --memory-swap=16g \
   --gpus all \
+  --network host \
   -p 8765:8765 \
   -p 8766:8766 \
   -e DASHBOARD_HOST=0.0.0.0 \
@@ -94,10 +96,16 @@ and [mobile app setup](TECHNICAL_DETAILS.md#paired-mobile-app-http-listener).
 
 <img src="parloch.png" alt="Fulloch being Parloch" width="180" align="right">
 
-Both images can use an OpenAI-compatible endpoint, such as Ollama or LM Studio
-on your LAN. Configure it in **Settings → Models**. The dashboard shows
-**Parloch** and labels the language model as off-device while an external
-endpoint is configured.
+Both images can use OpenAI-compatible endpoints such as Strata, Ollama or
+LM Studio. In **Settings → AI & Model Priority**, choose **Add model or endpoint**
+and **OpenAI-compatible API**. Enter the address, find or type the model ID
+and test the connection. **Fulloch** stays on screen for local and LAN addresses. **Parloch**
+appears when an off-network endpoint is active.
+
+Drag entries or use the arrows to set their order, then save and restart.
+Fast Commands run first. Fulloch skips unavailable entries and automatically
+returns to the preferred one when it recovers. Expand **AI** on the dashboard
+to see live availability. [Setup and failover behavior](TECHNICAL_DETAILS.md#model-cascade).
 
 ### Recovering Or Reconfiguring
 
@@ -119,13 +127,16 @@ These are hardware classes, not precise model-memory estimates. The wizard
 recommends the highest available tier that fits; it falls back to Lite when
 no GPU tier fits or GPU information is unavailable. Local LLM presets default
 to 16,384 context tokens per slot with image attachments off. You can enable
-image attachments or change individual models in **Settings → Models**, and
+image attachments per model in **Settings → AI & Model Priority**, choose
+speech models in **Settings → Audio Models**, and
 change voices in **Settings → Voice**. See [MODELS.md](MODELS.md) for other
 backends, supported languages, and licenses.
 See [Pocket TTS configuration](TECHNICAL_DETAILS.md#pocket-tts-configuration)
 for language selection and switching.
 
-Choose **Hey Atticus**, **Alexa**, or **Hey Jarvis** in the wizard or Settings.
+The default wakeword is **Atticus**. Say “Atticus, turn on the lights” in
+one breath, or pause after the name. You can also choose **Alexa** or
+**Hey Jarvis** in the wizard or Settings.
 All three run locally. See [wakeword sources and licenses](MODELS.md#wakeword)
 and [verification behavior](TECHNICAL_DETAILS.md#wakeword-verification).
 

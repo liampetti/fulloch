@@ -154,6 +154,8 @@ COPY --chown=root:root --chmod=755 docker-entrypoint.sh /usr/local/bin/docker-en
 # Start the entrypoint as root so it can repair a fresh root-owned volume; it
 # drops to appuser before launching Fulloch.
 USER root
+# Bound glibc's per-thread arena growth in the long-running voice process.
+ENV MALLOC_ARENA_MAX=2
 ENTRYPOINT ["/usr/local/bin/docker-entrypoint.sh"]
 
 # Liveness probe: the dashboard's GET /ready returns 200 as soon as the

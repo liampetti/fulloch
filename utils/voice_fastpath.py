@@ -10,8 +10,20 @@ from pathlib import Path
 from ruamel.yaml import YAML
 from ruamel.yaml.error import YAMLError
 
+from utils.light_routes import ENGLISH_LIGHT_OPERATIONS, light_action, resolve_light_target
+from utils.value_parsing import parse_percentage
+
 logger = logging.getLogger(__name__)
 _BUNDLED = Path(__file__).resolve().parent.parent / "data" / "intents"
+
+
+def fastpath_routes(pack):
+    """Read one ordered route list, including pre-upgrade voice entries."""
+    routes = pack.get("routes") or []
+    commands = pack.get("commands") or []
+    if not isinstance(routes, list) or not isinstance(commands, list):
+        raise ValueError("routes and legacy commands must be lists")
+    return [*commands, *routes] if commands else routes
 
 
 def fastpath_section(section, *, language="en", directory="./data/intents"):
@@ -21,9 +33,11 @@ def fastpath_section(section, *, language="en", directory="./data/intents"):
         if path.is_file():
             try:
                 data = YAML(typ="safe").load(path.read_text(encoding="utf-8")) or {}
+                if section == "routes" and ("routes" in data or "commands" in data):
+                    return fastpath_routes(data)
                 if section in data:
                     return data[section]
-            except (OSError, AttributeError, TypeError, YAMLError, re.error):
+            except (OSError, AttributeError, TypeError, ValueError, YAMLError, re.error):
                 logger.exception("Invalid fast-path rules: %s", path)
     return None
 
@@ -104,7 +118,8 @@ class ContextualEmission(dict):
 class VoiceFastPath:
     def __init__(self, languages, directory):
         self.rules = []
-        self.commands = []
+        self.pattern_routes = []
+        self.english_light_operations = set()
         for language in languages:
             path = Path(directory) / language / "fulloch-fastpath.yaml"
             if not path.is_file():
@@ -119,23 +134,39 @@ class VoiceFastPath:
                              for r in data.get("followups", [])]
                 holds = [re.compile(pattern, re.IGNORECASE) for pattern in data.get("hold_partial", [])]
                 self.rules.append((language, corrections, followups, holds))
-                for item in data.get("commands", []):
-                    if not item.get("enabled", True):
+                for item in fastpath_routes(data):
+                    if not isinstance(item, dict) or item.get("fallback_only") or not item.get("enabled", True):
                         continue
-                    pattern = item.get("pattern")
-                    if pattern is None:
-                        pattern = data["patterns"][item["pattern_key"]]
-                    self.commands.append((language, re.compile(pattern, re.IGNORECASE),
-                                          item["operation"], item.get("value")))
+                    if "extractor" in item:
+                        name, operation = item["extractor"], item.get("operation")
+                        if (language == "en" and isinstance(name, str) and operation
+                                and ENGLISH_LIGHT_OPERATIONS.get(name) == operation):
+                            self.english_light_operations.add(operation)
+                        continue
+                    try:
+                        pattern = item.get("pattern")
+                        if pattern is None:
+                            pattern = data["patterns"][item["pattern_key"]]
+                        self.pattern_routes.append((language, re.compile(pattern, re.IGNORECASE),
+                                                    item["operation"], item.get("value")))
+                    except (KeyError, TypeError, re.error):
+                        logger.warning("Ignoring invalid voice fast-path route in %s: %r", path, item)
             except (OSError, ValueError, KeyError, TypeError, re.error, YAMLError):
                 logger.exception("Invalid voice fast-path rules: %s", path)
 
+    def light_route(self, text, area):
+        if self.english_light_operations:
+            from utils.intent_catch import match_english_light_operation
+
+            return match_english_light_operation(text, area, self.english_light_operations)
+        return None
+
     def command(self, text, area, matcher=None):
-        """Resolve pack-defined commands through a bounded canonical operation set."""
+        """Match the pack's voice patterns using its allowed operations."""
         from tools import ha_client
 
         candidates = []
-        for language, pattern, operation, configured_value in self.commands:
+        for language, pattern, operation, configured_value in self.pattern_routes:
             match = pattern.fullmatch(text)
             if not match:
                 continue
@@ -200,7 +231,21 @@ class VoiceFastPath:
                     continue
                 intent = "get_entities_in_area_state"
                 args = [areas[0], "light", "on" if operation == "area_lights_on" else "off"]
-            elif operation in {"lock", "unlock", "cover_open", "cover_close", "toggle", "light_color"}:
+            elif operation == "light_color":
+                allowed = {"red", "green", "blue", "yellow", "orange", "purple", "pink",
+                           "warm white", "cool white", "white", "cyan", "magenta"}
+                if not groups.get("name") or not isinstance(configured_value, str) or configured_value not in allowed:
+                    continue
+                resolved = resolve_light_target(groups["name"])
+                if isinstance(resolved, str):
+                    return {"reply": resolved}
+                if resolved:
+                    scope, identifier = resolved
+                    if scope != "entity" or identifier.startswith("light."):
+                        candidates.append((language, light_action(scope, identifier, "color", configured_value),
+                                           operation, None))
+                continue
+            elif operation in {"lock", "unlock", "cover_open", "cover_close", "toggle"}:
                 if not ha_client._loaded or not groups.get("name"):
                     continue
                 aliases = dict(ha_client._ENTITY_ALIASES_MULTI)
@@ -214,19 +259,12 @@ class VoiceFastPath:
                 domain = target.split(".", 1)[0]
                 allowed_domains = ({"lock"} if operation in {"lock", "unlock"} else
                                    {"cover"} if operation in {"cover_open", "cover_close"} else
-                                   {"light"} if operation == "light_color" else {"light", "switch"})
+                                   {"light", "switch"})
                 if domain not in allowed_domains or target in ha_client.get_denylist():
                     continue
                 intent = {"lock": "ha_lock", "unlock": "ha_unlock", "cover_open": "ha_open_cover",
-                          "cover_close": "ha_close_cover", "toggle": "toggle", "light_color": "ha_set_color"}[operation]
+                          "cover_close": "ha_close_cover", "toggle": "toggle"}[operation]
                 args = [target]
-                if operation == "light_color":
-                    # Colors are canonical tool values supplied by the pack,
-                    # never arbitrary language-specific text passed unchecked.
-                    allowed = {"red", "green", "blue", "yellow", "orange", "purple", "pink", "white", "warm white", "cool white", "cyan", "magenta"}
-                    if not isinstance(configured_value, str) or configured_value not in allowed:
-                        continue
-                    args.append(configured_value)
             elif operation in {"light_on", "light_off", "light_dim", "light_brighten", "light_brightness"}:
                 if not ha_client._loaded:
                     continue
@@ -239,47 +277,49 @@ class VoiceFastPath:
                        for alias, ids in aliases.items()):
                     continue
                 location = groups.get("area")
+                scoped_location = groups.get("location")
                 name = groups.get("name")
                 if location and name:
                     continue
                 level = configured_value if configured_value is not None else (30 if operation == "light_dim" else 100)
                 if operation == "light_brightness":
                     try:
-                        level = int(groups.get("value", ""))
+                        spoken_level = groups.get("value") or ""
+                        level = (
+                            parse_percentage(spoken_level)
+                            if scoped_location and not spoken_level.isdecimal()
+                            else int(spoken_level)
+                        )
                     except (TypeError, ValueError):
                         continue
                 if type(level) is not int or not 0 <= level <= 100:
                     continue
-                state = "on" if operation == "light_on" else "off"
-                brightness = operation in {"light_dim", "light_brighten", "light_brightness"}
-                if location:
-                    areas = [key for key, value in ha_client._AREA_MAP.items()
-                             if value and value.casefold() == location.strip().casefold()]
-                    if len(areas) != 1:
-                        continue
-                    intent = "ha_hassil_area"
-                    args = ["area", areas[0], "light", "brightness" if brightness else state,
-                            level if brightness else None]
+                action_operation = {"light_on": "on", "light_off": "off"}.get(operation, "brightness")
+                if scoped_location:
+                    resolved = resolve_light_target(scoped_location, scope="location")
+                elif location:
+                    resolved = resolve_light_target(location, scope="area")
                 elif name:
-                    ids = {eid for alias, eids in aliases.items() if alias.casefold() == name.strip().casefold()
-                           for eid in eids}
-                    if len(ids) != 1:
-                        continue
-                    target = next(iter(ids))
-                    if not target.startswith("light.") or target in denied:
-                        continue
-                    intent = "ha_set_brightness" if brightness else f"turn_{state}"
-                    args = [target, level] if brightness else [target]
+                    resolved = resolve_light_target(name, scope="entity")
                 elif area:
-                    intent = "ha_set_brightness" if brightness else f"turn_{state}"
-                    args = ["lights", level] if brightness else ["lights"]
+                    resolved = ("entity", "lights")
                 else:
                     continue
+                if not isinstance(resolved, tuple):
+                    continue
+                scope, target = resolved
+                if scope == "entity" and target != "lights" and not target.startswith("light."):
+                    continue
+                action = light_action(scope, target, action_operation, level if action_operation == "brightness" else None)
+                candidates.append((language, action, operation, None))
+                continue
             else:
                 logger.warning("Unsupported fast-path operation %r for %s", operation, language)
                 continue
             candidates.append((language, {"intent": intent, "args": args}, operation, None))
-        if not candidates or any(action != candidates[0][1] for _, action, _, _ in candidates[1:]):
+        if not candidates:
+            return self.light_route(text, area)
+        if any(action != candidates[0][1] for _, action, _, _ in candidates[1:]):
             return None
         language, action, operation, emission = candidates[0]
         if emission is not None:
@@ -349,15 +389,10 @@ class VoiceFastPath:
                     continue
                 if operation == "brightness_step" and (type(value) is not int or not -100 <= value <= 100 or not value):
                     continue
-                if context.get("scope") == "area":
-                    action = {"intent": "ha_hassil_area", "args": ["area", context["target"], "light", operation, value]}
-                elif context.get("scope") == "entity":
-                    intent = {"brightness": "ha_set_brightness", "brightness_step": "ha_adjust_light_brightness"}.get(operation, f"turn_{operation}")
-                    action = {"intent": intent,
-                              "args": [context["target"], value] if operation in {"brightness", "brightness_step"} else [context["target"]]}
-                else:
+                scope = context.get("scope")
+                if scope not in {"area", "floor", "entity"}:
                     continue
-                candidates.append(action)
+                candidates.append(light_action(scope, context["target"], operation, value))
         if not candidates or any(action != candidates[0] for action in candidates[1:]):
             return None
         return ContextualEmission(actions=[candidates[0]])

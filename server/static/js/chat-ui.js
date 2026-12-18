@@ -5,10 +5,11 @@ const BREEZE_AUDIO_TAG_RE = /\((?:laughs|chuckles|giggles|crying|sobs|whimpers|g
 
 export function createChatUI({
   connectSpeaker, onThinking, onHistoryChange, onSelectionChange, getChatContext,
-  tab, onExclusiveChange, submitPractice,
+  tab, onExclusiveChange, submitPractice, getLearningSession,
 }) {
   const lifetime = createLifetime();
   let stream = null;
+  let streamHasOpened = false;
   const cards = createArtifactCards({ submitCommand });
   const { renderArtifacts } = cards;
   const chat = document.getElementById('chat');
@@ -39,8 +40,10 @@ export function createChatUI({
   let revision = null;
   let requiredRevision = 0;
   let historySync = null;
+  let resyncAfterHistory = false;
   let pendingEvents = [];
   let practice = false;
+  let learningReplay = [];
   let practiceAvailable = false;
   let locked = false;
   let canAttachImage = false;
@@ -61,17 +64,17 @@ export function createChatUI({
   // The send button doubles as a stop button while the agent is working.
   const SEND_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 22 12 3.4 3.6 3 10l13 2-13 2z"/></svg>';
   const STOP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>';
+  const transcriptReady = () => streamHasOpened && revision !== null && !historySync;
   const syncButton = () => {
     const stop = !practice && (waiting || voiceBusy);
     sendBtn.classList.toggle('stop', stop);
-    sendBtn.disabled = locked || (practice && !practiceAvailable) || (!stop && (revision === null || !!historySync));
+    sendBtn.disabled = locked || (practice && !practiceAvailable) || (!stop && !transcriptReady());
     input.disabled = locked || (practice && !practiceAvailable);
     sendBtn.setAttribute('aria-label', stop ? 'Stop' : 'Send');
     sendBtn.title = stop ? 'Stop' : 'Send';
     sendBtn.innerHTML = stop ? STOP_SVG : SEND_SVG;
     attachmentAdd.hidden = !canAttachImage || practice;
-    attachmentAdd.disabled = !canAttachImage || locked || practice || stop || !!imageRequest
-      || revision === null || !!historySync;
+    attachmentAdd.disabled = !canAttachImage || locked || practice || stop || !!imageRequest || !transcriptReady();
     attachmentAdd.title = externalImages ? 'Attach an image for the external AI endpoint' : 'Attach an image';
     attachmentRemove.disabled = !!imageRequest || locked;
     attachmentDestination.hidden = !externalImages;
@@ -320,6 +323,10 @@ export function createChatUI({
   const formatStats = (s) => {
     const L = ['Inference Stats', '-'.repeat(50)];
     L.push(`Total Response Time : ${fmtSecs(s.total)}`);
+    const route = [...(s.model_route || [])];
+    if (s.route === 'regex') route.push('Fast Commands');
+    if (s.route === 'laya') route.push('Laya');
+    if (route.length) L.push(`↳ Model route       : ${route.join(' → ')}`);
     if (s.stt)
       L.push(`↳ Audio Input (ASR) : ${fmtSecs(s.stt.seconds)} (${s.stt.model})`);
     if (s.retrieval) {
@@ -448,6 +455,9 @@ export function createChatUI({
     }
 
     if (ev.role === 'user') {
+      if (ev.conversation_history_changed && ev.conversation_id === conversationId) {
+        onSelectionChange(conversationId, conversationId);
+      }
       resetTraceGroup();
       pendingArtifacts = [];
     }
@@ -501,7 +511,10 @@ export function createChatUI({
     time.textContent = fmtTime(ev.ts);
     meta.append(time);
 
-    if (ev.role === 'assistant' && text && ev.source !== 'learn') {
+    if (ev.role === 'assistant' && text) {
+      const learnBubble = ev.source === 'learn';
+      // The lesson stream may connect after the transcript is restored.
+      // Keep the control available to reveal when playback becomes possible.
       const play = document.createElement('button');
       play.className = 'msg-play';
       play.type = 'button';
@@ -514,17 +527,25 @@ export function createChatUI({
       playPath.setAttribute('d', 'M8 5.5v13l10-6.5z');
       playIcon.append(playPath);
       play.append(playIcon);
+      if (learnBubble) play.dataset.learn = ev.language ?? '';
+      play.hidden = learnBubble ? !learningReplay.includes(ev.language) : practice;
       play.addEventListener('click', async () => {
         play.disabled = true;
         try {
-          const satelliteId = await connectSpeaker();
-          if (!satelliteId) {
-            throw new Error('speaker connection failed');
+          let body;
+          if (learnBubble) {
+            const session = getLearningSession?.();
+            if (!session) throw new Error('this learning session has ended');
+            body = { session, text, language: ev.language };
+          } else {
+            const satelliteId = await connectSpeaker();
+            if (!satelliteId) throw new Error('speaker connection failed');
+            body = { text, satellite_id: satelliteId };
           }
-          const response = await fetch('/replay', {
+          const response = await fetch(learnBubble ? '/learn/replay' : '/replay', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ text, satellite_id: satelliteId }),
+            body: JSON.stringify(body),
           });
           if (!response.ok) throw new Error(`replay request failed: ${response.status}`);
         } catch (err) {
@@ -561,6 +582,14 @@ export function createChatUI({
       if (waiting) { waiting = false; input.focus(); }
       if (ev.source === 'text') voiceBusy = false;
       syncButton();
+    }
+  };
+
+  // Replay availability follows the lesson state (stop, another tab taking
+  // over, mic off), so re-check the buttons already in the transcript.
+  const syncLearnReplay = () => {
+    for (const btn of messages.querySelectorAll('.msg-play')) {
+      btn.hidden = btn.hasAttribute('data-learn') ? !learningReplay.includes(btn.dataset.learn) : practice;
     }
   };
 
@@ -620,6 +649,7 @@ export function createChatUI({
         for (const event of state.events) {
           if (event.role !== 'thinking') appendMessage(event);
         }
+        syncLearnReplay();
         if (!state.persisted) appendMessage({ role: 'conversation_storage_error' });
       } catch (error) {
         if (!lifetime.destroyed) {
@@ -629,12 +659,17 @@ export function createChatUI({
         }
       } finally {
         historySync = null;
-        syncButton();
-        const events = pendingEvents;
-        pendingEvents = [];
-        if (!lifetime.destroyed) {
-          for (const event of events) {
-            if (event.revision === revision) appendMessage(event, true);
+        if (resyncAfterHistory && !lifetime.destroyed) {
+          resyncAfterHistory = false;
+          loadHistory();
+        } else {
+          syncButton();
+          const events = pendingEvents;
+          pendingEvents = [];
+          if (!lifetime.destroyed) {
+            for (const event of events) {
+              if (event.revision === revision) appendMessage(event, true);
+            }
           }
         }
       }
@@ -648,6 +683,7 @@ export function createChatUI({
     setLive(false);
     stream.close();
     stream = null;
+    resyncAfterHistory = false;
     lifetime.setTimeout(startStream, 2000);
   };
 
@@ -659,7 +695,11 @@ export function createChatUI({
       if (stream !== es) return;
       setLive(true);
       requiredRevision = 0;
-      loadHistory();
+      streamHasOpened = true;
+      // The initial snapshot can predate the subscription. Fetch again after
+      // connecting and keep live events queued until that snapshot is applied.
+      if (historySync) resyncAfterHistory = true;
+      else loadHistory();
       onHistoryChange();
       onExclusiveChange();
     };
@@ -667,7 +707,7 @@ export function createChatUI({
       if (!e.data || stream !== es) return;
       try {
         const event = JSON.parse(e.data);
-        if (event.role === 'conversation_title') onHistoryChange();
+        if (event.role === 'conversation_title' || event.conversation_history_changed) onHistoryChange();
         if (event.role === 'exclusive_changed') {
           onExclusiveChange();
         } else if (event.role === 'conversation_history_changed') {
@@ -747,7 +787,7 @@ export function createChatUI({
     e.preventDefault();
     if (locked) return;
     if (practice) {
-      if (!practiceAvailable || revision === null || historySync) return;
+      if (!practiceAvailable || !transcriptReady()) return;
       const text = input.value.trim();
       if (!text) return;
       input.value = '';
@@ -763,7 +803,7 @@ export function createChatUI({
     }
     // While working, the button is a stop button (and Enter stops too).
     if (waiting || voiceBusy) { doStop(); return; }
-    if (revision === null || historySync || imageRequest) return;
+    if (!transcriptReady() || imageRequest) return;
     const text = input.value.trim();
     if (!text) return;
     const image = attachment;
@@ -803,7 +843,7 @@ export function createChatUI({
   applyDetailPref();
 
   async function submitCommand(text, button) {
-    if (locked || practice || waiting || voiceBusy || revision === null || historySync || lifetime.destroyed) return;
+    if (locked || practice || waiting || voiceBusy || !transcriptReady() || lifetime.destroyed) return;
     conversationStatus.hidden = true;
     button.disabled = true;
     waiting = true;
@@ -822,7 +862,7 @@ export function createChatUI({
   }
   lifetime.listen(document, 'visibilitychange', finishTyping);
   const start = () => {
-    syncButton();
+    loadHistory();
     startStream();
   };
   const destroy = () => {
@@ -850,11 +890,13 @@ export function createChatUI({
       externalImages = external;
       syncButton();
     },
-    setPractice({ learning, locked: unavailable, available }) {
+    setPractice({ learning, locked: unavailable, available, replay }) {
       practice = learning;
+      learningReplay = replay;
       locked = unavailable;
       practiceAvailable = available;
       syncButton();
+      syncLearnReplay();
     },
     isTextTurnActive: () => waiting,
     loadHistory,

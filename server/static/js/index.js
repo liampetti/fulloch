@@ -16,6 +16,7 @@ const chatUI = createChatUI({
   tab,
   onExclusiveChange: () => pollStatus(),
   submitPractice: text => learning.submit(text),
+  getLearningSession: () => learning.session,
   connectSpeaker: async () => await satellite.connect(true) ? satellite.id : null,
   getChatContext: () => satellite.chatContext,
   onHistoryChange: () => sidebar.refresh(),
@@ -862,6 +863,24 @@ const satellite = createBrowserSatellite({
   const satellitesStage = document.getElementById('satellites-stage');
   const satelliteSetup = createSatelliteSetup({ onSuccess: () => loadSatellites() });
 
+  const satelliteDevice = ({ transport, device_info: info = {} }) => {
+    if (transport === 'browser') return { icon: 'browser', label: 'Browser', model: 'Dashboard browser' };
+    if (info.platform === 'android') return { icon: 'android', label: 'Android', model: 'Fulloch for Android' };
+    if (info.platform === 'ios') return { icon: 'iphone', label: 'iPhone', model: 'Fulloch for iPhone (iOS)' };
+    if (info.platform === 'ipad') return { icon: 'phone', label: 'iPad', model: 'Fulloch for iPad' };
+    if (info.platform === 'mobile') return { icon: 'phone', label: 'Mobile app', model: 'Paired mobile app' };
+    switch (info.board) {
+      case 'waveshare_touch_lcd_185c_box_rev2':
+        return { icon: 'waveshare', label: 'Waveshare', model: 'Waveshare ESP32-S3 Touch LCD 1.85C Box Rev 2' };
+      case 'respeaker_lite':
+        return { icon: 'respeaker', label: 'ReSpeaker Lite', model: 'ReSpeaker Lite with XIAO ESP32-S3' };
+      case 'headless':
+        return { icon: 'headless', label: 'Headless', model: 'Headless satellite client' };
+      default:
+        return { icon: 'sat', label: 'Native satellite', model: info.board || 'Not reported' };
+    }
+  };
+
   const satelliteIcon = (satellite) => {
     const name = `${satellite.label || ''} ${satellite.area || ''}`.toLowerCase();
     const rooms = [
@@ -922,7 +941,9 @@ const satellite = createBrowserSatellite({
     }
   };
 
-  const renderSatellite = (satellite, index) => {
+  const renderSatellite = (satellite, index, expanded) => {
+    const device = satelliteDevice(satellite);
+    const info = satellite.device_info || {};
     const card = document.createElement('article');
     card.className = `satellite-card ${satellite.transport} ${satellite.conversation_owner ? 'conversation-owner' : ''}`;
     card.style.setProperty('--sat-delay', `${index * 55}ms`);
@@ -936,9 +957,9 @@ const satellite = createBrowserSatellite({
     const name = document.createElement('h2');
     name.textContent = satellite.label;
     const meta = document.createElement('p');
-    meta.textContent = satellite.transport === 'native'
-      ? (satellite.area || 'Native room satellite')
-      : (satellite.area || 'Dashboard voice satellite');
+    const source = satellite.transport === 'native' ? 'Native room satellite' : 'Dashboard voice satellite';
+    meta.textContent = satellite.area && satellite.area !== satellite.label
+      ? satellite.area : info.platform ? 'Paired app' : source;
     title.append(name, meta);
     const state = document.createElement('span');
     state.className = `satellite-state ${satellite.state}`;
@@ -950,7 +971,9 @@ const satellite = createBrowserSatellite({
     const mode = document.createElement('span');
     mode.textContent = satellite.conversation_owner ? 'Wakeword-free room' : 'Wakeword gated';
     const type = document.createElement('span');
-    type.textContent = satellite.transport === 'native' ? 'Native satellite' : 'Browser satellite';
+    type.className = 'satellite-device';
+    type.innerHTML = `<svg aria-hidden="true"><use href="#i-${device.icon}"/></svg>`;
+    type.append(device.label);
     orbit.append(mode, type);
 
    const controls = document.createElement('div');
@@ -974,12 +997,15 @@ const satellite = createBrowserSatellite({
 
     const details = document.createElement('details');
     details.className = 'satellite-details';
+    details.dataset.session = satellite.id;
+    details.open = expanded;
     const summary = document.createElement('summary');
     summary.textContent = 'Satellite details';
     const detailGrid = document.createElement('div');
     detailGrid.className = 'satellite-detail-grid';
-    const detail = (label, value) => {
+    const detail = (label, value, wide = false) => {
       const cell = document.createElement('div');
+      if (wide) cell.className = 'wide';
       const key = document.createElement('span');
       key.textContent = label;
       const val = document.createElement('code');
@@ -987,12 +1013,30 @@ const satellite = createBrowserSatellite({
       cell.append(key, val);
       return cell;
     };
-    detailGrid.append(
-      detail('Transport', satellite.transport),
-      detail('Endpointing', satellite.server_vad ? 'Server VAD' : 'Device VAD'),
-      detail('Session', satellite.id.slice(0, 12)),
-    );
-    if (satellite.device_id) detailGrid.append(detail('Device', satellite.device_id));
+    detailGrid.append(detail('Device type', device.model, true));
+    const paired = info.platform && mobileState?.devices.find(app => app.id === satellite.device_id);
+    if (paired) detailGrid.append(detail('Paired as', paired.label));
+    if (info.firmware) detailGrid.append(detail('Firmware', info.firmware));
+    if (info.build) detailGrid.append(detail('Build', info.build));
+    if (satellite.connected_at) {
+      const connected = new Date(satellite.connected_at * 1000);
+      detailGrid.append(detail('Connected since', connected.toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })));
+    }
+    const transport = satellite.transport === 'native' ? 'Native' : 'Browser';
+    const socket = info.secure == null ? '' : info.secure ? ' · WSS (TLS)' : ' · WS';
+    detailGrid.append(detail('Transport', transport + socket));
+    if (info.protocol) detailGrid.append(detail('Protocol', `Satellite v${info.protocol}`));
+    if (info.uplink_channels) {
+      const channels = info.uplink_channels === 2 ? '2 channels' : 'mono';
+      detailGrid.append(detail('Mic audio', `16 kHz · ${channels}`));
+    }
+    if (satellite.half_duplex != null) {
+      detailGrid.append(detail('Audio mode', satellite.half_duplex ? 'Half duplex' : 'Full duplex'));
+    }
+    detailGrid.append(detail('Endpointing', satellite.server_vad ? 'Server VAD' : 'Device VAD'));
+    if (info.platform) detailGrid.append(detail('Tap to listen', info.manual_control ? 'Supported' : 'Unavailable'));
+    if (satellite.device_id) detailGrid.append(detail('Device ID', satellite.device_id, true));
+    detailGrid.append(detail('Session ID', satellite.id, true));
     details.append(summary, detailGrid);
     card.append(head, orbit, controls, details);
     return card;
@@ -1026,6 +1070,9 @@ const satellite = createBrowserSatellite({
     const snapshot = JSON.stringify([state, mobileState, exclusiveStatus, error]);
     if (snapshot === satelliteSnapshot) return;
     satelliteSnapshot = snapshot;
+    const expanded = new Set(Array.from(
+      satellitesStage.querySelectorAll('.satellite-details[open]'), details => details.dataset.session,
+    ));
     satellitesStage.innerHTML = '';
     const satellites = state.satellites || [];
     const masthead = document.createElement('section');
@@ -1072,8 +1119,9 @@ const satellite = createBrowserSatellite({
     }
     const map = document.createElement('div');
     map.className = 'satellite-map';
-    if (satellites.length) satellites.forEach((satellite, index) => map.append(renderSatellite(satellite, index)));
-    else {
+    if (satellites.length) {
+      satellites.forEach((satellite, index) => map.append(renderSatellite(satellite, index, expanded.has(satellite.id))));
+    } else {
       const empty = document.createElement('div');
       empty.className = 'satellite-empty';
       empty.textContent = 'No connected satellites yet.';
@@ -1209,14 +1257,14 @@ const satellite = createBrowserSatellite({
       document.getElementById('messages').inert = locked;
       document.getElementById('chat-footer').inert = locked;
       sidebar.setLocked(locked);
-      learning.apply(s.learning, s.exclusive, s.learn_enabled);
+      learning.apply(s.learning, s.exclusive, s.learn_enabled, s.learning_languages, s.learning_voice_languages);
       if (JSON.stringify(previousExclusive) !== JSON.stringify(exclusiveStatus)
           && !document.getElementById('satellites').hidden) loadSatellites();
       const busy = s.state !== 'idle';
       chatUI.setVoiceBusy(busy);
-      chatUI.setImageAttachments(!!s.image_attachments, !!s.remote_llm);
-      applyBranding(!!s.remote_llm);
-      setLlmUnreachable(!!s.llm_unreachable);
+      chatUI.setImageAttachments(!!s.image_attachments, !!(s.endpoint_configured ?? s.remote_llm));
+      applyBranding(!!s.remote_llm, !!s.lan_llm);
+      renderModelStatus(s.model_cascade || []);
       setSatelliteBusy(s.active_owner_id, s.active_owner_label);
       if (s.conversation_id && s.conversation_id !== activeChatId) return;
       if (s.thinking_job) renderThinkingJob(s.thinking_job);
@@ -1234,12 +1282,11 @@ const satellite = createBrowserSatellite({
     } catch (e) { /* transient; next tick retries */ }
   };
 
-  // Remote-LLM mode: when the LLM runs off-device (remote OpenAI endpoint) the
-  // assistant isn't fully local — update the tagline and animated character.
-  let brandRemote = null;
-  const applyBranding = (remote) => {
-    if (remote === brandRemote) return;
-    brandRemote = remote;
+  let brandLocation = null;
+  const applyBranding = (remote, lan) => {
+    const location = remote ? 'external' : lan ? 'lan' : 'local';
+    if (location === brandLocation) return;
+    brandLocation = location;
     brandLogo.setRemote(remote);
     const name = remote ? 'Parloch' : 'Fulloch';
     document.getElementById('brand-name').textContent = name;
@@ -1252,40 +1299,71 @@ const satellite = createBrowserSatellite({
       sub.textContent = 'language model is off-device';
       if (logo) logo.title = "Fulloch's gone travelling — the language model is running on a remote server, so this isn't fully local.";
     } else {
-      sub.textContent = 'fully-local home assistant';
+      sub.textContent = lan ? 'language model on your network' : 'fully-local home assistant';
       if (logo) logo.title = '';
     }
   };
-  // Remote-LLM-unreachable surface: a full banner the user can minimise to a
-  // small warning chip in the header (choice persisted in localStorage) and
-  // re-expand by clicking the chip. Hidden entirely while the LLM is reachable.
-  const LLM_MIN_KEY = 'fulloch.llmAlertMinimised';
-  let llmMinimised = localStorage.getItem(LLM_MIN_KEY) === '1';
-  let llmUnreachable = false;
-  const renderLlmAlert = () => {
-    const banner = document.getElementById('llm-banner');
-    const chip = document.getElementById('llm-alert');
-    if (banner) banner.hidden = !(llmUnreachable && !llmMinimised);
-    if (chip) chip.hidden = !(llmUnreachable && llmMinimised);
+  // Model status surface: the active model's name sits beside the connection
+  // dot; clicking the dot opens a small popover listing every configured model
+  // in priority order with its cached health — green connected, red offline.
+  // Health is probed server-side in the background, never during a request.
+  const MODEL_STATE = {
+    active: ['ok', ''], standby: ['ok', ''],
+    checking: ['pending', 'checking'], loading: ['pending', 'loading'],
+    offline: ['bad', 'offline'], disabled: ['off', 'disabled'],
   };
-  const setLlmUnreachable = (v) => {
-    if (v === llmUnreachable) return;
-    llmUnreachable = v;
-    renderLlmAlert();
+  let modelRows = [];
+  const modelButton = document.getElementById('model-status');
+  const modelPopover = document.getElementById('model-popover');
+  const modelLabel = document.getElementById('model-label');
+  const renderModelPopover = () => {
+    const fragment = document.createDocumentFragment();
+    for (const tier of modelRows) {
+      const [tone, note] = MODEL_STATE[tier.state] || ['off', tier.state];
+      const row = document.createElement('div');
+      row.className = `mp-row mp-${tone}`;
+      const dot = document.createElement('span');
+      dot.className = `mp-dot mp-${tone}`;
+      dot.setAttribute('aria-hidden', 'true');
+      const name = document.createElement('span');
+      name.className = 'mp-name';
+      name.textContent = tier.model;
+      row.append(dot, name);
+      if (note) {
+        const state = document.createElement('small');
+        state.textContent = note;
+        row.append(state);
+      }
+      fragment.append(row);
+    }
+    modelPopover.replaceChildren(fragment);
   };
-  document.getElementById('llm-banner-min')?.addEventListener('click', () => {
-    llmMinimised = true;
-    localStorage.setItem(LLM_MIN_KEY, '1');
-    renderLlmAlert();
+  const setModelPopover = (open) => {
+    modelPopover.hidden = !open;
+    modelButton.setAttribute('aria-expanded', String(open));
+    if (open) renderModelPopover();
+  };
+  const renderModelStatus = (tiers) => {
+    modelRows = tiers;
+    const name = tiers.find(t => t.state === 'active' && t.id)?.model || '';
+    if (modelLabel.textContent !== name) modelLabel.textContent = name;
+    modelLabel.hidden = !name;
+    modelButton.title = name ? `${name} — click for model status` : 'Click for model status';
+    modelButton.setAttribute('aria-label', name ? `Model status: ${name}` : 'Model status');
+    if (!modelPopover.hidden) renderModelPopover();
+  };
+  modelButton.addEventListener('click', () => {
+    if (modelRows.length) setModelPopover(modelPopover.hidden);
   });
-  document.getElementById('llm-alert')?.addEventListener('click', () => {
-    llmMinimised = false;
-    localStorage.removeItem(LLM_MIN_KEY);
-    renderLlmAlert();
+  document.addEventListener('click', event => {
+    if (!modelPopover.hidden && !event.target.closest('#status')) setModelPopover(false);
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && !modelPopover.hidden) { setModelPopover(false); modelButton.focus(); }
   });
 
   // 5s polling: the UI elements driven by /status (mic button state,
-  // branding, busy indicator, LLM-unreachable warning) all change on the
+  // branding, busy indicator, model status) all change on the
   // order of seconds, not milliseconds. 1Hz was bloating the server log
   // and burning battery on mobile devices; 5s is the slowest rate that
   // still feels "live" to a human watching the dashboard. Polling also

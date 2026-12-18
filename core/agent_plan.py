@@ -9,6 +9,7 @@ import json
 from copy import deepcopy
 from dataclasses import dataclass, field
 
+from tools.tool_registry import OperationOutcome
 from utils.intents import LOOKUP_TOOLS, StepKind, coerce_args, reactive_to_speech
 
 
@@ -133,10 +134,13 @@ class TurnPlan:
 
     def record(self, step, result, *, reused=False):
         step.result = result
+        operation = result.operation_outcome
         failed = result.kind is StepKind.ERROR or (
             result.kind is StepKind.REACTIVE and self.access_class(self.name(step.action)) != "read"
         ) or (
             result.outcome is not None and result.outcome["status"] != "evidence"
+        ) or (
+            isinstance(operation, OperationOutcome) and operation.success is False
         )
         step.status = "blocked" if failed else "completed"
         step.reason = "The tool did not establish a successful result." if failed else ""

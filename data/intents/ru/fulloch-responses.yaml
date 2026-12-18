@@ -1,0 +1,604 @@
+language: ru
+schema_version: 1
+source_revision: "2025.6.23"
+provenance: "Fulloch-specific responses; not copied from Home Assistant."
+responses:
+  stage_queued: {success: ["В очереди"]}
+  stage_thinking: {success: ["Размышление"]}
+  stage_input: {success: ["Требуется ввод"]}
+  stage_paused: {success: ["Приостановлено для разговора в переднем плане"]}
+  stage_report_ready: {success: ["Отчёт готов"]}
+  stage_notes_ready: {success: ["Исследовательские заметки готовы"]}
+  stage_resuming: {success: ["Возобновление сохранённой контрольной точки исследования"]}
+  stage_planning: {success: ["Планирование исследования"]}
+  stage_synthesising: {success: ["Синтез отчёта"]}
+  stage_wait_backend: {success: ["Ожидание восстановления исследовательского движка"]}
+  stage_recover_section: {success: ["Восстановление пустого раздела исследования"]}
+  stage_wait_quiet: {success: ["В очереди, ожидание спокойного момента"]}
+  stage_researching: {success: ["Исследование {title}"]}
+  stage_analysing: {success: ["Анализ {title}"]}
+  stage_writing_section: {success: ["Составление раздела исследования {index}"]}
+  stage_checking_section: {success: ["Проверка раздела исследования {index}"]}
+  stage_saving_section: {success: ["Сохранение поддерживаемого подраздела: {title}"]}
+  stage_reviewing: {success: ["Проверка сохранённых источников ({current} из {total} отрывков)"]}
+  report_not_produced: {success: ["Отчёт не был создан."]}
+  report_additional_facts: {success: ["Дополнительные факты из источников"]}
+  report_no_summary: {success: ["Сводка отсутствует."]}
+  report_no_findings: {success: ["Результаты отсутствуют."]}
+  report_flight_offers_heading: {success: ["## Найденные предложения по рейсам"]}
+  report_flight_offers_intro: {success: ["Для данного исследования получены ограниченные результаты Google Flights. Цены и расписания могут измениться."]}
+  report_flight_route: {success: ["{origin} в {destination} {date}"]}
+  report_flight_return: {success: [", возврат {date}"]}
+  report_flight_nonstop: {success: ["без пересадок"]}
+  report_flight_stops: {success: ["Пересадки: {count}"]}
+  report_flight_stops_unknown: {success: ["количество пересадок недоступно"]}
+  report_flight_departure_unknown: {success: ["отправление недоступно"]}
+  report_flight_arrival_unknown: {success: ["прибытие недоступно"]}
+  report_flight_oneway: {success: ["{index}. {airlines}: {departure} в {arrival} ({stops}{duration}{price})."]}
+  report_flight_roundtrip: {success: ["{index}. {airlines}: вылет {out_departure} в {out_arrival}; возврат {back_departure} в {back_arrival} (туда-обратно{price})."]}
+  report_flight_retrieved: {success: [" Получено {timestamp}."]}
+  report_flight_source: {success: ["- [Google Flights: {route}](https://www.google.com/travel/flights?q={query}) через SerpApi.{retrieved}"]}
+  report_flight_live_heading: {success: ["### Живой поиск рейсов"]}
+  report_heading_summary: {success: ["Резюме"]}
+  report_heading_conclusions: {success: ["Выводы"]}
+  report_heading_references: {success: ["Ссылки"]}
+  report_heading_chapters: {success: ["Главы"]}
+  report_heading_research_notes: {success: ["Заметки по исследованию"]}
+  report_heading_under_answered: {success: ["Недостаточно отвечено"]}
+  report_metadata: {success: ["**Тип:** Глубокое мышление {type}\n\n**Сгенерирован:** {timestamp}\n\n**Цель:** {objective}"]}
+  report_type_report: {success: ["Отчёт"]}
+  report_type_notes: {success: ["Исследовательские заметки"]}
+  report_completed_fallback: {success: ["Я завершил исследование отчёта."]}
+  report_unavailable: {success: ["Сейчас я не могу извлечь этот завершённый отчёт."]}
+  report_full_prefix: {success: ["Вот полный отчёт. "]}
+  report_short_prefix: {success: ["Вот краткая версия. "]}
+  report_full_offer: {success: [" Полный отчёт сохранён в Отчётах Fulloch. Хотите, чтобы я прочитал его?"]}
+  report_no_answer: {success: ["Отчёт не отвечает на это."]}
+  web_bad_query: {success: ["Используйте непустой поисковый запрос, специфичный для задачи."]}
+  web_bad_profile: {success: ["Используйте профиль для разговора или для исследований."]}
+  web_bad_category: {success: ["Используйте категории авто, общие или новости."]}
+  web_bad_time_range: {success: ["Используйте день, неделю, месяц, год или без временного диапазона."]}
+  web_bad_page: {success: ["Используйте страницу от 1 до 3."]}
+  web_today: {success: ["Сегодня {date}."]}
+  web_retrieved: {success: ["Веб-поиск нашёл следующую информацию:"]}
+  web_source: {success: ["Из {url}{scope}: {snippet}"]}
+  web_no_results: {success: ["Веб-поиск не дал полезных результатов. Сообщите пользователю, что вы не смогли найти ничего по этому вопросу прямо сейчас; не выдумывайте ответ и не сохраняйте это как заметку."]}
+  web_scope_global: {success: [" (Глобальные новости)"]}
+  web_scope_regional: {success: [" (Региональные новости)"]}
+  web_scope_local: {success: [" (Местные новости)"]}
+  agent_repeat_request: {success: ["Извините, можете повторить?"]}
+  agent_summary_failed: {success: ["Результаты поиска не удалось суммаризировать; сохранены исходные материалы."]}
+  agent_research_needs_model: {success: ["Исследование требует доступной языковой модели."]}
+  agent_web_needs_model: {success: ["Веб-данные требуют доступного суммаризатора."]}
+  assistant_starting: {success: ["Помощник ещё запускается. Попробуйте снова через мгновение."]}
+  research_attempt_stopped: {success: ["Попытка прервалась на этапе {stage}."]}
+  research_match_ambiguous: {success: ["Я нашёл несколько задач исследования, которые могли бы совпадать. Уточните задачу по её тематике или идентификатору."]}
+  research_match_missing: {success: ["Я не смог сопоставить эту тематику с задачей исследования в этом разговоре. Укажите тематику или идентификатор задачи."]}
+  research_multiple_tasks: {success: ["В этом разговоре несколько исследовательских задач. Укажите тему или идентификатор задачи."]}
+  research_no_task: {success: ["У меня нет задачи исследования, привязанной к этому разговору, поэтому я не могу подтвердить, что работа началась. О чём мне следует провести исследование?"]}
+  research_failure_detail: {success: ["Последняя попытка прервалась на этапе {stage}: {reason}"]}
+  research_partial_link: {success: [" Сохранена частичная работа: {link}."]}
+  research_waiting_input: {success: ["Для продолжения исследования нужно ваше уточнение."]}
+  research_failed_stage: {success: ["Последняя попытка прервалась на этапе {stage}."]}
+  research_stage_status: {success: ["Задача имеет статус {status} на стадии: {stage}."]}
+  research_last_stage_status: {success: ["Последняя задача имеет статус {status} на стадии: {stage}."]}
+  research_task_reason: {success: ["Для '{task}': {reason}"]}
+  research_task_status: {success: ["Я добавил '{task}' в очередь. Его статус — {status}, текущая стадия: {stage}."]}
+  research_task_failed: {success: ["Последняя попытка для '{task}' не удалась: {reason}"]}
+  research_task_ready: {success: ["Задача для '{task}' готова. Отдельного поиска для этого уточнения я не запускал."]}
+  research_task_last_status: {success: ["Последняя задача для '{task}' имеет статус {status}."]}
+  research_status_queued: {success: ["в очереди"]}
+  research_status_running: {success: ["выполняется"]}
+  research_status_paused: {success: ["приостановлено"]}
+  research_status_needs_input: {success: ["нужен ввод"]}
+  research_status_failed: {success: ["ошибка"]}
+  research_status_ready: {success: ["готово"]}
+  research_status_cancelled: {success: ["отменено"]}
+  thinking_not_ready: {success: ["Режим осознанного мышления пока недоступен."]}
+  thinking_memory_cooldown: {success: ["Защита памяти системы находится в режиме охлаждения. Попробуйте позже."]}
+  thinking_tasks_ambiguous: {success: ["Несколько исследовательских задач могут совпадать. Укажите тему или ID задачи."]}
+  thinking_tasks_multiple: {success: ["Доступно несколько исследовательских задач. Укажите тему или ID задачи."]}
+  thinking_topic_required: {success: ["Прежде чем продолжить, мне нужно, чтобы вы указали тему исследования."]}
+  thinking_queue_failed: {success: ["Не удалось добавить это исследовательское задание в очередь."]}
+  calc_million_one: {success: ["{value} миллион"]}
+  calc_billion_one: {success: ["{value} миллиард"]}
+  calc_trillion_one: {success: ["{value} триллион"]}
+  conversation_listening: {success: ["Я слушаю."]}
+  reminder_prefix: {success: ["Напоминание —"]}
+  history_transcript_intro: {success: ["Ниже приведён текст предыдущего разговора (вопросы пользователя и ваши ответы)."]}
+  notes_none: {success: ["нет"]}
+  ha_entity_not_found: {success: ["Не удалось найти сущность, соответствующую {entity}."]}
+  ha_area_not_found: {success: ["Не удалось найти область, соответствующую {area}."]}
+  ha_weather_entity_not_found: {success: ["Погодная сущность {entity} не найдена в Home Assistant."]}
+  ha_entity_unresolved: {success: ["Не удалось сопоставить '{entity}' с сущностью Home Assistant."]}
+  notes_daily_write_denied: {success: ["{title} — это дневник по датам, поэтому я не буду записывать события в прошлый день."]}
+  notes_append_target_missing: {success: ["Не удалось найти заметку с названием {title}, к которой можно было бы добавить текст. Существующие заметки: {existing}."]}
+  ha_invalid_service_data: {success: ["Данные для вызова {service} не были валидным JSON."]}
+  spotify_unconfigured: {success: ["Spotify ещё не настроен. Добавьте spotify_client_id, spotify_client_secret и spotify_refresh_token в data/credentials.json."]}
+  spotify_no_match: {success: ["Не удалось уверенно подобрать трек Spotify по запросу {query}."]}
+  busy_phrase: {success: ["Сейчас я помогаю в другой комнате."]}
+  notes_search_result_item: {success: ["в '{title}': {snippet}"]}
+  notes_search_results: {success: ["В заметках по запросу «{query}» найдено совпадений: {count}. Поиск по теме и ключевым словам, поэтому «{query}» может отсутствовать в тексте. {items}."]}
+  travel_param_date: {success: ["{field} должен быть в формате YYYY-MM-DD."]}
+  travel_param_integer: {success: ["{field} должен быть целым числом."]}
+  travel_param_range: {success: ["{field} должен быть между 0 и {maximum}."]}
+  travel_field_return_date: {success: ["дата возвращения"]}
+  travel_field_check_in: {success: ["въезд"]}
+  travel_field_check_out: {success: ["выезд"]}
+  travel_field_adults: {success: ["взрослые"]}
+  travel_field_children: {success: ["дети"]}
+  report_memory_stop: {success: ["Я прервал исследование, потому что память системы перегружена. Отдохну пять минут; если хотите, попросите меня попробовать снова."]}
+  report_partial_saved: {success: ["Частичный отчёт сохранён."]}
+  report_notes_unverified: {success: ["Заметки по исследованию сохранены, но запрошенный анализ ещё не проверен."]}
+  report_partial_open: {success: ["Сохранён частичный исследовательский отчёт; некоторые вопросы остаются открытыми."]}
+  report_saved: {success: ["Исследовательский отчёт сохранён."]}
+  report_summary_question: {success: ["Хотите краткое резюме?"]}
+  ha_service_failed: {error: ["Не удалось подтвердить операцию Home Assistant для {target}."]}
+  ha_target_override: {error: ["Данные сервиса не могут переопределить выбранную сущность. Команда не отправлена."]}
+  ha_target_unverified: {error: ["Я не смог подтвердить цель Home Assistant {target}. Команда не отправлена."]}
+  ha_target_rejected: {error: ["Не удалось найти сущность, соответствующую {target}."]}
+  agent_confirmation_failed: {success: ["Я не смог подтвердить, что действие было завершено."]}
+  agent_result_unconfirmed: {success: ["Я не смог подтвердить результат {action}."]}
+  agent_web_unconfirmed: {success: ["Я не смог подтвердить, что проверка в интернете была завершена."]}
+  agent_reactive_fallback: {success: ["Извините, я не смог этого сделать."]}
+  calc_no_expression: {success: ["Пользователь попросил вычисление, но выражение не было указано."]}
+  calc_bad_expression: {success: ["Не удалось вычислить выражение {expression}."]}
+  calc_bad_dates: {success: ["Не удалось распознать одно из дат."]}
+  calc_bad_weekday: {success: ["Это не похоже на день недели."]}
+  calc_bad_amount: {success: ["Переводимое значение не является числом."]}
+  calc_missing_unit: {success: ["Укажите, в какую единицу нужно перевести."]}
+  calc_incompatible_units: {success: ["{source} и {target} измеряют разные величины, поэтому их нельзя перевести."]}
+  calc_unknown_units: {success: ["Не удалось перевести {source} в {target} — одна из единиц не распознана."]}
+  calendar_reminder_unconfigured: {success: ["В Fulloch не настроен календарь напоминаний. Хотите, чтобы я сохранила это как заметку?"]}
+  todo_unconfigured_add: {success: ["В Home Assistant не настроен список задач. Хотите, чтобы я добавила это в заметку?"]}
+  todo_unconfigured_read: {success: ["В Home Assistant не настроен список задач. Хотите, чтобы я проверила ваши заметки?"]}
+  todo_unconfigured: {success: ["В Home Assistant не настроен список задач."]}
+  history_window_on: {success: ["в {window}"]}
+  history_window_last_days: {success: ["за последние {days} дней"]}
+  history_window_range: {success: ["с {start} по {end}"]}
+  history_no_states: {success: ["Нет записанных изменений состояния для {target} {window}."]}
+  history_no_conversation: {success: ["Нет записанного разговора за {window}."]}
+  history_title: {success: ["История для {target}"]}
+  history_truncated: {success: ["показаны только последние {count} изменений"]}
+  history_when: {success: ["{day} в {time}"]}
+  history_user: {success: ["Вы"]}
+  history_parse_failed: {success: ["Не удалось распознать начало '{start}'."]}
+  history_fetch_failed: {success: ["Не удалось получить историю для '{target}'."]}
+  history_conversation_failed: {success: ["Не удалось получить историю разговора."]}
+  history_weather_failed: {success: ["Не удалось получить историю погоды для {target}."]}
+  travel_plan_places: {success: ["Опишите как минимум два места для планирования поездки."]}
+  travel_home_unknown: {success: ["Укажите пункт назначения; домашний аэропорт не удалось определить по часовому поясу домохозяйства."]}
+  travel_schedule_missing: {success: ["Поставщик услуг путешествий не вернул подтверждение расписания для каждого участка маршрута."]}
+  travel_schedule_incomplete: {success: ["Поставщик услуг путешествий вернул неполный расписание рейсов."]}
+  travel_offers_missing: {success: ["Поставщик путешествий не вернул ни одного подходящего предложения по рейсам."]}
+  travel_plan_leg: {success: ["Этап {index}: {result}"]}
+  travel_plan_result: {success: ["Представительная будущая дата: {date}.\n{legs}\n\nПолучены доказательства расписания. Используйте assess_itinerary с возвращённым ссылающимся артефактом, чтобы проверить хронологию рейсов."]}
+  travel_artifact_unavailable: {success: ["Этот артефакт маршрута недоступен."]}
+  travel_duplicate_search: {success: ["Эквивалентные ограничения рейсов уже были получены для этого исследования."]}
+  travel_outbound_mismatch: {success: ["Поставщик рейсов вернул расписание вылета, не соответствующее запрошенному маршруту или дате."]}
+  travel_outbound_not_selectable: {success: ["Поставщик рейсов не вернулSelectable вариант вылетного маршрута для запрошенного обратного перелёта."]}
+  travel_return_mismatch: {success: ["Поставщик рейсов вернул расписание обратного перелёта, не соответствующее запрошенному маршруту или дате."]}
+  travel_schedule_mismatch: {success: ["Поставщик рейсов вернул расписание, не соответствующее запрошенному маршруту или дате."]}
+  research_paper_unknown_year: {success: ["год неизвестен"]}
+  research_paper_citations: {success: [", цитируется {count} раз"]}
+  research_paper_entry: {success: ["{title} ({year}{citations}). {digest} [{source}: {id}]"]}
+  research_missing_query: {success: ["Скажите, какие статьи нужно искать."]}
+  research_bad_count: {success: ["Выберите от 1 до {max} результатов статей."]}
+  research_unknown_source: {success: ["Неизвестный источник статьи {source}."]}
+  research_unavailable: {success: ["Поиск статей временно недоступен."]}
+  research_not_found: {success: ["Я не смог найти статьи, соответствующие запросу {query}."]}
+  research_paper_unavailable: {success: ["Эта статья недоступна в предоставленном поисковом артефакте."]}
+  research_paper_invalid: {success: ["Запись об этой статье недействительна."]}
+  research_paper_detail: {success: ["{title}. {digest} DOI: {doi}. Источник: {source} {id}. URL: {url}."]}
+  research_not_supplied: {success: ["не указано"]}
+  research_wolfram_disabled: {success: ["Wolfram не включён."]}
+  research_wolfram_unavailable: {success: ["Wolfram недоступен: {error}"]}
+  color_rgb_invalid: {success: ["Мне нужны три числа для цвета RGB."]}
+  color_unreadable: {success: ["Я не смог прочитать цвет {color}."]}
+  color_unknown: {success: ["Я не знаю цвет {color}."]}
+  device_service_sent: {success: ["{service} {target}"]}
+  vacuum_start: {success: ["Запустил {target}"]}
+  vacuum_resume: {success: ["Продолжил работу {target}"]}
+  vacuum_pause: {success: ["Приостановил {target}"]}
+  vacuum_stop: {success: ["Остановил {target}"]}
+  vacuum_dock: {success: ["Отправляю {target} на зарядную станцию"]}
+  vacuum_locate: {success: ["Определяю местоположение {target}"]}
+  vacuum_invalid: {success: ["Я не знаю, как '{action}' пылесос — попробуйте start, pause, stop, dock или locate."]}
+  calendar_match_all_day: {success: ["{summary}: дата {date} (на весь день)"]}
+  calendar_match_timed: {success: ["{summary}: начинается в {time}"]}
+  calendar_matches: {success: ["Поиск в календаре дал результат: {events}."]}
+  calendar_today: {success: ["сегодня"]}
+  calendar_tomorrow: {success: ["завтра"]}
+  calendar_yesterday: {success: ["вчера"]}
+  calendar_this_week: {success: ["на этой неделе"]}
+  calendar_this_weekday: {success: ["этот {day}"]}
+  calendar_next_weekday: {success: ["следующий {day}"]}
+  calendar_last_weekday: {success: ["последний {day}"]}
+  calendar_search_range: {success: ["{days} дней до или после сегодняшнего дня"]}
+  calendar_no_match: {success: ["Не удалось найти события, соответствующие '{event}', за период {range}."]}
+  agent_not_completed: {success: ["Не завершено: {tasks}."]}
+  agent_research_correction: {success: ["Спасибо, я продолжу исследование с предложенным уточнением."]}
+  agent_model_failed: {success: ["Не удалось продолжить работу из-за сбоя языковой модели."]}
+  agent_plan_failed: {success: ["Извините, не удалось продолжить план."]}
+  agent_steps_incomplete: {success: ["Не удалось завершить оставшиеся шаги."]}
+  agent_compose_failed: {success: ["Не удалось составить окончательный ответ."]}
+  agent_translation_unavailable: {success: ["Не удалось предоставить ответ на запрашиваемом языке."]}
+  agent_live_lookup_unavailable: {success: ["Не удалось проверить эту информацию с помощью доступных инструментов."]}
+  agent_sports_score_unverified: {success: ["Я не смог проверить этот счёт. Для актуального результата проверьте официальный табло лиги или центр матчей команды."]}
+  agent_no_progress: {success: ["Я не смог продвинуться даже после одной правки; текущий план повторился без нового результата."]}
+  agent_failed: {success: ["Извините, я не смог это завершить."]}
+  agent_research_unavailable: {success: ["Фоновое исследование сейчас недоступно; я не добавил запрос на исследование."]}
+  research_request_clarification: {success: ["Вам нужен отчёт о фоновом исследовании? Если да, скажите, что хотите, чтобы я изучил."]}
+  satellite_unavailable: {success: ["Сейчас нет доступных голосовых спутников."]}
+  satellite_target_not_found: {success: ["Нет подключённого голосового спутника с именем {target}."]}
+  satellite_target_ambiguous: {success: ["Более одного подключённого спутника соответствует {target}: {names}."]}
+  satellite_message_empty: {success: ["Какое сообщение мне отправить?"]}
+  satellite_announcement_busy: {success: ["Ассистент уже передаёт объявления. Попробуйте снова чуть позже."]}
+  energy_no_sensors: {success: ["Я не смог найти датчики энергопотребления Home Assistant."]}
+  energy_reading: {success: ["{label} составляет {value} {unit}"]}
+  energy_overview: {success: ["Обзор энергопотребления: {readings}."]}
+  security_settled: {success: ["Проверка безопасности: открытых записей и разблокированных замков нет."]}
+  security_cameras_online: {success: [" {count} камер в сети."]}
+  security_attention: {success: ["Внимание безопасности: {findings}."]}
+  security_open_entries: {success: ["{count} открытых записей"]}
+  security_unlocked_locks: {success: ["{count} разблокированных замков"]}
+  security_cameras_unavailable: {success: ["{count} камер недоступно"]}
+  itinerary_preliminary: {success: ["Предварительная оценка: {assessment} Уточнить заданное время активности нельзя без точных окон местного времени."]}
+  itinerary_field_window_start: {success: ["начало окна остановки {index}"]}
+  itinerary_field_window_end: {success: ["конец окна остановки {index}"]}
+  itinerary_field_departure: {success: ["отправление перелёта {index}"]}
+  itinerary_field_arrival: {success: ["прибытие перелёта {index}"]}
+  itinerary_windows_count: {success: ["Укажите одно окно остановки для начала пути и для каждой точки назначения перелёта."]}
+  itinerary_window_object: {success: ["Окно остановки {index} должно быть объектом."]}
+  itinerary_window_order: {success: ["Окно остановки {index} заканчивается раньше, чем начинается."]}
+  itinerary_leg_object: {success: ["Перелёт {index} должен быть объектом."]}
+  itinerary_leg_arrival_before_departure: {success: ["Перелёт {index} прибывает раньше, чем отправляется."]}
+  itinerary_leg_departure_before_arrival: {success: ["Перелёт {index} отправляется раньше, чем перелёт {previous} прибывает."]}
+  itinerary_early_departure: {success: ["Перелёт {index} отправляется из {place} в {actual}, до начала его заданного окна в {bound}."]}
+  itinerary_late_arrival: {success: ["Перелёт {index} прибывает в {place} в {actual}, после окончания его заданного окна в {bound}."]}
+  itinerary_not_feasible: {success: ["Маршрут не осуществим:\n- {failures}"]}
+  itinerary_feasible: {success: ["Маршрут осуществим в пределах указанных окон местного времени."]}
+  itinerary_chronology_feasible: {success: ["Полученный маршрут хронологически осуществим между его перелётами."]}
+  itinerary_no_combination: {success: ["Среди полученных комбинаций предложений нет ни одного хронологически совместимого маршрута."]}
+  itinerary_invalid_json: {success: ["legs_json и windows_json должны быть валидными JSON-массивами."]}
+  itinerary_not_arrays: {success: ["legs_json и windows_json должны быть JSON-массивами."]}
+  itinerary_timestamp_invalid: {success: ["{field} должен быть ISO-временной меткой со смещением UTC."]}
+  itinerary_offset_missing: {success: ["{field} должен включать смещение UTC."]}
+  area_no_entities: {success: ["Я не вижу ни одного {scope} в {area}."]}
+  area_has_entities: {success: ["{area} содержит: {names}{more}"]}
+  area_among_others: {success: [", среди прочих"]}
+  area_bad_filter: {success: ["Фильтр состояний должен быть 'on' или 'off'."]}
+  area_none_in_state: {success: ["В {area} нет ни одного {scope}, который был бы {state}."]}
+  area_state_unreadable: {success: ["Не удалось прочитать состояния сущностей в {area}."]}
+  domain_light: {success: ["свет"]}
+  domain_switch: {success: ["переключатель"]}
+  domain_sensor: {success: ["датчик"]}
+  domain_climate: {success: ["климат"]}
+  domain_fan: {success: ["вентилятор"]}
+  domain_cover: {success: ["покрытие"]}
+  domain_lock: {success: ["замок"]}
+  domain_media_player: {success: ["медиаплеер"]}
+  domain_binary_sensor: {success: ["бинарный датчик"]}
+  overview_unreadable: {success: ["Не удалось прочитать текущие состояния Home Assistant."]}
+  overview_settled: {success: ["Всё спокойно дома."]}
+  overview_summary: {success: ["Обзор дома: {groups}."]}
+  overview_lights: {success: ["{count} светильников включено"]}
+  overview_openings: {success: ["{count} открыто"]}
+  overview_locks: {success: ["{count} разблокировано"]}
+  overview_active: {success: ["{count} активно"]}
+  area_not_found: {error: ["Не удалось найти выбранную комнату. Команда не отправлена. Пожалуйста, выберите комнату снова."]}
+  area_lookup_failed: {error: ["Не удалось найти светильники в выбранной комнате. Команда не отправлена."]}
+  area_lookup_invalid: {error: ["Не удалось прочитать светильники в выбранной комнате. Команда не отправлена."]}
+  area_no_lights: {error: ["В выбранной комнате нет доступных для управления светильников. Команда не отправлена."]}
+  unsupported_domain: {error: ["Этот тип устройства не поддерживается. Команда не отправлена."]}
+  location_not_found: {error: ["Не удалось найти указанную комнату или этаж. Команда не отправлена."]}
+  location_no_devices: {error: ["Ничего подходящего не найдено. Команда не отправлена."]}
+  invalid_temperature: {error: ["Не удалось прочитать указанную температуру. Команда не отправлена."]}
+  unsupported_operation: {error: ["Это действие не поддерживается. Команда не отправлена."]}
+  timer_status_id: {success: ["Осталось {duration} по таймеру {timer_id}"]}
+  timer_status_list: {success: ["Статус таймеров:\n{timers}"]}
+  timer_cancelled_id: {success: ["Таймер {timer_id} отменён"]}
+  report_failed_partial: {success: ["Я не смог завершить этот отчёт, но сохранил проделанную работу и заметки по исследованию."]}
+  report_failed_search_model: {success: ["Произошла ошибка модели, а также поиск в интернете был недоступен, поэтому я не смог завершить этот отчёт."]}
+  report_failed_search: {success: ["Поиск в интернете был недоступен, поэтому я не смог собрать нужные для этого отчёта источники."]}
+  report_failed_model: {success: ["Произошла ошибка модели, поэтому я не смог завершить этот отчёт."]}
+  report_failed: {success: ["Я не смог завершить этот отчёт."]}
+  finance_auth_failed: {success: ["Аутентификация поиска финансов не удалась; обновите serpapi_api_key в credentials.json."]}
+  finance_unavailable: {success: ["Поиск финансов временно недоступен."]}
+  finance_invalid_response: {success: ["Поиск финансов вернул некорректный ответ."]}
+  finance_provider_rejected: {success: ["Поставщик поиска финансов отказал в запросе."]}
+  entity_state: {success: ["{target} в состоянии {state}"]}
+  entity_brightness: {success: ["яркость: {value}%"]}
+  entity_temperature: {success: ["температура: {value}°"]}
+  entity_current_temperature: {success: ["текущая температура: {value}°"]}
+  entity_hvac_action: {success: ["действие климат-системы: {value}"]}
+  entity_humidity: {success: ["влажность: {value}%"]}
+  entity_position: {success: ["открыто на {value}%"]}
+  entity_battery: {success: ["аккумулятор: {value}%"]}
+  state_on: {success: ["включено"]}
+  state_off: {success: ["выключено"]}
+  state_open: {success: ["открыто"]}
+  state_closed: {success: ["закрыто"]}
+  state_unlocked: {success: ["разблокировано"]}
+  state_locked: {success: ["заблокировано"]}
+  state_unknown: {success: ["неизвестно"]}
+  state_unavailable: {success: ["недоступно"]}
+  travel_not_configured: {success: ["Планирование поездок не настроено; добавьте serpapi_api_key в credentials.json."]}
+  travel_auth_failed: {success: ["Аутентификация поиска поездок не удалась; обновите serpapi_api_key в credentials.json."]}
+  travel_provider_rejected: {success: ["Поставщик поиска поездок отклонил запрос{detail}"]}
+  travel_unavailable: {success: ["Поиск поездок временно недоступен."]}
+  travel_invalid_response: {success: ["Поиск поездок вернул некорректный ответ."]}
+  travel_failed: {success: ["Поиск поездок не удалось завершить."]}
+  current_date_and_time: {success: ["{date}, {time}."]}
+  travel_origin_destination_dates: {success: ["Опишите город отправления, город назначения и даты поездки."]}
+  travel_origin_destination: {success: ["Назовите город или аэропорт отправления и назначения."]}
+  travel_departure_date: {success: ["Укажите дату вылета, например, 17 января 2027 года."]}
+  travel_endpoints_required: {success: ["Укажите названия аэропортов или городов отправления и назначения."]}
+  travel_invalid_endpoints: {success: ["Укажите реальный город отправления и назначения или код аэропорта IATA."]}
+  travel_departure_invalid: {success: ["дата вылета должна быть в формате YYYY-MM-DD; для расписания рейсов используйте будущую дату."]}
+  travel_return_invalid: {success: ["дата возвращения должна быть позже даты вылета."]}
+  travel_adult_required: {success: ["Необходимо указать хотя бы одного взрослого."]}
+  travel_cabin_stops_invalid: {success: ["класс_кабины должен быть economy, premium_economy, business или first; max_stops должен быть 0, 1 или 2."]}
+  travel_flights_empty: {success: ["По указанным условиям не найдено предложений по рейсам."]}
+  travel_hotel_location_required: {success: ["Для поиска отелей укажите город или местоположение."]}
+  travel_hotel_dates_invalid: {success: ["дата выезда должна быть позже даты заезда."]}
+  travel_hotels_empty: {success: ["По указанным условиям не найдено предложений отелей."]}
+  travel_past_dates: {success: ["Эти даты вылета в прошлом. Вы имели в виду {dates}?"]}
+  travel_carrier_unavailable: {success: ["перевозчик недоступен"]}
+  travel_duration: {success: ["{duration} минут"]}
+  travel_duration_unavailable: {success: ["длительность недоступна"]}
+  travel_price_unavailable: {success: ["цена недоступна"]}
+  travel_time_unavailable: {success: ["время недоступно"]}
+  travel_schedule: {success: ["местное время {airport} {time}{offset}"]}
+  travel_flight_summary: {success: ["{carrier}; выезд {departure}; прибытие {arrival}; {stops} пересадок; {duration}; тариф {price}."]}
+  travel_round_trip_summary: {success: ["{carrier}; выезд {out_departure} в {out_arrival}; возврат {back_departure} в {back_arrival}; тариф {price}."]}
+  travel_round_trip_title: {success: ["Результаты Google Flights туда-обратно (цены могут измениться):"]}
+  travel_flights_title: {success: ["Результаты Google Flights (цены могут измениться):"]}
+  travel_resolved_route: {success: ["Представительная будущая дата: {date}. Маршрут: {origin} ({origin_code}) в {destination} ({destination_code}).\n{results}"]}
+  travel_hotels_title: {success: ["Результаты Google Hotels (цены могут измениться):"]}
+  travel_hotel_summary: {success: ["{index}. {name}; всего {total}; рейтинг {rating}; {address}; {cancellation}."]}
+  travel_no_rating: {success: ["рейтинг недоступен"]}
+  travel_no_address: {success: ["адрес недоступен"]}
+  travel_free_cancellation: {success: ["бесплатная отмена"]}
+  travel_cancellation_unknown: {success: ["условия отмены недоступны"]}
+  travel_unnamed_property: {success: ["Безымянное имущество"]}
+  calendar_recurrence_daily: {success: ["ежедневно"]}
+  calendar_recurrence_weekly: {success: ["еженедельно"]}
+  calendar_recurrence_monthly: {success: ["ежемесячно"]}
+  calendar_no_events: {success: ["У вас нет запланированных мероприятий."]}
+  calendar_untitled: {success: ["событие"]}
+  calendar_event_all_day: {success: ["Весь день {day}, {summary}."]}
+  calendar_event_timed: {success: ["В {time} {day}, {summary}."]}
+  calendar_created: {success: ["Добавлено «{summary}»{time} {date}{recurrence}"]}
+  calendar_created_time: {success: [" в {time}"]}
+  color_red: {success: ["красный"]}
+  color_green: {success: ["зелёный"]}
+  color_blue: {success: ["синий"]}
+  color_yellow: {success: ["жёлтый"]}
+  color_orange: {success: ["оранжевый"]}
+  color_purple: {success: ["фиолетовый"]}
+  color_pink: {success: ["розовый"]}
+  color_white: {success: ["белый"]}
+  color_warm_white: {success: ["тёплый белый"]}
+  color_cool_white: {success: ["холодный белый"]}
+  color_cyan: {success: ["циан"]}
+  color_magenta: {success: ["магента"]}
+  device_on: {success: ["включить {target}"]}
+  device_on_brightness: {success: ["включить {target} на {value} процентах"]}
+  device_off: {success: ["выключить {target}"]}
+  device_toggle: {success: ["Переключил {target}"]}
+  device_room_on: {success: ["Свет включен в {area}"]}
+  device_room_on_brightness: {success: ["Свет включен в {area} на {value} процента"]}
+  device_room_off: {success: ["Свет выключен в {area}"]}
+  device_room_toggle: {success: ["Переключил свет в {area}"]}
+  device_room_brightness: {success: ["Свет в {area} на {value} процента"]}
+  device_brightness: {success: ["Яркость {target}: {value}%."]}
+  device_color: {success: ["{target} установлен на {color}"]}
+  device_room_color: {success: ["Свет в {area} установлен на {color}"]}
+  light_target_ambiguous: {success: ["Я нашел больше одного совпадения для \"{target}\". Какую лампу, комнату или этаж вы имели в виду?"]}
+  light_target_denied: {success: ["\"{target}\" недоступен для голосового управления."]}
+  device_climate: {success: ["{target} установлен на {value} градусов"], error: ["Home Assistant принял запрос, но не удалось проверить установку температуры {value} градусов для {target}."]}
+  device_invalid_brightness: {success: ["Не удалось распознать процент яркости."]}
+  ack_generic: {success: ["Хорошо."]}
+  ack_music: {success: ["Ищу."]}
+  ack_web: {success: ["Ищу."]}
+  daily_when_today: {success: ["сегодня"]}
+  daily_when_date: {success: ["в {date}"]}
+  daily_not_found: {success: ["У вас нет ни одной заметки, записанных {when}."]}
+  daily_read_failed: {success: ["Я не смог прочитать вашу заметку {when}."]}
+  daily_read: {success: ["Ваша заметка {when}: {text}{continuation}"]}
+  calc_scientific: {success: ["{mantissa} умножить на десять в степени {exponent}"]}
+  calc_undefined: {success: ["не определено"]}
+  calc_infinity: {success: ["бесконечность"]}
+  calc_negative_infinity: {success: ["минус бесконечность"]}
+  calc_million: {success: ["{value} млн"]}
+  calc_billion: {success: ["{value} млрд"]}
+  calc_trillion: {success: ["{value} трлн"]}
+  calc_date: {success: ["Календарная дата: {date}."]}
+  calc_date_range: {success: ["Диапазон календаря: {start} по {end}."]}
+  calc_same_day: {success: ["Это один и тот же день."]}
+  calc_days_between: {success: ["Между этими двумя датами {count} {unit}."]}
+  calc_date_of: {success: ["Это выпадает на {date}."]}
+  calc_conversion: {success: ["{source} — это {result}."]}
+  spotify_playing_music: {success: ["Воспроизведение музыки на Spotify"]}
+  sing_song_as_lyrics: {success: ["Я могу прочитать вам маленькую песенку: Луна поднялась, улицы затихли. Звёзды танцуют на холме. Так тихо напевайте и не бойтесь, спокойная мелодия."]}
+  spotify_playing_playlist: {success: ["Воспроизвожу ваш плейлист \"{name}\""]}
+  spotify_playing_artist: {success: ["Воспроизвожу {name} на Spotify"]}
+  spotify_playing_track: {success: ["Воспроизвожу {name} от {artist}"]}
+  spotify_missing_query: {success: ["Укажите, пожалуйста, исполнителя и трек, название плейлиста или поисковый запрос"]}
+  spotify_play_failed: {success: ["Не удалось воспроизвести ваш запрос на Spotify"]}
+  obsidian_insert_empty: {success: ["Что хотите, чтобы я вставил?"]}
+  obsidian_disabled: {success: ["Редактирование Obsidian отключено в панели управления в целях безопасности."]}
+  obsidian_insert_disconnected: {success: ["Obsidian не подключён, поэтому я не могу вставить текст в его позицию курсора."]}
+  obsidian_insert_sent: {success: ["Отправил этот текст в позицию курсора вашей активной заметки Obsidian."]}
+  obsidian_rename_empty: {success: ["Как хотите назвать активную заметку?"]}
+  obsidian_rename_disconnected: {success: ["Obsidian не подключён, поэтому я не могу переименовать его активную заметку."]}
+  obsidian_rename_sent: {success: ["Отправил запрос на переименование активной заметки Obsidian в '{title}'."]}
+  obsidian_delete_disconnected: {success: ["Obsidian не подключён, поэтому я не могу удалить его активную заметку."]}
+  obsidian_delete_sent: {success: ["Отправил запрос на удаление активной заметки Obsidian."]}
+  obsidian_replace_empty: {success: ["Чем заменить выделенный текст?"]}
+  obsidian_replace_disconnected: {success: ["Obsidian не подключён, поэтому я не могу заменить выделенный текст."]}
+  obsidian_replace_sent: {success: ["Отправил запрос на замену выделенного текста в Obsidian."]}
+  notes_list: {success: ["У вас {count} заметок: {titles}."]}
+  note_read: {success: ["Заметка «{title}»: {text}{continuation}"]}
+  note_continues: {success: [" (заметка продолжается)"]}
+  notes_search_empty: {success: ["Уточните, что нужно найти."]}
+  notes_search_not_found: {success: ["В ваших заметках ничего не найдено по запросу {query}."]}
+  finance_not_configured: {success: ["Исследование финансов не настроено; добавьте serpapi_api_key в credentials.json."]}
+  finance_bad_symbol: {success: ["Запросите символ акции, например NASDAQ:TSLA."]}
+  finance_bad_window: {success: ["Выберите период графика: 1D, 5D, 1M, 6M, YTD, 1Y, 5Y или MAX."]}
+  finance_not_found: {success: ["Информации об этой акции нет."]}
+  finance_unverified_symbol: {success: ["Не удалось найти инструмент для {symbol}."]}
+  finance_wrong_symbol: {success: ["Не удалось проверить, что полученный инструмент соответствует {symbol}."]}
+  finance_bad_currency: {success: ["Используйте трёхбуквенные коды валют, например AUD и USD."]}
+  finance_same_currency: {success: ["Выберите две разные валюты."]}
+  finance_bad_amount: {success: ["Используйте неотрицательное число."]}
+  finance_missing_rate: {success: ["Я получил {base}/{quote}, но поставщик не предоставил числовой курс."]}
+  finance_empty_watchlist: {success: ["Список наблюдения не настроен."]}
+  finance_watchlist_failed: {success: ["Не удалось получить настроенный список наблюдения."]}
+  finance_watchlist_partial: {success: ["Получил котировки для {received} из {total} символов из списка наблюдения. Недоступны: {symbols}."]}
+  finance_market_failed: {success: ["Не удалось получить сводку по рынку."]}
+  weather_history_missing: {success: ["История погоды для {target} за {date} не записана."]}
+  weather_history_unusable: {success: ["Не удалось найти пригодные данные о погоде за {date}."]}
+  weather_history_title: {success: ["История погоды для {target}"]}
+  weather_yesterday: {success: ["Вчера"]}
+  finance_percent: {success: ["{value} процентов"]}
+  finance_no_price: {success: ["цена не указана"]}
+  finance_quote: {success: ["{name} торгуется по цене {price}."]}
+  finance_quote_exchange: {success: ["{name} торгуется по цене {price} на бирже {exchange}."]}
+  finance_up: {success: ["Он вырос на {amount}"]}
+  finance_down: {success: ["Он упал на {amount}"]}
+  finance_movement_percent: {success: ["{detail}, или {percent}."]}
+  finance_movement: {success: ["{detail}."]}
+  finance_moved: {success: ["Он изменился на {percent}."]}
+  finance_conversion: {success: ["{amount} {base} приблизительно равно {conversion} {quote}."]}
+  finance_timestamps: {success: ["Время котировки: {quoted}; получено {retrieved}; {cache}."]}
+  finance_no_timestamp: {success: ["время от провайдера не указано"]}
+  finance_cache_bypass: {success: ["запрос на обход кэша"]}
+  finance_cache_allowed: {success: ["кэш провайдера разрешён (до одного часа)"]}
+  temperature_missing: {success: ["Извините, я не смог найти показание температуры для {target}."]}
+  temperature_unreadable: {success: ["Я не смог прочитать температуру для {target}."]}
+  temperature_current: {success: ["{target} {value} {unit}"]}
+  temperature_with_target: {success: ["{target} {value} {unit}, задано {setpoint} {unit}"]}
+  weather_forecast: {success: ["Прогноз для {target}"]}
+  weather_current: {success: ["сейчас {condition}"]}
+  weather_current_temperature: {success: ["сейчас {condition} {temperature} {unit}"]}
+  weather_day_condition: {success: ["{day} {condition}"]}
+  weather_range: {success: ["{low} до {high} {unit}"]}
+  weather_high: {success: ["максимум {high} {unit}"]}
+  weather_rain_chance: {success: ["{value} процентов вероятности дождя"]}
+  weather_today: {success: ["сегодня"]}
+  weather_tomorrow: {success: ["завтра"]}
+  weather_celsius: {success: ["градусы по Цельсию"]}
+  weather_fahrenheit: {success: ["градусы по Фаренгейту"]}
+  weather_unknown: {success: ["неизвестно"]}
+  weather_clear: {success: ["ясно"]}
+  weather_cloudy: {success: ["пасмурно"]}
+  weather_severe: {success: ["сильная погода"]}
+  weather_fog: {success: ["туман"]}
+  weather_hail: {success: ["град"]}
+  weather_thunder: {success: ["гроза"]}
+  weather_partly_cloudy: {success: ["переменная облачность"]}
+  weather_heavy_rain: {success: ["сильный дождь"]}
+  weather_rain: {success: ["дождь"]}
+  weather_snow: {success: ["снег"]}
+  weather_sleet: {success: ["мороз"]}
+  weather_sunny: {success: ["ясно"]}
+  weather_windy: {success: ["ветрено"]}
+  research_queued: {success: ["Я всё ещё выполняю предыдущую задачу. Эту я возьму следующей."]}
+  research_started: {success: ["Я займусь этим и сообщу, когда закончу."]}
+  satellite_announcement_queued: {success: ["Объявление запланировано для {target}."]}
+  timer_extended: {success: ["Таймер {timer_id} продлён на {duration}"]}
+  timer_not_found: {error: ["Таймер {timer_id} не найден"]}
+  fallback_no_ai: {success: ["Сейчас я выполняю только поддерживаемые локальные команды."]}
+  fallback_ai_unreachable: {success: ["Сейчас не могу подключиться к серверу ИИ. Базовые команды работают."]}
+  fallback_tool_unavailable: {success: ["У меня пока нет инструмента для такой настройки."]}
+  device_locked: {success: ["Заблокировано {target}"]}
+  device_unlocked: {success: ["Разблокировано {target}"]}
+  device_opened: {success: ["Открыто {target}"]}
+  device_closed: {success: ["Закрыто {target}"]}
+  device_stopped: {success: ["Остановлено {target}"]}
+  device_position: {success: ["{target} установлен на {value} процентов открыто"]}
+  device_fan_speed: {success: ["Скорость {target} установлена на {value} процентов"]}
+  device_scene: {success: ["Сцена {target} активирована"]}
+  device_script: {success: ["Выполняется {target}"]}
+  calendar_no_calendar: {success: ["В Home Assistant не настроен календарь."]}
+  calendar_unreachable: {success: ["Я не смог подключиться к вашему календарю."]}
+  calendar_bad_date: {success: ["Не удалось распознать эту дату — укажите её в формате ГГГГ-ММ-ДД."]}
+  calendar_bad_time: {success: ["Не удалось распознать это время — используйте формат ЧЧ:ММ."]}
+  calendar_bad_end_time: {success: ["Не удалось распознать время окончания — используйте формат ЧЧ:ММ."]}
+  todo_added: {success: ["Добавлено '{item}' в ваш список"]}
+  todo_unreachable: {success: ["Я не смог подключиться к вашему списку задач."]}
+  todo_empty: {success: ["Ваш список пуст."]}
+  todo_one: {success: ["У вас один элемент: {item}."]}
+  todo_multiple: {success: ["У вас есть {count} элементов: {items}."]}
+  todo_no_pending_match: {success: ["В вашем списке нет ничего, что соответствует '{item}'."]}
+  todo_not_found: {success: ["Я не нашёл '{item}' в вашем списке."]}
+  todo_completed: {success: ["Отметил '{item}'"]}
+  media_no_speakers: {success: ["Я не знаю, какие колонки настроить."]}
+  media_invalid_volume: {success: ["Я не смог распознать этот процент громкости."]}
+  media_no_device: {success: ["Я не знаю, на какое устройство переключиться."]}
+  media_volume_set: {success: ["{target} громкость {value}"]}
+  media_louder: {success: ["{target} громче"]}
+  media_quieter: {success: ["{target} тише"]}
+  media_source: {success: ["{target} переключён на {source}"]}
+  media_paused: {success: ["{target} на паузе"]}
+  media_resumed: {success: ["{target} возобновлён"]}
+  media_skipped: {success: ["{target} пропущен"]}
+  media_previous: {success: ["{target} на предыдущий трек"]}
+  media_muted: {success: ["{target} заблокирован"]}
+  media_unmuted: {success: ["{target} разблокирован"]}
+  spotify_paused: {success: ["Spotify приостановлен"]}
+  spotify_resumed: {success: ["Spotify возобновлён"]}
+  spotify_skipped: {success: ["Перешёл к следующему треку в Spotify"]}
+  spotify_previous: {success: ["Назад к предыдущему треку в Spotify"]}
+  spotify_no_device: {success: ["Не удалось управлять Spotify — активное устройство не найдено."]}
+  media_no_pause: {success: ["Я не знаю, какой плеер нужно поставить на паузу."]}
+  media_no_resume: {success: ["Я не знаю, на каком плеере нужно продолжить."]}
+  media_no_skip: {success: ["Я не знаю, на каком плеере нужно перейти дальше."]}
+  media_no_previous: {success: ["Я не знаю, на каком плеере нужно вернуться назад."]}
+  media_no_louder: {success: ["Я не знаю, какие колонки нужно включить громче."]}
+  media_no_quieter: {success: ["Я не знаю, какие колонки нужно приглушить."]}
+  media_no_mute: {success: ["Я не знаю, какие колонки нужно выключить."]}
+  notes_empty: {success: ["У вас ещё нет сохранённых заметок."]}
+  note_not_found: {success: ["Не удалось найти заметку о «{title}»."]}
+  note_read_failed: {success: ["Не удалось прочитать заметку «{title}»."]}
+  note_already_exists: {success: ["Заметка «{title}» уже существует; добавить нечего."]}
+  note_update_failed: {success: ["Не удалось обновить заметку «{title}»."]}
+  note_updated: {success: ["Добавлено к вашей заметке «{title}»."]}
+  note_save_failed: {success: ["Не удалось сохранить заметку {title}."]}
+  note_saved: {success: ["Сохранена новая заметка «{title}»."]}
+  note_append_empty: {success: ["Добавить нечего."]}
+  note_append_failed: {success: ["Не удалось добавить к заметке {title}."]}
+  note_appended: {success: ["Добавлено к заметке {title}."]}
+  daily_log_empty: {success: ["Записать нечего."]}
+  daily_log_failed: {success: ["Не удалось обновить сегодняшнюю заметку."]}
+  daily_log_saved: {success: ["Записано в сегодняшнюю заметку в {time}."]}
+  fact_empty: {success: ["Запомнить нечего."]}
+  fact_save_failed: {success: ["Не удалось сохранить это."]}
+  fact_saved: {success: ["Понял, я запомню это."]}
+  calculation_result: {success: ["Получается {value}."]}
+  calculation_divide_by_zero: {success: ["Это будет деление на ноль, у которого нет ответа."]}
+  time: {success: ["Сейчас {time}."]}
+  date: {success: ["Сегодня {date}."]}
+  timer_started: {success: ["Таймер запущен на {duration}."]}
+  timer_cancelled: {success: ["Таймер отменён."]}
+  timer_completed: {success: ["Время по таймеру вышло."]}
+  timer_status: {success: ["До конца таймера осталось {duration}."]}
+  timer_status_multiple: {success: ["Осталось по таймерам: {durations}."]}
+  timer_none: {success: ["Нет активных таймеров."], error: ["Нет активных таймеров."]}
+  timer_ambiguous: {error: ["Активных таймеров несколько. Укажите, какой таймер отменить."]}
+  timer_limit: {error: ["Слишком много активных таймеров. Отмените один перед началом другого."]}
+  timer_too_long: {error: ["Таймер не может превышать семь дней."]}
+  timer_invalid_duration: {error: ["Я не понял длительность таймера."]}
+  light_brightness: {success: ["Яркость света установлена на {value} процентов."]}
+  climate_temperature: {success: ["Температура установлена на {value} градусов."]}
+  cover_position: {success: ["Позиция установлена на {value} процентов."]}
+  media_volume: {success: ["Громкость установлена на {value} процентов."]}
+  ha_unreachable: {error: ["Я не смог подключиться к Home Assistant."]}
+  ha_timeout: {error: ["Home Assistant не ответил вовремя."]}
+  ha_not_configured: {error: ["Home Assistant не настроен."]}
+  voice_denied: {error: ["Это устройство недоступно для голосового управления. Команда не отправлена."]}
+  light_on: {success: ["Отправил команду включения света."]}
+  light_off: {success: ["Отправил команду выключения света."]}
+  operation_failed: {error: ["Извините, я не смог выполнить это."]}

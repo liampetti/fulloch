@@ -1,0 +1,49 @@
+# Full-utterance candidates. Device targets still require normal resolution.
+light_clarification:
+  bare: '\s*(?:het licht|de lampen|licht|lampen)\s*[.!?。！？]*\s*'
+  on: '\s*aan\s*[.!?。！？]*\s*'
+  off: '\s*uit\s*[.!?。！？]*\s*'
+  room: '\s*(?P<room>[\w -]+?)\s*[.!?。！？]*\s*'
+  question: "Wil je het licht aan of uit?"
+  missing_room: "In welke kamer?"
+routes:
+  - {operation: time, pattern: '\s*hoe laat is het\s*[.!?。！？]*\s*'}
+  - {operation: date, pattern: '\s*(?:welke dag is het vandaag|wat is de datum van vandaag)\s*[.!?。！？]*\s*'}
+  - {operation: weather, pattern: '\s*(?:wat voor weer is het|hoe is het weer)\s*[.!?。！？]*\s*'}
+  - {operation: pause, pattern: '\s*pauzeer de muziek\s*[.!?。！？]*\s*'}
+  - {operation: resume, pattern: '\s*hervat de muziek\s*[.!?。！？]*\s*'}
+  - {operation: skip, pattern: '\s*volgende nummer\s*[.!?。！？]*\s*'}
+  - {operation: volume_up, pattern: '\s*volume omhoog\s*[.!?。！？]*\s*'}
+  - {operation: volume_down, pattern: '\s*volume omlaag\s*[.!?。！？]*\s*'}
+  - {operation: timer_cancel, pattern: '\s*annuleer de timer\s*[.!?。！？]*\s*'}
+  - {operation: timer_status, pattern: '\s*hoe lang loopt de timer nog\s*[.!?。！？]*\s*'}
+  - {operation: light_on, pattern: '\s*(?:zet|doe) (?:het licht|de lampen) aan\s*[.!?。！？]*\s*'}
+  - {operation: light_off, pattern: '\s*(?:zet|doe) (?:het licht|de lampen) uit\s*[.!?。！？]*\s*'}
+  - {operation: light_dim, pattern: '\s*dim het licht\s*[.!?。！？]*\s*'}
+  - {operation: light_brighten, pattern: '\s*zet het licht feller\s*[.!?。！？]*\s*'}
+  - {operation: light_on, pattern: '\s*(?:zet|doe) (?:het licht|de lampen) in (?:de |het )?(?P<area>[\w -]+?) aan\s*[.!?。！？]*\s*'}
+  - {operation: light_off, pattern: '\s*(?:zet|doe) (?:het licht|de lampen) in (?:de |het )?(?P<area>[\w -]+?) uit\s*[.!?。！？]*\s*'}
+  - {operation: light_brightness, pattern: '\s*zet de helderheid op (?P<value>\d{1,3})\s*(?:procent|%)\s*[.!?。！？]*\s*'}
+  - {operation: lock, pattern: '\s*vergrendel (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: unlock, pattern: '\s*ontgrendel (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: cover_open, pattern: '\s*open (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: cover_close, pattern: '\s*sluit (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: deep_think, pattern: '\s*denk (?:diep )?na over (?P<topic>.+?)\s*[.!?。！？]*\s*'}
+  - {operation: satellite_message, pattern: '\s*zeg tegen (?P<target>[\w -]+?) dat (?P<message>.+?)\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: red, pattern: '\s*maak (?P<name>[\w -]+?) rood\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: blue, pattern: '\s*maak (?P<name>[\w -]+?) blauw\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: green, pattern: '\s*maak (?P<name>[\w -]+?) groen\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: yellow, pattern: '\s*maak (?P<name>[\w -]+?) geel\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: white, pattern: '\s*maak (?P<name>[\w -]+?) wit\s*[.!?。！？]*\s*'}
+hassil:
+  media_location_guard: '\s(?:op|bij|via)\s'
+  local:
+    HassMediaSearchAndPlay: ["speel {search_query} af"]
+    FullochVolumeUp: ["volume omhoog"]
+    FullochVolumeDown: ["volume omlaag"]
+followups:
+  - {operation: brightness, value: capture, pattern: '\s*(?P<value>\d{1,3})\s*(?:procent|%)\s*[.!?。！？]*\s*'}
+  - {operation: brightness_step, value: 20, pattern: '\s*feller\s*[.!?。！？]*\s*'}
+  - {operation: brightness_step, value: -20, pattern: '\s*minder fel\s*[.!?。！？]*\s*'}
+  - {operation: on, pattern: '\s*zet ze aan\s*[.!?。！？]*\s*'}
+  - {operation: off, pattern: '\s*zet ze uit\s*[.!?。！？]*\s*'}

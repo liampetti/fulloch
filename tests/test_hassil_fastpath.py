@@ -214,6 +214,32 @@ def test_default_light_brightness_matches_in_each_language(matcher, text, target
     assert should_commit_provisional(text, emission)
 
 
+def test_scoped_lights_support_color_and_on_off(matcher, monkeypatch):
+    monkeypatch.setattr(ha_client, "_AREA_MAP", {"study": "Study", "bureau": "bureau"})
+    monkeypatch.setattr(ha_client, "_FLOOR_MAP", {"top_level": "Top Level"})
+    for text, args in (
+        ("set the lights in the study to red", ["area", "study", "light", "color", "red"]),
+        ("mets le bureau en rouge", ["area", "bureau", "light", "color", "red"]),
+        ("turn on the lights on the top level floor", ["floor", "top_level", "light", "on", None]),
+        ("turn off study lights", ["area", "study", "light", "off", None]),
+    ):
+        assert catch_with_hassil(text, matcher, voice=True) == {
+            "actions": [{"intent": "ha_hassil_area", "args": args}],
+        }
+
+
+def test_scoped_color_filters_non_lights_and_denied_lights(monkeypatch):
+    monkeypatch.setattr(ha_client, "_FLOOR_MAP", {"top_level": "Top Level"})
+    monkeypatch.setattr(ha_client, "_floor_entities", lambda *_: [
+        "light.desk", "light.private", "switch.outlet",
+    ])
+    monkeypatch.setattr(ha_client, "get_denylist", lambda: {"light.private"})
+    with patch.object(ha_client, "_call_service") as service:
+        ha_devices.hassil_area("floor", "top_level", "light", "color", "red")
+        service.assert_called_once_with("light", "turn_on", ["light.desk"], {"rgb_color": [255, 0, 0]},
+                                        "Lights in Top Level set to red")
+
+
 @pytest.mark.parametrize("text, alias, entity, intent, args", [
     ("set thermostat to 21 degrees", "thermostat", "climate.thermostat", "ha_set_climate", ["climate.thermostat", 21]),
     ("set bedroom blinds to 50 percent", "bedroom blinds", "cover.blinds", "ha_set_cover_position", ["cover.blinds", 50]),

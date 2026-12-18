@@ -30,10 +30,11 @@ is an optional language hint where the selected recognition backend supports it.
 
 ## Wakeword
 
-- Hey Atticus: repository-provided custom openWakeWord ONNX classifiers named
-  `data/models/wakeword/hey_atticus_v*.onnx`. Docker images seed every bundled
-  version into the persistent data volume on first run, so configuration can
-  select a model filename without a model download. The openWakeWord runtime is
+- **Atticus v0.9** (default): a standalone openWakeWord classifier at
+  `data/models/wakeword/atticus_v0.9.onnx` (SHA-256
+  `56bc0b316c2680beac253f99d76c169686834c3e2d8ea5caff4096f48f3ee78c`).
+  Both Docker images seed the model into the persistent data volume without
+  overwriting an existing file. The openWakeWord runtime is
   [Apache-2.0](https://github.com/dscripka/openWakeWord/blob/main/LICENSE).
   See [wakeword verification](TECHNICAL_DETAILS.md#wakeword-verification) for
   the default ASR policies and configuration overrides.
@@ -41,7 +42,7 @@ is an optional language hint where the selected recognition backend supports it.
   `hey_jarvis_v0.1.onnx` classifiers from the openWakeWord v0.5.1 release below,
   bundled in `third_party/openwakeword-models/` for native and Docker use.
   **CC BY-NC-SA 4.0 (non-commercial)**, separate from the application license.
-  Selectable alongside Hey Atticus in the wizard and Settings. They run
+  Selectable alongside Atticus in the wizard and Settings. They run
   locally and need no runtime model download or voice-service connection.
 - Feature extractors: Fulloch images and this repository include the unmodified
   `embedding_model` and `melspectrogram` ONNX/TFLite files from
@@ -54,8 +55,8 @@ is an optional language hint where the selected recognition backend supports it.
 
 ## Text to Speech
 
-- Audio8 TTS Realistic Air: [Edge0/Audio8-TTS-Realistic-Air](https://huggingface.co/Edge0/Audio8-TTS-Realistic-Air), an experimental CUDA voice-cloning backend (Apache-2.0). Its pinned Transformers implementation emits complete sentence fragments rather than native live audio frames.
-- Audio8 TTS Preview 0.1B: [Edge0/Audio8-TTS-Preview-0.1b](https://huggingface.co/Edge0/Audio8-TTS-Preview-0.1b), an experimental CUDA voice-cloning backend. Its [Audio8 Community License v1.0](https://huggingface.co/Edge0/Audio8-TTS-Preview-0.1b/blob/8c837020ab800498834038363dea06757872afda/LICENSE) permits non-commercial use and commercial use by entities with annual revenue below US$2 million; entities at or above that threshold need a separate written commercial license. Downloading or using the model is subject to its license, including consent and attribution requirements. Like Realistic Air, this Transformers backend emits complete sentence fragments, not live audio frames.
+- Audio8 TTS Realistic Air: [Edge0/Audio8-TTS-Realistic-Air](https://huggingface.co/Edge0/Audio8-TTS-Realistic-Air), a CUDA voice-cloning backend (Apache-2.0). Its pinned Transformers implementation emits complete sentence fragments rather than native live audio frames.
+- Audio8 TTS Preview 0.1B: [Edge0/Audio8-TTS-Preview-0.1b](https://huggingface.co/Edge0/Audio8-TTS-Preview-0.1b), a CUDA voice-cloning backend. Its [Audio8 Community License v1.0](https://huggingface.co/Edge0/Audio8-TTS-Preview-0.1b/blob/8c837020ab800498834038363dea06757872afda/LICENSE) permits non-commercial use and commercial use by entities with annual revenue below US$2 million; entities at or above that threshold need a separate written commercial license. Downloading or using the model is subject to its license, including consent and attribution requirements. Like Realistic Air, this Transformers backend emits complete sentence fragments, not live audio frames.
 - Qwen3-TTS PyTorch: [1.7B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base) and [0.6B](https://huggingface.co/Qwen/Qwen3-TTS-12Hz-0.6B-Base).
 - Qwen3-TTS GGUF: [1.7B](https://huggingface.co/cstr/qwen3-tts-1.7b-base-GGUF), [0.6B](https://huggingface.co/cstr/qwen3-tts-0.6b-base-GGUF), and [tokenizer](https://huggingface.co/cstr/qwen3-tts-tokenizer-12hz-GGUF).
 - Kokoro: [onnx-community/Kokoro-82M-v1.0-ONNX](https://huggingface.co/onnx-community/Kokoro-82M-v1.0-ONNX).
@@ -75,7 +76,7 @@ is an optional language hint where the selected recognition backend supports it.
 | Pocket TTS PyTorch | CPU or GPU | Chinese, Dutch, Egyptian Arabic, English, French, German, Hindi, Italian, Portuguese, Spanish, Wolof. |
 | Pocket TTS GGUF | GPU | English, using the configured English checkpoint. |
 | [Audio8 TTS Realistic Air](https://huggingface.co/Edge0/Audio8-TTS-Realistic-Air#supported-languages) | GPU | Arabic, Cantonese, Chinese, Dutch, English, Finnish, French, German, Hindi, Indonesian, Italian, Japanese, Korean, Malay, Norwegian, Polish, Portuguese, Russian, Spanish, Swedish, Thai, Turkish, Vietnamese. |
-| [Audio8 TTS Preview 0.1B](https://huggingface.co/Edge0/Audio8-TTS-Preview-0.1b#supported-languages) | GPU | Chinese and English are primary. French, German, Italian, Japanese, Korean, and Spanish are experimental. |
+| [Audio8 TTS Preview 0.1B](https://huggingface.co/Edge0/Audio8-TTS-Preview-0.1b#supported-languages) | GPU | Primary languages: Chinese and English. Also available: French, German, Italian, Japanese, Korean, and Spanish. |
 | Higgs TTS 3 GGUF | GPU | Boson AI reports [102 languages with single-digit word or character error rates](https://huggingface.co/bosonai/higgs-tts-3-4b#supported-languages). These are upstream results; the full list has not been validated on Fulloch's GGUF build. |
 | Breeze TTS 2 GGUF | GPU | Chinese, English. |
 
@@ -102,9 +103,10 @@ Kamba, Latin, Luxembourgish, Oromo, Pashto, Sindhi, Somali, Umbundu, Welsh.
 
 ## Language Models
 
-Both Docker images support an external OpenAI-compatible endpoint, regex-only
-commands, or CPU [Laya routing](#semantic-command-routing). Local GGUFs,
-including custom models, are selectable on the GPU image.
+Both images support multiple OpenAI-compatible endpoints, Fast Commands
+and CPU [Laya routing](#semantic-command-routing). The GPU image also supports
+one local GGUF, including a custom model. Set the [priority order](TECHNICAL_DETAILS.md#model-cascade)
+to choose which model handles requests when another is unavailable.
 
 - Ornith 1.5 9B GGUF: [ornith-ai/Ornith-1.5-9B-GGUF](https://huggingface.co/ornith-ai/Ornith-1.5-9B-GGUF), using `Ornith-1.5-9B-Q4_K_M.gguf`. Default for Pro, Premium and Economy.
 - Local Qwen 9B GGUF: [unsloth/Qwen3.5-9B-MTP-GGUF](https://huggingface.co/unsloth/Qwen3.5-9B-MTP-GGUF), using the `UD-Q4_K_XL` quant. 
@@ -112,17 +114,17 @@ including custom models, are selectable on the GPU image.
 - Qwen3.8 27B GGUF: [unsloth/Qwen3.8-27B-GGUF](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF), using `Qwen3.8-27B-UD-IQ4_XS.gguf`. A custom Orukeet + Pocket speech stack can target a 24 GB GPU.
 - Qwen4 35B-A3B GGUF: [unsloth/Qwen4-35B-A3B-GGUF](https://huggingface.co/unsloth/Qwen4-35B-A3B-GGUF), using the two `UD-Q4_K_XL` shards (36.2 GB), with automatic CPU/GPU placement. 
 
-Local image attachments are off by default. Enable them in **Settings → Models**
-or set `models.llm.vision: true` to download and load the matching BF16
-projector for a local preset. Set `models.llm.vision_on_cpu: true` to keep the
+Local image attachments are off by default. Edit the model in **Settings → AI & Model Priority**
+or set `vision: true` on its entry to download and load the matching BF16
+projector for a local preset. Set `vision_on_cpu: true` to keep the
 local vision encoder off the GPU. Custom GGUFs need a matching local
-`models.llm.vision_projector`; external endpoints must support image inputs
+`vision_projector`; external endpoints must support image inputs
 in OpenAI-compatible chat completions.
 
 Max defaults to Qwen4 35B-A3B Q4; Lite uses Laya and regex rather than a generative language model. See the preset table in [README.md](README.md#model-options) for the default speech backends.
 Local GGUFs default to 16,384 context tokens per slot, a `q8_0` K/V cache,
 and Flash Attention. `models.llm.n_context` and `models.llm.kv_cache_type`
-override the context and cache defaults. See [llama.cpp options](TECHNICAL_DETAILS.md#llamacpp-experimental-options)
+override the context and cache defaults. See [llama.cpp decoding options](TECHNICAL_DETAILS.md#llamacpp-decoding-options)
 for Flash Attention and speculative decoding.
 
 ## Semantic Command Routing

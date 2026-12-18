@@ -33,6 +33,43 @@ def test_schema_endpoint_lists_fields(tmp_path):
     assert body["intent_languages"]["fr"] == "Français (French)"
 
 
+def test_endpoint_keys_migrate_and_stay_bound_to_the_destination(tmp_path, monkeypatch):
+    from core import llm_openai
+    from server.credentials_store import endpoint_key
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("LLM_API_KEY", "old-secret")
+    client, _, path = _client(tmp_path)
+    primary = {"backend": "external", "base_url": "http://first/v1"}
+    assert client.post("/setup/models", json={"models": {"llm": primary}}).is_success
+    entries = [{**primary, "id": "legacy-api"}, {"id": "second", "backend": "external", "base_url": "http://b/v1"}]
+    models = {"llm": {"priority": entries}}
+    result = client.post("/setup/models", json={"models": models, "endpoint_keys": {"second": "second-secret"}})
+    assert result.is_success
+    entries.reverse()
+    assert client.post("/setup/models", json={"models": models}).is_success
+    schema = client.get("/setup/schema")
+    assert "secret" not in result.text + Path(path).read_text() + schema.text
+    assert schema.json()["endpoint_keys"] == ["second", "legacy-api"]
+    assert endpoint_key("legacy-api", primary["base_url"]) == "old-secret"
+    assert endpoint_key("second", "http://b/v1") == "second-secret"
+    assert endpoint_key("second", "http://other/v1") == ""
+    calls = []
+    monkeypatch.setattr(llm_openai, "test_connection", lambda **kw: calls.append(kw) or {"ok": True})
+    for url in ("http://b/v1", "http://other/v1"):
+        assert client.post("/setup/test-llm", json={"endpoint_id": "second", "base_url": url, "model": "x"}).is_success
+    assert [call["api_key"] for call in calls] == ["second-secret", "not-needed"]
+    entries[0]["base_url"] = "http://other/v1"
+    assert client.post("/setup/models", json={"models": models}).is_success
+    assert not endpoint_key("second", "http://b/v1")
+    _, model = llm_openai.load_openai(endpoint_id="second", base_url=entries[0]["base_url"])
+    assert model._client.api_key == "not-needed"
+    preset = client.post("/setup/models", json={"tier": "lite"})
+    saved = preset.json()["models"]["llm"]["priority"]
+    assert saved[:-1] == entries and saved[-1]["backend"] == "laya"
+    assert endpoint_key("legacy-api", primary["base_url"]) == "old-secret"
+
+
 def test_wizard_language_preparation_does_not_save_config(tmp_path, monkeypatch):
     from server import downloader
 
@@ -244,7 +281,7 @@ def test_models_endpoint_accepts_regex_only_llm(tmp_path):
     assert "backend: none" in Path(path).read_text()
 
 
-def test_models_endpoint_persists_experimental_llm_options(tmp_path):
+def test_models_endpoint_persists_llm_decoding_options(tmp_path):
     client, _, path = _client(tmp_path)
     r = client.post(
         "/setup/models",

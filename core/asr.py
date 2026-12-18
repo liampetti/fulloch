@@ -141,6 +141,7 @@ def stream_generator(
     candidate_is_current: Optional[
         Callable[[str, int | None, float | None, Optional[str], Optional[int], bool], bool]
     ] = None,
+    learning_context: Optional[Callable[[str], str]] = None,
 ) -> Generator:
     """Yield audio buffers from a queue until a None sentinel.
 
@@ -217,6 +218,7 @@ def stream_generator(
         if guarded_pause_sink is not None:
             guarded_pause_sink["flag"] = guarded_pause
         if satellite_id and satellite_id.startswith("learn:"):
-            yield AsrInput(buf, "", auto_language=True)
+            context = learning_context(satellite_id) if learning_context else ""
+            yield AsrInput(buf, context, auto_language=True)
         else:
             yield AsrInput(buf, verification_context) if kws_candidate else buf

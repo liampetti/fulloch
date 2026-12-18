@@ -74,7 +74,7 @@ def test_local_intents_without_ha_cache(matchers, language, text, intent, args):
 def test_user_supplied_language_fastpath_precedes_hassil(tmp_path, monkeypatch):
     shutil.copytree(PACKS / "es", tmp_path / "es")
     (tmp_path / "es" / "fulloch-fastpath.yaml").write_text(
-        "commands:\n  - {operation: time, pattern: 'mi forma de pedir la hora'}\n", encoding="utf-8",
+        "routes:\n  - {operation: time, pattern: 'mi forma de pedir la hora'}\n", encoding="utf-8",
     )
     monkeypatch.setattr(ha_client, "_loaded", False)
     monkeypatch.setattr(ha_client, "HA_TOKEN", "")

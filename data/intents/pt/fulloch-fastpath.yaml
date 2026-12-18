@@ -1,0 +1,49 @@
+# Full-utterance candidates. Device targets still require normal resolution.
+light_clarification:
+  bare: '\s*(?:a luz|as luzes|luz|luzes)\s*[.!?。！？]*\s*'
+  on: '\s*(?:acende|liga)\s*[.!?。！？]*\s*'
+  off: '\s*(?:apaga|desliga)\s*[.!?。！？]*\s*'
+  room: '\s*(?P<room>[\w -]+?)\s*[.!?。！？]*\s*'
+  question: "Acendo ou apago as luzes?"
+  missing_room: "Em que divisão?"
+routes:
+  - {operation: time, pattern: '\s*que horas são\s*[.!?。！？]*\s*'}
+  - {operation: date, pattern: '\s*(?:que dia é hoje|qual é a data de hoje)\s*[.!?。！？]*\s*'}
+  - {operation: weather, pattern: '\s*(?:como está o tempo|qual é a previsão do tempo)\s*[.!?。！？]*\s*'}
+  - {operation: pause, pattern: '\s*(?:pausa|pare) a música\s*[.!?。！？]*\s*'}
+  - {operation: resume, pattern: '\s*(?:continua|retoma) a música\s*[.!?。！？]*\s*'}
+  - {operation: skip, pattern: '\s*próxima música\s*[.!?。！？]*\s*'}
+  - {operation: volume_up, pattern: '\s*aumenta o volume\s*[.!?。！？]*\s*'}
+  - {operation: volume_down, pattern: '\s*baixa o volume\s*[.!?。！？]*\s*'}
+  - {operation: timer_cancel, pattern: '\s*cancela o temporizador\s*[.!?。！？]*\s*'}
+  - {operation: timer_status, pattern: '\s*quanto tempo falta no temporizador\s*[.!?。！？]*\s*'}
+  - {operation: light_on, pattern: '\s*(?:acende|liga) (?:a luz|as luzes)\s*[.!?。！？]*\s*'}
+  - {operation: light_off, pattern: '\s*(?:apaga|desliga) (?:a luz|as luzes)\s*[.!?。！？]*\s*'}
+  - {operation: light_dim, pattern: '\s*diminui o brilho das luzes\s*[.!?。！？]*\s*'}
+  - {operation: light_brighten, pattern: '\s*aumenta o brilho das luzes\s*[.!?。！？]*\s*'}
+  - {operation: light_on, pattern: '\s*(?:acende|liga) (?:a luz|as luzes) (?:na|no|da|do) (?P<area>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: light_off, pattern: '\s*(?:apaga|desliga) (?:a luz|as luzes) (?:na|no|da|do) (?P<area>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: light_brightness, pattern: '\s*ajusta o brilho para (?P<value>\d{1,3})\s*(?:por cento|%)\s*[.!?。！？]*\s*'}
+  - {operation: lock, pattern: '\s*tranca (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: unlock, pattern: '\s*destranca (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: cover_open, pattern: '\s*abre (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: cover_close, pattern: '\s*fecha (?P<name>[\w -]+?)\s*[.!?。！？]*\s*'}
+  - {operation: deep_think, pattern: '\s*pensa sobre (?P<topic>.+?)\s*[.!?。！？]*\s*'}
+  - {operation: satellite_message, pattern: '\s*diz a (?P<target>[\w -]+?) que (?P<message>.+?)\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: red, pattern: '\s*muda (?P<name>[\w -]+?) para vermelho\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: blue, pattern: '\s*muda (?P<name>[\w -]+?) para azul\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: green, pattern: '\s*muda (?P<name>[\w -]+?) para verde\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: yellow, pattern: '\s*muda (?P<name>[\w -]+?) para amarelo\s*[.!?。！？]*\s*'}
+  - {operation: light_color, value: white, pattern: '\s*muda (?P<name>[\w -]+?) para branco\s*[.!?。！？]*\s*'}
+hassil:
+  media_location_guard: '\s(?:no|nos|nas|para a|para o)\s'
+  local:
+    HassMediaSearchAndPlay: ["(toca|reproduz) {search_query}"]
+    FullochVolumeUp: ["aumenta o volume"]
+    FullochVolumeDown: ["baixa o volume"]
+followups:
+  - {operation: brightness, value: capture, pattern: '\s*(?P<value>\d{1,3})\s*(?:por cento|%)\s*[.!?。！？]*\s*'}
+  - {operation: brightness_step, value: 20, pattern: '\s*mais brilho\s*[.!?。！？]*\s*'}
+  - {operation: brightness_step, value: -20, pattern: '\s*menos brilho\s*[.!?。！？]*\s*'}
+  - {operation: on, pattern: '\s*liga-as\s*[.!?。！？]*\s*'}
+  - {operation: off, pattern: '\s*desliga-as\s*[.!?。！？]*\s*'}

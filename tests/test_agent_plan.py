@@ -11,13 +11,15 @@ from core import agent_loop as al
 from core.agent_emission import route_deep_think_only_tools
 from core.agent_plan import TurnPlan, action_key
 from core.agent_search import TurnSearch
+from core.model_cascade import ModelCascade, Tier
 from core.slm import RemoteUnreachable
 from tests.test_assistant_web_search import _emissions, _search
 from tests.test_assistant_web_search import turn as turn
-from tools import thinking
+from tools import ha_client, ha_devices, thinking
 from tools.thinking_context import get_handoff
-from tools.tool_registry import ThinkingResult, ToolRegistry
+from tools.tool_registry import OutcomeText, ThinkingResult, ToolRegistry
 from utils.intents import classify_step
+from utils.voice_fastpath import VoiceFastPath
 
 
 def research_tool(monkeypatch):
@@ -247,6 +249,58 @@ def test_uncertain_mutation_is_not_retried_blindly(turn):
     light.assert_called_once_with("lamp")
 
 
+@pytest.fixture
+def upstairs_service(turn, monkeypatch):
+    monkeypatch.setattr(ha_client, "_loaded", True)
+    monkeypatch.setattr(ha_client, "_AREA_MAP", {"kitchen": "Kitchen"})
+    monkeypatch.setattr(ha_client, "_FLOOR_MAP", {"upstairs": "Upstairs"})
+    monkeypatch.setattr(ha_client, "_floor_entities", lambda *args: ["light.upstairs", "light.denied"])
+    monkeypatch.setattr(ha_client, "get_denylist", lambda: {"light.denied"})
+    service = Mock(side_effect=lambda domain, name, entities, data, text: OutcomeText(
+        text, success=True, code="service_called", values={"domain": domain, "entity_id": entities},
+    ))
+    monkeypatch.setattr(ha_client, "_call_service", service)
+    al.tool_registry.register_tool(ha_devices.hassil_area, name="ha_hassil_area")
+    return service
+
+
+def test_upstairs_brightness_voice_fastpath_dispatches_without_model(turn, upstairs_service):
+    turn.loop.source = "voice"
+    turn.host._hassil_fastpath = SimpleNamespace(voice_fastpath=VoiceFastPath(["en"], "./data/intents"))
+
+    assert turn.loop.run("set upstairs brightness to a hundred percent") == "Lights in Upstairs at 100 percent"
+    turn.host._generate_with_context_recovery.assert_not_called()
+    upstairs_service.assert_called_once_with(
+        "light", "turn_on", ["light.upstairs"], {"brightness": 255}, "Lights in Upstairs at 100 percent",
+    )
+
+
+@pytest.mark.parametrize("corrected", [True, False])
+def test_scoped_control_replans_a_known_rejection(turn, upstairs_service, corrected):
+    broken = {"intent": "ha_hassil_area", "args": ["upstairs", "light", "brightness", "set", 100]}
+    claim = "Everything upstairs is all the way up."
+    repair = {"actions": [{
+        "intent": "ha_hassil_area", "args": ["floor", "upstairs", "light", "brightness", 100], "step_id": 1,
+    }]} if corrected else {"reply": claim}
+    _emissions(turn, {"actions": [broken], "delivery": claim}, repair)
+
+    answer = turn.loop.run("set upstairs brightness to a hundred percent")
+
+    if corrected:
+        assert answer == "Lights in Upstairs at 100 percent"
+        upstairs_service.assert_called_once()
+    else:
+        assert answer == "That device type is not supported. No command was sent."
+        upstairs_service.assert_not_called()
+    first, retry = turn.host._generate_with_context_recovery.call_args_list
+    assert not any(claim in entry["content"] for entry in turn.history)
+    assert not any(entry.get("name") == "argument_repair" for entry in first.kwargs["history"])
+    assert any(entry.get("name") == "argument_repair" and "step_id 1" in entry["content"]
+               for entry in retry.kwargs["history"])
+    progress = json.loads(retry.kwargs["history"][-1]["content"])
+    assert progress["steps"][0]["status"] == "blocked"
+
+
 def test_explicit_independent_tasks_after_research_are_not_dropped(turn, monkeypatch):
     assistant = research_tool(monkeypatch)
     pause = Mock(return_value="Music paused.")
@@ -347,7 +401,15 @@ def test_generation_failure_keeps_results_and_reports_remaining_work(turn):
     turn.save.assert_not_called()
 
 
-def test_remote_outage_after_a_model_plan_preserves_findings_and_pending_goals(turn):
+@pytest.mark.parametrize("cascade", [False, True])
+def test_remote_outage_after_a_model_plan_preserves_findings_and_pending_goals(turn, cascade):
+    if cascade:
+        turn.host.model_cascade = ModelCascade([
+            Tier("strata", "api", "Strata", SimpleNamespace(model="strata"), ok=True),
+            Tier("ornith", "local", "Ornith", object()), Tier("laya", "laya", "Laya", object()),
+        ])
+        turn.host.laya_enabled = True
+        turn.host.laya_router = Mock()
     turn.catch.return_value = None
     turn.host._speak_llm_error_fallback = Mock(return_value="Language model unavailable.")
     turn.host._generate_with_context_recovery.side_effect = [
@@ -358,6 +420,9 @@ def test_remote_outage_after_a_model_plan_preserves_findings_and_pending_goals(t
     assert "Grounded findings." in answer and "Not completed: append to today." in answer
     turn.search.assert_called_once()
     turn.save.assert_not_called()
+    if cascade:
+        assert turn.host._generate_with_context_recovery.call_count == 2
+        turn.host.laya_router.route.assert_not_called()
 
 
 def test_replan_can_replace_a_pending_goal_with_an_alternative_tool(turn):

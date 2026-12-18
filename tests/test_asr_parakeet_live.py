@@ -341,6 +341,31 @@ def test_context_phrases_enable_nemo_tdt_boosting():
         pipe.live_worker.close()
 
 
+@pytest.mark.parametrize("configured", [False, True])
+def test_learning_hints_restore_exact_decoder_after_round_changes(configured):
+    class Decoder(_Model):
+        def __init__(self):
+            super().__init__()
+            self.cfg = SimpleNamespace(decoding={"strategy": "greedy"})
+
+        def change_decoding_strategy(self, config, verbose):
+            self.cfg.decoding = config
+
+    model = Decoder()
+    pipe = ParakeetASRPipelineWrapper(model)
+    try:
+        if configured:
+            pipe.set_context_phrases(["Atticus", "Kitchen"])
+        original = model.cfg.decoding
+        pipe.set_learning_phrases(("Guten Tag",))
+        pipe.set_learning_phrases(("Guten Tag", "Guten Morgen"))
+        assert model.cfg.decoding.greedy.boosting_tree.key_phrases_list == ["Guten Tag", "Guten Morgen"]
+        pipe.set_learning_phrases(())
+        assert model.cfg.decoding == original
+    finally:
+        pipe.live_worker.close()
+
+
 def test_context_phrases_do_not_require_omegaconf_in_unit_environment(monkeypatch):
     class _DecodingModel:
         def __init__(self):

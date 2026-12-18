@@ -1,0 +1,604 @@
+language: ja
+schema_version: 1
+source_revision: "2025.6.23"
+provenance: "Fulloch-specific responses; not copied from Home Assistant."
+responses:
+  stage_queued: {success: ["キュー待ち"]}
+  stage_thinking: {success: ["思考中"]}
+  stage_input: {success: ["入力が必要"]}
+  stage_paused: {success: ["対話のため一時停止"]}
+  stage_report_ready: {success: ["レポート準備完了"]}
+  stage_notes_ready: {success: ["研究ノートが準備できました"]}
+  stage_resuming: {success: ["保存した研究チェックポイントを再開中"]}
+  stage_planning: {success: ["研究計画を立てています"]}
+  stage_synthesising: {success: ["レポートを合成中"]}
+  stage_wait_backend: {success: ["研究バックエンドの復旧を待っています"]}
+  stage_recover_section: {success: ["空の研究セクションを復旧中"]}
+  stage_wait_quiet: {success: ["キューに待機中、静かなタイミングを待っています"]}
+  stage_researching: {success: ["{title} を研究中"]}
+  stage_analysing: {success: ["{title} を分析中"]}
+  stage_writing_section: {success: ["研究セクション {index} を作成中"]}
+  stage_checking_section: {success: ["研究セクション {index} を確認中"]}
+  stage_saving_section: {success: ["サポートされたサブセクションを保存中：{title}"]}
+  stage_reviewing: {success: ["保持したソースをレビュー中（{current}/{total} ページ）"]}
+  report_not_produced: {success: ["レポートは生成されていません。"]}
+  report_additional_facts: {success: ["追加のソース事実"]}
+  report_no_summary: {success: ["サマリーはありません。"]}
+  report_no_findings: {success: ["結果はありません。"]}
+  report_flight_offers_heading: {success: ["## 取得したフライトオファー"]}
+  report_flight_offers_intro: {success: ["本調査用にGoogle Flightsの検索結果を取得しました。運賃やスケジュールは変更される場合があります。"]}
+  report_flight_route: {success: ["{origin} → {destination} の {date}"]}
+  report_flight_return: {success: ["、帰路 {date}"]}
+  report_flight_nonstop: {success: ["ノンストップ"]}
+  report_flight_stops: {success: ["経由地：{count}か所"]}
+  report_flight_stops_unknown: {success: ["経由地情報なし"]}
+  report_flight_departure_unknown: {success: ["出発情報なし"]}
+  report_flight_arrival_unknown: {success: ["到着情報なし"]}
+  report_flight_oneway: {success: ["{index}. {airlines}: {departure} → {arrival}（{stops}{duration}{price}）。"]}
+  report_flight_roundtrip: {success: ["{index}. {airlines}: 出発 {out_departure} → 到着 {out_arrival}; 帰路 {back_departure} → 到着 {back_arrival}（往復{price}）。"]}
+  report_flight_retrieved: {success: [" {timestamp}に取得。"]}
+  report_flight_source: {success: ["- [Google Flights: {route}](https://www.google.com/travel/flights?q={query}) via SerpApi.{retrieved}"]}
+  report_flight_live_heading: {success: ["### ライブ旅行検索"]}
+  report_heading_summary: {success: ["概要"]}
+  report_heading_conclusions: {success: ["結論"]}
+  report_heading_references: {success: ["参考文献"]}
+  report_heading_chapters: {success: ["章"]}
+  report_heading_research_notes: {success: ["研究ノート"]}
+  report_heading_under_answered: {success: ["回答不足"]}
+  report_metadata: {success: ["**タイプ:** Deep Think {type}\n\n**生成日時:** {timestamp}\n\n**目的:** {objective}"]}
+  report_type_report: {success: ["レポート"]}
+  report_type_notes: {success: ["リサーチノート"]}
+  report_completed_fallback: {success: ["リサーチレポートを完了しました。"]}
+  report_unavailable: {success: ["その完了済みレポートは今すぐ取得できません。"]}
+  report_full_prefix: {success: ["完全なレポートはこちらです。 "]}
+  report_short_prefix: {success: ["簡潔な内容はこちらです。 "]}
+  report_full_offer: {success: [" 完全なレポートは Fulloch Reports に保存されています。完全なレポートをお読みしますか？"]}
+  report_no_answer: {success: ["その質問には回答されていません。"]}
+  web_bad_query: {success: ["空でないタスク固有の検索クエリを使用してください。"]}
+  web_bad_profile: {success: ["conversation または research のプロファイルを使用してください。"]}
+  web_bad_category: {success: ["auto、general、news のいずれかのカテゴリを使用してください。"]}
+  web_bad_time_range: {success: ["日、週、月、年、または時間範囲なしを使用してください。"]}
+  web_bad_page: {success: ["1 から 3 のページを使用してください。"]}
+  web_today: {success: ["今日は {date} です。"]}
+  web_retrieved: {success: ["Web 検索で以下の情報が取得されました:"]}
+  web_source: {success: ["URL {url}{scope} の抜粋: {snippet}"]}
+  web_no_results: {success: ["Web検索で利用可能な結果が見つかりませんでした。ユーザーに、今この件について何も見つけられなかったことを伝えてください。答えを勝手に作り出したり、メモとして保存したりしないでください。"]}
+  web_scope_global: {success: [" （世界ニュース）"]}
+  web_scope_regional: {success: [" （地方ニュース）"]}
+  web_scope_local: {success: [" （地域ニュース）"]}
+  agent_repeat_request: {success: ["すみません、もう一度お願いします。"]}
+  agent_summary_failed: {success: ["検索結果をサマライズできませんでした。元の資料は保持しています。"]}
+  agent_research_needs_model: {success: ["調査には、利用可能な言語モデルが必要です。"]}
+  agent_web_needs_model: {success: ["Webの調査結果には、利用可能なサマライザーが必要です。"]}
+  assistant_starting: {success: ["アシスタントはまだ起動中です。しばらくしてからもう一度お試しください。"]}
+  research_attempt_stopped: {success: ["試行は{stage}の途中で中断しました。"]}
+  research_match_ambiguous: {success: ["一致する調査タスクが複数見つかりました。トピックまたはタスクIDで指定してください。"]}
+  research_match_missing: {success: ["そのトピックをこの会話の調査タスクと一致させることができませんでした。タスクのトピックまたはIDを教えてください。"]}
+  research_multiple_tasks: {success: ["この会話には複数の調査タスクがあります。どのトピックまたはタスクIDを指していますか？"]}
+  research_no_task: {success: ["この会話に紐づく調査タスクがありませんので、作業が開始されたことを確認できません。調査するトピックは何ですか？"]}
+  research_failure_detail: {success: ["最終試行は{stage}の途中で中断しました：{reason}"]}
+  research_partial_link: {success: [" 部分的な作業を保存しました：{link}。"]}
+  research_waiting_input: {success: ["調査はあなたの確認を待っています。"]}
+  research_failed_stage: {success: ["最終試行は{stage}の途中で中断しました。"]}
+  research_stage_status: {success: ["タスクはステージ{stage}で{status}です。"]}
+  research_last_stage_status: {success: ["最後のタスクはステージ{stage}で{status}です。"]}
+  research_task_reason: {success: ["'{task}'の理由：{reason}"]}
+  research_task_status: {success: ["'{task}'はキューに登録しました。その状態は{status}で、現在のステージは{stage}です。"]}
+  research_task_failed: {success: ["'{task}'の最後の試行は失敗しました：{reason}"]}
+  research_task_ready: {success: ["'{task}'のタスクが準備完了しました。このフォローアップについて別の検索は開始していません。"]}
+  research_task_last_status: {success: ["'{task}'の最後のタスクは{status}です。"]}
+  research_status_queued: {success: ["キュー中"]}
+  research_status_running: {success: ["実行中"]}
+  research_status_paused: {success: ["一時停止"]}
+  research_status_needs_input: {success: ["入力が必要"]}
+  research_status_failed: {success: ["失敗"]}
+  research_status_ready: {success: ["準備完了"]}
+  research_status_cancelled: {success: ["キャンセル"]}
+  thinking_not_ready: {success: ["意図的な思考はまだ準備ができていません。"]}
+  thinking_memory_cooldown: {success: ["システムメモリ保護のクールダウン中です。しばらくしてからもう一度お試しください。"]}
+  thinking_tasks_ambiguous: {success: ["複数の研究タスクに一致する可能性があります。タスクのトピックまたはIDを指定してください。"]}
+  thinking_tasks_multiple: {success: ["複数の研究タスクがあります。トピックまたはタスクIDを指定してください。"]}
+  thinking_topic_required: {success: ["続行するには、これに関連するリサーチトピックが必要です。"]}
+  thinking_queue_failed: {success: ["そのリサーチタスクをキューに追加できませんでした。"]}
+  calc_million_one: {success: ["{value} 百万"]}
+  calc_billion_one: {success: ["{value} × 10億"]}
+  calc_trillion_one: {success: ["{value} 兆"]}
+  conversation_listening: {success: ["聞いています。"]}
+  reminder_prefix: {success: ["ちょっとしたリマインダー-"]}
+  history_transcript_intro: {success: ["以下はこれまでの会話のトランスクリプト（ユーザーの質問とあなたの回答）です。"]}
+  notes_none: {success: ["なし"]}
+  ha_entity_not_found: {success: ["{entity} に一致するエンティティが見つかりませんでした。"]}
+  ha_area_not_found: {success: ["{area} に一致するエリアが見つかりませんでした。"]}
+  ha_weather_entity_not_found: {success: ["Home Assistant に天気エンティティ「{entity}」が見つかりません。"]}
+  ha_entity_unresolved: {success: ["'{entity}' を Home Assistant エンティティに解決できませんでした。"]}
+  notes_daily_write_denied: {success: ["「{title}」は日付付きの日記なので、過去の日の記録には書き込めません。"]}
+  notes_append_target_missing: {success: ["付加する既存のノート「{title}」が見つかりませんでした。既存のノート: {existing}。"]}
+  ha_invalid_service_data: {success: ["{service} の呼び出しデータが無効な JSON でした。"]}
+  spotify_unconfigured: {success: ["Spotify はまだ設定されていません。data/credentials.json に spotify_client_id、spotify_client_secret、spotify_refresh_token を追加してください。"]}
+  spotify_no_match: {success: ["{query} の Spotify 一致を確信できません。"]}
+  busy_phrase: {success: ["今、別の部屋でお手伝い中です。"]}
+  notes_search_result_item: {success: ["'{title}'：{snippet}"]}
+  notes_search_results: {success: ["「{query}」の検索候補は {count} 件です。関連する話題も検索したため、「{query}」が含まれないメモもあります。{items}。"]}
+  travel_param_date: {success: ["{field}はYYYY-MM-DD形式で入力してください。"]}
+  travel_param_integer: {success: ["{field}は整数で入力してください。"]}
+  travel_param_range: {success: ["{field}は0から{maximum}の範囲で入力してください。"]}
+  travel_field_return_date: {success: ["帰りの日付"]}
+  travel_field_check_in: {success: ["チェックイン"]}
+  travel_field_check_out: {success: ["チェックアウト"]}
+  travel_field_adults: {success: ["大人"]}
+  travel_field_children: {success: ["子供"]}
+  report_memory_stop: {success: ["システムメモリが過負荷になったため、そのリサーチを中断しました。5分間クールダウンします。その後、もう一度試してほしい場合はお声がけください。"]}
+  report_partial_saved: {success: ["部分的なレポートを保存しました。"]}
+  report_notes_unverified: {success: ["リサーチメモを保存しました。ただし、依頼された分析はまだ確認されていません。"]}
+  report_partial_open: {success: ["部分的なリサーチレポートを保存しました。いくつかの質問はまだ未解決です。"]}
+  report_saved: {success: ["リサーチレポートを保存しました。"]}
+  report_summary_question: {success: ["簡潔なサマリーを希望しますか？"]}
+  ha_service_failed: {error: ["{target}のHome Assistant操作を確認できませんでした。"]}
+  ha_target_override: {error: ["サービスデータでは選択したエンティティを上書きできません。コマンドは送信されていません。"]}
+  ha_target_unverified: {error: ["Home Assistant の対象 {target} を確認できませんでした。コマンドは送信されていません。"]}
+  ha_target_rejected: {error: ["{target} に一致するエンティティが見つかりません。"]}
+  agent_confirmation_failed: {success: ["リクエストした操作が完了したことを確認できませんでした。"]}
+  agent_result_unconfirmed: {success: ["{action} の結果を確認できませんでした。"]}
+  agent_web_unconfirmed: {success: ["リクエストしたWeb確認が完了したことを確認できませんでした。"]}
+  agent_reactive_fallback: {success: ["申し訳ありません、その操作はできませんでした。"]}
+  calc_no_expression: {success: ["計算を求められていますが、式が指定されていません。"]}
+  calc_bad_expression: {success: ["式 {expression} を評価できませんでした。"]}
+  calc_bad_dates: {success: ["日付の解析に失敗しました。"]}
+  calc_bad_weekday: {success: ["曜日を認識できませんでした。"]}
+  calc_bad_amount: {success: ["変換する数値が無効です。"]}
+  calc_missing_unit: {success: ["変換したい単位を指定してください。"]}
+  calc_incompatible_units: {success: ["{source} と {target} は異なる量を表すため、変換できません。"]}
+  calc_unknown_units: {success: ["{source} を {target} に変換できませんでした。単位が正しくありません。"]}
+  calendar_reminder_unconfigured: {success: ["Fulloch にリマインダーカレンダーが設定されていません。メモとして保存しますか？"]}
+  todo_unconfigured_add: {success: ["Home Assistant にタスクリストが設定されていません。メモに追加しますか？"]}
+  todo_unconfigured_read: {success: ["Home Assistant にタスクリストが設定されていません。メモを確認しますか？"]}
+  todo_unconfigured: {success: ["Home Assistantに設定されているタスクリストはありません。"]}
+  history_window_on: {success: ["{window}の"]}
+  history_window_last_days: {success: ["過去{days}日"]}
+  history_window_range: {success: ["{start}から{end}"]}
+  history_no_states: {success: ["{target}の{window}における記録された状態変更はありません。"]}
+  history_no_conversation: {success: ["{window}の記録された会話はありません。"]}
+  history_title: {success: ["{target}の履歴"]}
+  history_truncated: {success: ["最終{count}件の変更のみ表示しています"]}
+  history_when: {success: ["{day}の{time}"]}
+  history_user: {success: ["あなた"]}
+  history_parse_failed: {success: ["開始時刻'{start}'を解析できませんでした。"]}
+  history_fetch_failed: {success: ["履歴'{target}'を取得できませんでした。"]}
+  history_conversation_failed: {success: ["会話履歴を取得できませんでした。"]}
+  history_weather_failed: {success: ["{target}の天気履歴を取得できませんでした。"]}
+  travel_plan_places: {success: ["旅行を計画するには、少なくとも2つの場所を説明してください。"]}
+  travel_home_unknown: {success: ["目的地を指定してください。ホーム空港は家庭のタイムゾーンから推測できませんでした。"]}
+  travel_schedule_missing: {success: ["旅行プロバイダーから各行程区間についてスケジュール証拠が返されませんでした。"]}
+  travel_schedule_incomplete: {success: ["旅行プロバイダーから不完全なフライトスケジュールが返されました。"]}
+  travel_offers_missing: {success: ["旅行会社から利用可能なフライトの提案が返却されていません。"]}
+  travel_plan_leg: {success: ["区間 {index}: {result}"]}
+  travel_plan_result: {success: ["代表する未来の日付: {date}。\n{legs}\n\nスケジュール証拠を取得しました。取得したフライトの経時を調べるには、返却されたアーティファクト参照をassess_itineraryに渡してください。"]}
+  travel_artifact_unavailable: {success: ["その旅程のアーティファクトは利用できません。"]}
+  travel_duplicate_search: {success: ["この調査について、同様のフライト条件の検索結果は既に取得済みです。"]}
+  travel_outbound_mismatch: {success: ["航空会社から、希望の経路や日程と一致しない出発のスケジュールが返却されました。"]}
+  travel_outbound_not_selectable: {success: ["航空会社から、希望の帰路に対応する選択可能な出発の旅程が返却されていません。"]}
+  travel_return_mismatch: {success: ["航空会社から、希望の経路や日程と一致しない帰路のスケジュールが返却されました。"]}
+  travel_schedule_mismatch: {success: ["航空会社から、希望の経路や日程と一致しないスケジュールが返却されました。"]}
+  research_paper_unknown_year: {success: ["年不明"]}
+  research_paper_citations: {success: ["、{count}回引用されている"]}
+  research_paper_entry: {success: ["{title}（{year}{citations}）。{digest} [{source}: {id}]"]}
+  research_missing_query: {success: ["検索対象の論文を教えてください。"]}
+  research_bad_count: {success: ["論文結果は1から{max}個まで選択してください。"]}
+  research_unknown_source: {success: ["不明な論文の元データ {source}。"]}
+  research_unavailable: {success: ["論文検索はしばらく利用できません。"]}
+  research_not_found: {success: ["{query}に一致する論文が見つかりませんでした。"]}
+  research_paper_unavailable: {success: ["指定した検索結果では、その論文が見つかりません。"]}
+  research_paper_invalid: {success: ["その論文レコードは無効です。"]}
+  research_paper_detail: {success: ["{title}。{digest} DOI: {doi}。出典: {source} {id}。URL: {url}。"]}
+  research_not_supplied: {success: ["未提供"]}
+  research_wolfram_disabled: {success: ["Wolframは有効ではありません。"]}
+  research_wolfram_unavailable: {success: ["Wolframは利用できません: {error}"]}
+  color_rgb_invalid: {success: ["RGBの色には3つの数値が必要です。"]}
+  color_unreadable: {success: ["色{color}を読み取れませんでした。"]}
+  color_unknown: {success: ["色{color}は分かりません。"]}
+  device_service_sent: {success: ["{service} {target}"]}
+  vacuum_start: {success: ["{target}を開始しました"]}
+  vacuum_resume: {success: ["{target}を再開しました"]}
+  vacuum_pause: {success: ["{target}を一時停止しました"]}
+  vacuum_stop: {success: ["{target}を停止しました"]}
+  vacuum_dock: {success: ["{target}をドックへ送信中"]}
+  vacuum_locate: {success: ["{target}の位置を特定中"]}
+  vacuum_invalid: {success: ["掃除機の'{action}'は分かりません。start、pause、stop、dock、locateを試してください。"]}
+  calendar_match_all_day: {success: ["{summary}: {date}開始（1日中）"]}
+  calendar_match_timed: {success: ["{summary}: {time}開始"]}
+  calendar_matches: {success: ["カレンダーの検索結果: {events}。"]}
+  calendar_today: {success: ["今日"]}
+  calendar_tomorrow: {success: ["明日"]}
+  calendar_yesterday: {success: ["昨日"]}
+  calendar_this_week: {success: ["今週"]}
+  calendar_this_weekday: {success: ["今週の{day}"]}
+  calendar_next_weekday: {success: ["次の{day}"]}
+  calendar_last_weekday: {success: ["直近の{day}"]}
+  calendar_search_range: {success: ["今日から前後{days}日"]}
+  calendar_no_match: {success: ["'{event}'に一致するイベントを{range}で見つけることができませんでした。"]}
+  agent_not_completed: {success: ["未完了: {tasks}。"]}
+  agent_research_correction: {success: ["承知しました、提案された訂正で調査を続けます。"]}
+  agent_model_failed: {success: ["言語モデルが失敗したため、続行できませんでした。"]}
+  agent_plan_failed: {success: ["申し訳ありません、計画を続けることができませんでした。"]}
+  agent_steps_incomplete: {success: ["残りの手順を完了できませんでした。"]}
+  agent_compose_failed: {success: ["最終回答を作成できませんでした。"]}
+  agent_translation_unavailable: {success: ["ご希望の言語で回答を提供できませんでした。"]}
+  agent_live_lookup_unavailable: {success: ["利用可能なツールでその情報を確認できませんでした。"]}
+  agent_sports_score_unverified: {success: ["そのスコアを確認できませんでした。最新の結果は、リーグの公式スコアボードやチームの試合ページをご確認ください。"]}
+  agent_no_progress: {success: ["1回の訂正でも進捗が得られませんでした。現在の計画が繰り返され、新しい結果が得られませんでした。"]}
+  agent_failed: {success: ["申し訳ありません。その処理を完了できませんでした。"]}
+  agent_research_unavailable: {success: ["バックグラウンド調査は現在利用できません。調査をキューに追加していません。"]}
+  research_request_clarification: {success: ["バックグラウンド調査レポートを希望されましたか? そうであれば、調査していただきたい内容を教えてください。"]}
+  satellite_unavailable: {success: ["現在、利用可能な音声衛星はありません。"]}
+  satellite_target_not_found: {success: ["接続されている音声衛星で{target}という名前のものはありません。"]}
+  satellite_target_ambiguous: {success: ["接続されている衛星で{target}に一致するものが複数見つかりました: {names}。"]}
+  satellite_message_empty: {success: ["何をメッセージにすべきですか?"]}
+  satellite_announcement_busy: {success: ["アシスタントはすでにアナウンスを配信しています。しばらくしてからもう一度お試しください。"]}
+  energy_no_sensors: {success: ["Home Assistantのエネルギーセンサーが見つかりませんでした。"]}
+  energy_reading: {success: ["{label}は{value}{unit}です"]}
+  energy_overview: {success: ["エネルギー概要: {readings}。"]}
+  security_settled: {success: ["セキュリティチェック: 開いている入居者や解除された鍵はありません。"]}
+  security_cameras_online: {success: [" {count}台のカメラがオンラインです。"]}
+  security_attention: {success: ["セキュリティの注意: {findings}。"]}
+  security_open_entries: {success: ["{count}件の入居者がいます"]}
+  security_unlocked_locks: {success: ["{count}個の鍵が解除されました"]}
+  security_cameras_unavailable: {success: ["{count} 台のカメラが利用できません"]}
+  itinerary_preliminary: {success: ["予備的な評価：{assessment} 正確な現地時間の指定がないため、希望する活動の時刻を確認できません。"]}
+  itinerary_field_window_start: {success: ["停留時間帯 {index} の開始"]}
+  itinerary_field_window_end: {success: ["停留時間帯 {index} の終了"]}
+  itinerary_field_departure: {success: ["区間 {index} の出発"]}
+  itinerary_field_arrival: {success: ["区間 {index} の到着"]}
+  itinerary_windows_count: {success: ["出発と各区間の到着地点について、停留時間帯を1つずつ指定してください。"]}
+  itinerary_window_object: {success: ["停留時間帯 {index} はオブジェクトである必要があります。"]}
+  itinerary_window_order: {success: ["停留時間帯 {index} は、開始より前に終了しています。"]}
+  itinerary_leg_object: {success: ["区間 {index} はオブジェクトである必要があります。"]}
+  itinerary_leg_arrival_before_departure: {success: ["区間 {index} は、出発より前に到着します。"]}
+  itinerary_leg_departure_before_arrival: {success: ["区間 {index} は、区間 {previous} の到着より前に出発します。"]}
+  itinerary_early_departure: {success: ["区間 {index} は {place} から {actual} に出発し、指定した時間帯の開始時刻 {bound} より前です。"]}
+  itinerary_late_arrival: {success: ["区間 {index} は {place} に {actual} に到着し、指定した時間帯の終了時刻 {bound} を過ぎています。"]}
+  itinerary_not_feasible: {success: ["行程は実行できません：\n- {failures}"]}
+  itinerary_feasible: {success: ["行程は、指定した現地時間の時間帯内で実行可能です。"]}
+  itinerary_chronology_feasible: {success: ["取得した行程は、フライト区間内で時間的に整合しています。"]}
+  itinerary_no_combination: {success: ["取得した運行情報の組み合わせに、時間的に整合する行程がありません。"]}
+  itinerary_invalid_json: {success: ["legs_json と windows_json はそれぞれ有効な JSON 配列でなければなりません。"]}
+  itinerary_not_arrays: {success: ["legs_json と windows_json はそれぞれ JSON 配列でなければなりません。"]}
+  itinerary_timestamp_invalid: {success: ["{field} は UTC オフセット付きの ISO 時刻指定文字列でなければなりません。"]}
+  itinerary_offset_missing: {success: ["{field} には UTC オフセットを含める必要があります。"]}
+  area_no_entities: {success: ["{area} の {scope}エンティティは見当たりません。"]}
+  area_has_entities: {success: ["{area} には次のものがあります: {names}{more}"]}
+  area_among_others: {success: [", その他"]}
+  area_bad_filter: {success: ["状態フィルターは 'on' または 'off' でなければなりません。"]}
+  area_none_in_state: {success: ["{area} の {scope} で {state} のものがありません。"]}
+  area_state_unreadable: {success: ["{area} のエンティティ状態を読み取れませんでした。"]}
+  domain_light: {success: ["ライト"]}
+  domain_switch: {success: ["スイッチ"]}
+  domain_sensor: {success: ["センサー"]}
+  domain_climate: {success: ["空調"]}
+  domain_fan: {success: ["ファン"]}
+  domain_cover: {success: ["カバー"]}
+  domain_lock: {success: ["ロック"]}
+  domain_media_player: {success: ["メディアプレイヤー"]}
+  domain_binary_sensor: {success: ["バイナリセンサー"]}
+  overview_unreadable: {success: ["Home Assistant の現在の状態を読み取れませんでした。"]}
+  overview_settled: {success: ["ホームは落ち着いています。"]}
+  overview_summary: {success: ["ホーム概要: {groups}。"]}
+  overview_lights: {success: ["点灯中の照明 {count}"]}
+  overview_openings: {success: ["開いている {count}"]}
+  overview_locks: {success: ["ロック解除済み {count}"]}
+  overview_active: {success: ["稼働中 {count}"]}
+  area_not_found: {error: ["選択した部屋が見つかりませんでした。コマンドは送信されていません。部屋を再度選択してください。"]}
+  area_lookup_failed: {error: ["選択した部屋の照明を検索できませんでした。コマンドは送信されていません。"]}
+  area_lookup_invalid: {error: ["選択した部屋の照明を読み取れませんでした。コマンドは送信されていません。"]}
+  area_no_lights: {error: ["選択した部屋で制御可能な照明が見つかりませんでした。コマンドは送信されていません。"]}
+  unsupported_domain: {error: ["そのデバイスの種類はサポートされていません。コマンドは送信されていません。"]}
+  location_not_found: {error: ["その部屋や階層が見つかりませんでした。コマンドは送信されていません。"]}
+  location_no_devices: {error: ["その場所では利用可能なデバイスが見つかりませんでした。コマンドは送信されていません。"]}
+  invalid_temperature: {error: ["その温度を読み取れませんでした。コマンドは送信されていません。"]}
+  unsupported_operation: {error: ["この操作はサポートされていません。コマンドは送信されていません。"]}
+  timer_status_id: {success: ["タイマー {timer_id} があと {duration} 残っています"]}
+  timer_status_list: {success: ["タイマーの状態:\n{timers}"]}
+  timer_cancelled_id: {success: ["タイマー {timer_id} をキャンセルしました"]}
+  report_failed_partial: {success: ["そのレポートの作成はできませんでしたが、対応できる部分的な作業と研究メモを保存しました。"]}
+  report_failed_search_model: {success: ["モデルエラーが発生し、Web検索も利用できなかったため、そのレポートの作成ができませんでした。"]}
+  report_failed_search: {success: ["Web検索が利用できないため、そのレポートに必要な情報源を収集できませんでした。"]}
+  report_failed_model: {success: ["モデルエラーが発生したため、そのレポートの作成ができませんでした。"]}
+  report_failed: {success: ["そのレポートの作成ができませんでした。"]}
+  finance_auth_failed: {success: ["ファイナンス検索の認証に失敗しました。credentials.jsonのserpapi_api_keyを更新してください。"]}
+  finance_unavailable: {success: ["ファイナンス検索はしばらく利用できません。"]}
+  finance_invalid_response: {success: ["ファイナンス検索は無効な応答を返しました。"]}
+  finance_provider_rejected: {success: ["ファイナンス検索プロバイダーはリクエストを拒否しました。"]}
+  entity_state: {success: ["{target}は{state}です"]}
+  entity_brightness: {success: ["明るさ: {value}%"]}
+  entity_temperature: {success: ["温度: {value}°"]}
+  entity_current_temperature: {success: ["現在の温度: {value}°"]}
+  entity_hvac_action: {success: ["空調の動作: {value}"]}
+  entity_humidity: {success: ["湿度: {value}%"]}
+  entity_position: {success: ["開き具合: {value}%、開いています"]}
+  entity_battery: {success: ["バッテリー: {value}%"]}
+  state_on: {success: ["オン"]}
+  state_off: {success: ["オフ"]}
+  state_open: {success: ["開"]}
+  state_closed: {success: ["閉鎖"]}
+  state_unlocked: {success: ["施錠解除"]}
+  state_locked: {success: ["施錠中"]}
+  state_unknown: {success: ["不明"]}
+  state_unavailable: {success: ["利用不可"]}
+  travel_not_configured: {success: ["旅行の計画は未設定です。credentials.json に serpapi_api_key を追加してください。"]}
+  travel_auth_failed: {success: ["旅行の検索認証に失敗しました。credentials.json の serpapi_api_key を更新してください。"]}
+  travel_provider_rejected: {success: ["旅行の検索プロバイダーがリクエストを拒否しました{detail}"]}
+  travel_unavailable: {success: ["旅行の検索は一時的に利用できません。"]}
+  travel_invalid_response: {success: ["旅行の検索で無効な応答が返されました。"]}
+  travel_failed: {success: ["旅行の検索が完了できませんでした。"]}
+  current_date_and_time: {success: ["{date}、{time}。"]}
+  travel_origin_destination_dates: {success: ["出発地、目的地、旅行日付を説明してください。"]}
+  travel_origin_destination: {success: ["出発地と目的地の都市または空港を指定してください。"]}
+  travel_departure_date: {success: ["17 January 2027 のような形式で出発日をお伝えください。"]}
+  travel_endpoints_required: {success: ["出発地と目的地の空港または都市名が必要です。"]}
+  travel_invalid_endpoints: {success: ["実際の出発地と目的地の都市名または IATA 空港コードをご利用ください。"]}
+  travel_departure_invalid: {success: ["departure_date は YYYY-MM-DD の形式で、フライトの日程には未来の日付をご利用ください。"]}
+  travel_return_invalid: {success: ["帰りの日付は出発日より後にしてください。"]}
+  travel_adult_required: {success: ["少なくとも1名の大人が必要です。"]}
+  travel_cabin_stops_invalid: {success: ["cabin_class は economy、premium_economy、business、first のいずれか、max_stops は 0、1、2 のいずれかでください。"]}
+  travel_flights_empty: {success: ["指定した条件に合致するフライトはありません。"]}
+  travel_hotel_location_required: {success: ["宿泊施設の検索には都市または場所が必要です。"]}
+  travel_hotel_dates_invalid: {success: ["チェックアウト日はチェックイン日より後にしてください。"]}
+  travel_hotels_empty: {success: ["指定した条件に合致する宿泊施設はありません。"]}
+  travel_past_dates: {success: ["そのフライトの日程は過去です。{dates} でしたか？"]}
+  travel_carrier_unavailable: {success: ["運航会社が利用できません"]}
+  travel_duration: {success: ["{duration} 分"]}
+  travel_duration_unavailable: {success: ["所要時間が利用できません"]}
+  travel_price_unavailable: {success: ["料金が利用できません"]}
+  travel_time_unavailable: {success: ["時刻が利用できません"]}
+  travel_schedule: {success: ["{airport} 現地時間 {time}{offset}"]}
+  travel_flight_summary: {success: ["{carrier}; 出発 {departure}; 到着 {arrival}; {stops} 経由; 所要時間 {duration}; 運航会社提示料金 {price}。"]}
+  travel_round_trip_summary: {success: ["{carrier}; 出発 {out_departure} から {out_arrival}、帰路 {back_departure} から {back_arrival}; 運航会社提示料金 {price}"]}
+  travel_round_trip_title: {success: ["Google フライト往復検索結果（価格は変動します）:"]}
+  travel_flights_title: {success: ["Google フライト検索結果（価格は変動します）:"]}
+  travel_resolved_route: {success: ["代表する未来の日付: {date}。解決したルート: {origin}（{origin_code}）から {destination}（{destination_code}）へ。\n{results}"]}
+  travel_hotels_title: {success: ["Google ホテル検索結果（価格は変動します）:"]}
+  travel_hotel_summary: {success: ["{index}. {name}; 合計 {total}; 評価 {rating}; {address}; {cancellation}。"]}
+  travel_no_rating: {success: ["評価は利用できません"]}
+  travel_no_address: {success: ["住所は利用できません"]}
+  travel_free_cancellation: {success: ["無料キャンセル"]}
+  travel_cancellation_unknown: {success: ["キャンセル条件は利用できません"]}
+  travel_unnamed_property: {success: ["未命名の物件"]}
+  calendar_recurrence_daily: {success: ["日次"]}
+  calendar_recurrence_weekly: {success: ["週次"]}
+  calendar_recurrence_monthly: {success: ["月次"]}
+  calendar_no_events: {success: ["予定されているイベントはありません。"]}
+  calendar_untitled: {success: ["未命名イベント"]}
+  calendar_event_all_day: {success: ["{day} 中一日、{summary}。"]}
+  calendar_event_timed: {success: ["{day}の{time}に、{summary}。"]}
+  calendar_created: {success: ["'{summary}'を{date}の{time}に追加しました{recurrence}"]}
+  calendar_created_time: {success: [" {time}に"]}
+  color_red: {success: ["レッド"]}
+  color_green: {success: ["グリーン"]}
+  color_blue: {success: ["ブルー"]}
+  color_yellow: {success: ["イエロー"]}
+  color_orange: {success: ["オレンジ"]}
+  color_purple: {success: ["パープル"]}
+  color_pink: {success: ["ピンク"]}
+  color_white: {success: ["ホワイト"]}
+  color_warm_white: {success: ["ウォームホワイト"]}
+  color_cool_white: {success: ["クールホワイト"]}
+  color_cyan: {success: ["シアン"]}
+  color_magenta: {success: ["マゼンタ"]}
+  device_on: {success: ["{target}をオン"]}
+  device_on_brightness: {success: ["{target}を{value}パーセントでオン"]}
+  device_off: {success: ["{target}をオフ"]}
+  device_toggle: {success: ["{target}を切り替えました"]}
+  device_room_on: {success: ["{area}のライトを点灯しました"]}
+  device_room_on_brightness: {success: ["{area}のライトを{value}パーセントで点灯しました"]}
+  device_room_off: {success: ["{area}のライトを消しました"]}
+  device_room_toggle: {success: ["{area}のライトを切り替えました"]}
+  device_room_brightness: {success: ["{area}のライトを{value}パーセントに設定しました"]}
+  device_brightness: {success: ["{target}を{value}パーセントに設定しました"]}
+  device_color: {success: ["{target}を{color}に設定しました"]}
+  device_room_color: {success: ["{area}のライトを{color}に設定しました"]}
+  light_target_ambiguous: {success: ["\"{target}\"の一致が複数見つかりました。どのライト、部屋、階層を指していますか？"]}
+  light_target_denied: {success: ["\"{target}\"は音声操作の対象ではありません。"]}
+  device_climate: {success: ["{target}を{value}度に設定しました"], error: ["Home Assistant はリクエストを受け付けましたが、{target} の設定温度が {value} 度かどうか確認できませんでした。"]}
+  device_invalid_brightness: {success: ["その明るさの割合を読み取れませんでした。"]}
+  ack_generic: {success: ["わかりました。"]}
+  ack_music: {success: ["探しています。"]}
+  ack_web: {success: ["調べています。"]}
+  daily_when_today: {success: ["今日"]}
+  daily_when_date: {success: ["{date}日"]}
+  daily_not_found: {success: ["{when}に記録されたメモはありません。"]}
+  daily_read_failed: {success: ["あなたのメモ{when}を読めませんでした。"]}
+  daily_read: {success: ["あなたのメモ{when}: {text}{continuation}"]}
+  calc_scientific: {success: ["{mantissa} かける 10 の {exponent} 乗"]}
+  calc_undefined: {success: ["未定義"]}
+  calc_infinity: {success: ["無限大"]}
+  calc_negative_infinity: {success: ["負の無限大"]}
+  calc_million: {success: ["{value}百万"]}
+  calc_billion: {success: ["{value} × 10億"]}
+  calc_trillion: {success: ["{value}兆"]}
+  calc_date: {success: ["カレンダーの日付: {date}。"]}
+  calc_date_range: {success: ["カレンダーの範囲: {start}から{end}まで。"]}
+  calc_same_day: {success: ["同じ日です。"]}
+  calc_days_between: {success: ["その2つの日付の間には{count}個の{unit}があります。"]}
+  calc_date_of: {success: ["{date}の予定です。"]}
+  calc_conversion: {success: ["{source}は{result}です。"]}
+  spotify_playing_music: {success: ["spotifyで音楽を再生しています"]}
+  sing_song_as_lyrics: {success: ["小さな歌を一つ読んであげるね。月が昇り、街は静か。星々が丘の上で踊っている。だからささやいて、静かな小さなメロディを奏でよう。"]}
+  spotify_playing_playlist: {success: ["プレイリスト「{name}」を再生中"]}
+  spotify_playing_artist: {success: ["Spotifyで{name}を再生中"]}
+  spotify_playing_track: {success: ["{artist}の{name}を再生中"]}
+  spotify_missing_query: {success: ["アーティストと曲、プレイリスト名、または検索クエリのいずれかをお伝えください"]}
+  spotify_play_failed: {success: ["リクエストをSpotifyで再生できませんでした"]}
+  obsidian_insert_empty: {success: ["何を挿入しましょうか？"]}
+  obsidian_disabled: {success: ["安全のため、Obsidianの編集はダッシュボードで無効化されています。"]}
+  obsidian_insert_disconnected: {success: ["Obsidianが接続されていませんので、カーソル位置にテキストを挿入できません。"]}
+  obsidian_insert_sent: {success: ["そのテキストをアクティブなObsidianメモのカーソル位置に送信しました。"]}
+  obsidian_rename_empty: {success: ["アクティブなメモを何と呼びましょうか？"]}
+  obsidian_rename_disconnected: {success: ["Obsidianが接続されていませんので、アクティブなメモの名前を変更できません。"]}
+  obsidian_rename_sent: {success: ["Obsidianのアクティブなメモを'{title}'に名前を変更する依頼を送りました。"]}
+  obsidian_delete_disconnected: {success: ["Obsidianが接続されていませんので、アクティブなメモを削除できません。"]}
+  obsidian_delete_sent: {success: ["Obsidianのアクティブなメモの削除を依頼しました。"]}
+  obsidian_replace_empty: {success: ["選択したテキストを何に置き換えますか？"]}
+  obsidian_replace_disconnected: {success: ["Obsidianが接続されていませんので、選択したテキストを置換できません。"]}
+  obsidian_replace_sent: {success: ["Obsidianで選択したテキストの置換を依頼しました。"]}
+  notes_list: {success: ["{count}件のメモがあります：{titles}。"]}
+  note_read: {success: ["ノート「{title}」：{text}{continuation}"]}
+  note_continues: {success: [" （ノートは続きます）"]}
+  notes_search_empty: {success: ["検索対象を教えてください。"]}
+  notes_search_not_found: {success: ["{query}についてノートに何も見つかりませんでした。"]}
+  finance_not_configured: {success: ["ファイナンスリサーチが設定されていません。credentials.jsonにserpapi_api_keyを追加してください。"]}
+  finance_bad_symbol: {success: ["株式の銘柄を指定してください。例：NASDAQ:TSLA。"]}
+  finance_bad_window: {success: ["チャートの期間を1D、5D、1M、6M、YTD、1Y、5Y、またはMAXから選択してください。"]}
+  finance_not_found: {success: ["その株式に関する情報が見つかりませんでした。"]}
+  finance_unverified_symbol: {success: ["{symbol}の銘柄を確認できませんでした。"]}
+  finance_wrong_symbol: {success: ["返された銘柄が{symbol}と一致するか確認できませんでした。"]}
+  finance_bad_currency: {success: ["3文字のISO通貨コードを使用してください。例：AUD、USD。"]}
+  finance_same_currency: {success: ["2つの異なる通貨を指定してください。"]}
+  finance_bad_amount: {success: ["負でない数値の金額を指定してください。"]}
+  finance_missing_rate: {success: ["{base}/{quote}を取得しましたが、提供側から数値のレートが返っていません。"]}
+  finance_empty_watchlist: {success: ["銘柄リストが設定されていません。"]}
+  finance_watchlist_failed: {success: ["設定済みの銘柄リストを取得できませんでした。"]}
+  finance_watchlist_partial: {success: ["{received}個の銘柄の値動きを取得しました（全{total}個）。利用不可：{symbols}。"]}
+  finance_market_failed: {success: ["広範な市場の状況を取得できませんでした。"]}
+  weather_history_missing: {success: ["{target} の {date} について記録された天気履歴がありません。"]}
+  weather_history_unusable: {success: ["{date} について利用可能な天気データが見つかりません。"]}
+  weather_history_title: {success: ["{target} の天気履歴"]}
+  weather_yesterday: {success: ["昨日"]}
+  finance_percent: {success: ["{value} パーセント"]}
+  finance_no_price: {success: ["価格が提供されていません"]}
+  finance_quote: {success: ["{name} は {price} で取引されています。"]}
+  finance_quote_exchange: {success: ["{name} は {exchange} で {price} で取引されています。"]}
+  finance_up: {success: ["{amount} 上昇しています"]}
+  finance_down: {success: ["{amount} 下落しています"]}
+  finance_movement_percent: {success: ["{detail}、または {percent}。"]}
+  finance_movement: {success: ["{detail}。"]}
+  finance_moved: {success: ["{percent} 動いています。"]}
+  finance_conversion: {success: ["{amount} の {base} は約 {conversion} の {quote} です。"]}
+  finance_timestamps: {success: ["引用タイムスタンプ: {quoted}; 取得: {retrieved}; {cache}。"]}
+  finance_no_timestamp: {success: ["プロバイダーからタイムスタンプが提供されていません"]}
+  finance_cache_bypass: {success: ["キャッシュのバイパスを要求"]}
+  finance_cache_allowed: {success: ["プロバイダーのキャッシュが使用できます（最大1時間）"]}
+  temperature_missing: {success: ["申し訳ありません。{target} の温度データが見つかりませんでした。"]}
+  temperature_unreadable: {success: ["{target} の温度を読み取れませんでした。"]}
+  temperature_current: {success: ["{target} は {value} {unit}"]}
+  temperature_with_target: {success: ["{target} は {value} {unit} で、{setpoint} {unit} に設定済み"]}
+  weather_forecast: {success: ["{target} の予報"]}
+  weather_current: {success: ["現在 {condition}"]}
+  weather_current_temperature: {success: ["現在 {condition} で {temperature} {unit}"]}
+  weather_day_condition: {success: ["{day} {condition}"]}
+  weather_range: {success: ["{low} から {high} {unit}"]}
+  weather_high: {success: ["最高 {high} {unit}"]}
+  weather_rain_chance: {success: ["{value}パーセントの降水確率"]}
+  weather_today: {success: ["今日"]}
+  weather_tomorrow: {success: ["明日"]}
+  weather_celsius: {success: ["摂氏"]}
+  weather_fahrenheit: {success: ["華氏"]}
+  weather_unknown: {success: ["不明"]}
+  weather_clear: {success: ["晴れ"]}
+  weather_cloudy: {success: ["曇り"]}
+  weather_severe: {success: ["悪天候"]}
+  weather_fog: {success: ["霧"]}
+  weather_hail: {success: ["雹"]}
+  weather_thunder: {success: ["雷雨"]}
+  weather_partly_cloudy: {success: ["曇り"]}
+  weather_heavy_rain: {success: ["大雨"]}
+  weather_rain: {success: ["雨"]}
+  weather_snow: {success: ["雪"]}
+  weather_sleet: {success: ["あられ"]}
+  weather_sunny: {success: ["晴れ"]}
+  weather_windy: {success: ["風が強い"]}
+  research_queued: {success: ["前の作業をまだ進めています。この件を次に予約しました。"]}
+  research_started: {success: ["調べます。完了したらご連絡します。"]}
+  satellite_announcement_queued: {success: ["発表を {target} に予約しました。"]}
+  timer_extended: {success: ["タイマー {timer_id} を {duration} 延長しました"]}
+  timer_not_found: {error: ["タイマー {timer_id} が見つかりません"]}
+  fallback_no_ai: {success: ["今、対応しているローカルコマンドのみ処理できます。"]}
+  fallback_ai_unreachable: {success: ["今、AIサーバーに接続できません。基本的なコマンドは使用できます。"]}
+  fallback_tool_unavailable: {success: ["まだそのような設定用のツールがありません。"]}
+  device_locked: {success: ["{target} をロックしました"]}
+  device_unlocked: {success: ["{target} をロック解除しました"]}
+  device_opened: {success: ["{target} を開きました"]}
+  device_closed: {success: ["{target} を閉じました"]}
+  device_stopped: {success: ["{target} を停止しました"]}
+  device_position: {success: ["{target} を {value} パーセント開き到此に設定しました"]}
+  device_fan_speed: {success: ["{target} の風量を {value} パーセントに設定しました"]}
+  device_scene: {success: ["シーン {target} を起動しました"]}
+  device_script: {success: ["{target} を実行中"]}
+  calendar_no_calendar: {success: ["Home Assistant に設定されているカレンダーはありません。"]}
+  calendar_unreachable: {success: ["カレンダーにアクセスできませんでした。"]}
+  calendar_bad_date: {success: ["日付を解析できませんでした。YYYY-MM-DD形式で指定してください。"]}
+  calendar_bad_time: {success: ["時刻を解析できませんでした。HH:MM形式で指定してください。"]}
+  calendar_bad_end_time: {success: ["終了時刻を解析できませんでした。HH:MM形式で指定してください。"]}
+  todo_added: {success: ["'{item}' をリストに追加しました"]}
+  todo_unreachable: {success: ["タスクリストにアクセスできませんでした。"]}
+  todo_empty: {success: ["リストは空です。"]}
+  todo_one: {success: ["次の項目があります。1 個: {item}。"]}
+  todo_multiple: {success: ["次の項目があります。{count} 個: {items}。"]}
+  todo_no_pending_match: {success: ["リストに '{item}' に一致する未完了の項目はありません。"]}
+  todo_not_found: {success: ["'{item}' をリストに找不到しました。"]}
+  todo_completed: {success: ["'{item}' を完了しました"]}
+  media_no_speakers: {success: ["調整するスピーカーが分かりません。"]}
+  media_invalid_volume: {success: ["その音量の割合を読み取れませんでした。"]}
+  media_no_device: {success: ["切り替えるデバイスが分かりません。"]}
+  media_volume_set: {success: ["{target} の音量を {value} に設定しました"]}
+  media_louder: {success: ["{target} を大きくしました"]}
+  media_quieter: {success: ["{target} を静かにしました"]}
+  media_source: {success: ["{target} を {source} に切り替えました"]}
+  media_paused: {success: ["{target} を一時停止しました"]}
+  media_resumed: {success: ["{target} を再開しました"]}
+  media_skipped: {success: ["{target} をスキップしました"]}
+  media_previous: {success: ["{target} を前の曲に戻しました"]}
+  media_muted: {success: ["{target} をミュートしました"]}
+  media_unmuted: {success: ["{target} のミュートを解除しました"]}
+  spotify_paused: {success: ["Spotify を一時停止しました"]}
+  spotify_resumed: {success: ["Spotify を再開しました"]}
+  spotify_skipped: {success: ["Spotify で次の曲に進みます"]}
+  spotify_previous: {success: ["Spotify で前の曲に戻ります"]}
+  spotify_no_device: {success: ["Spotify を操作できませんでした。アクティブな機器が見つかりません。"]}
+  media_no_pause: {success: ["どの再生機器を一時停止すればよいか分かりません。"]}
+  media_no_resume: {success: ["どの再生機器を再開すればよいか分かりません。"]}
+  media_no_skip: {success: ["どの再生機器を次の曲に進めばよいか分かりません。"]}
+  media_no_previous: {success: ["どの再生機器を前の曲に戻せばよいか分かりません。"]}
+  media_no_louder: {success: ["どのスピーカーを大きくすればよいか分かりません。"]}
+  media_no_quieter: {success: ["どのスピーカーを小さくすればよいか分かりません。"]}
+  media_no_mute: {success: ["どのスピーカーをミュートすればよいか分かりません。"]}
+  notes_empty: {success: ["保存されているノートはありません。"]}
+  note_not_found: {success: ["{title} に関するノートが見つかりませんでした。"]}
+  note_read_failed: {success: ["{title} のノートを読み取れませんでした。"]}
+  note_already_exists: {success: ["{title} のノートは既に存在するため、追加する内容がありませんでした。"]}
+  note_update_failed: {success: ["{title} のノートを更新できませんでした。"]}
+  note_updated: {success: ["{title} のノートに追加しました。"]}
+  note_save_failed: {success: ["{title}のメモを保存できませんでした。"]}
+  note_saved: {success: ["新しいメモ'{title}'を保存しました。"]}
+  note_append_empty: {success: ["追加するものがありませんでした。"]}
+  note_append_failed: {success: ["{title}のメモに追加できませんでした。"]}
+  note_appended: {success: ["{title}のメモに追加しました。"]}
+  daily_log_empty: {success: ["記録するものがありませんでした。"]}
+  daily_log_failed: {success: ["今日のメモを更新できませんでした。"]}
+  daily_log_saved: {success: ["今日のメモに{time}に記録しました。"]}
+  fact_empty: {success: ["記憶するものがありませんでした。"]}
+  fact_save_failed: {success: ["その事実を保存できませんでした。"]}
+  fact_saved: {success: ["承知しました、記憶しておきます。"]}
+  calculation_result: {success: ["答えは{value}です。"]}
+  calculation_divide_by_zero: {success: ["ゼロ除算は答えがありません。"]}
+  time: {success: ["現在時刻は{time}です。"]}
+  date: {success: ["今日は{date}です。"]}
+  timer_started: {success: ["{duration}のタイマーを開始しました。"]}
+  timer_cancelled: {success: ["タイマーをキャンセルしました。"]}
+  timer_completed: {success: ["タイマーが完了しました。"]}
+  timer_status: {success: ["タイマーの残り時間は {duration} です。"]}
+  timer_status_multiple: {success: ["各タイマーの残り時間は {durations} です。"]}
+  timer_none: {success: ["稼働中のタイマーはありません。"], error: ["稼働中のタイマーはありません。"]}
+  timer_ambiguous: {error: ["複数のタイマーが稼働中です。キャンセルするタイマーを指定してください。"]}
+  timer_limit: {error: ["稼働中のタイマーが多すぎます。別のタイマーを開始する前に、1つをキャンセルしてください。"]}
+  timer_too_long: {error: ["タイマーは最大7日間です。"]}
+  timer_invalid_duration: {error: ["タイマーの長さを理解できませんでした。"]}
+  light_brightness: {success: ["明るさを {value} パーセントに設定しました。"]}
+  climate_temperature: {success: ["温度を {value} 度 に設定しました。"]}
+  cover_position: {success: ["位置を {value} パーセントに設定しました。"]}
+  media_volume: {success: ["音量を {value} パーセントに設定しました。"]}
+  ha_unreachable: {error: ["Home Assistant に到達できませんでした。"]}
+  ha_timeout: {error: ["Home Assistant の応答がありませんでした。"]}
+  ha_not_configured: {error: ["Home Assistant は設定されていません。"]}
+  voice_denied: {error: ["そのデバイスは音声操作の対象外です。指示は送信されません。"]}
+  light_on: {success: ["点灯の指示を送りました。"]}
+  light_off: {success: ["消灯の指示を送りました。"]}
+  operation_failed: {error: ["すみません、できませんでした。"]}

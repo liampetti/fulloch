@@ -18,11 +18,11 @@ GROUPS = (
     "Dashboard",
     "Home Assistant",
     "Notes",
-    "Search",
+    "Information Search",
     "Thinking",
     "Finance",
     "Obsidian",
-    "Experimental",
+    "Language Learning",
 )
 
 
@@ -63,7 +63,7 @@ SCHEMA: tuple = (
         "wakeword",
         "str",
         "General",
-        "hey atticus",
+        "atticus",
         "Activation phrase (case-insensitive, multi-word ok). Also the "
         "fallback if wakeword_pattern fails to compile.",
     ),
@@ -326,8 +326,8 @@ SCHEMA: tuple = (
         "int",
         "Endpointing",
         300,
-        "Min voiced duration sent to ASR (outside the follow-up window); "
-        "filters coughs/taps. Raise to reject more noise.",
+        "Minimum voiced duration to filter coughs and taps. Follow-ups and "
+        "acoustic wake candidates awaiting ASR verification are exempt.",
         apply=HOT,
     ),
     Field(
@@ -376,6 +376,14 @@ SCHEMA: tuple = (
         "127.0.0.1",
         "Bind address. '127.0.0.1' = local only; '0.0.0.0' exposes it to "
         "your network (set a dashboard password via the setup wizard first).",
+    ),
+    Field(
+        "general",
+        "dashboard_discovery_url",
+        "str",
+        "Dashboard",
+        None,
+        "Override the automatically advertised LAN IP and port with a client-facing dashboard URL.",
     ),
     Field(
         "general",
@@ -521,13 +529,17 @@ SCHEMA: tuple = (
         "search",
         "searxng_url",
         "str",
-        "Search",
-        "http://localhost:8080/search",
-        "SearXNG search endpoint. Web search degrades gracefully without it.",
+        "Information Search",
+        None,
+        "SearXNG search endpoint. Leave blank to disable SearXNG.",
     ),
-    # --- Experimental ------------------------------------------------------
     Field(
-        "experimental", "learn_enabled", "bool", "Experimental", False,
+        "serpapi", "enabled", "bool", "Information Search", True,
+        "Use SerpApi when a key is configured. Restart required after changing this setting.",
+    ),
+    # --- Language Learning -------------------------------------------------
+    Field(
+        "language_learning", "enabled", "bool", "Language Learning", False,
         "Enable the Learn sidebar and language practice sessions. A restart is required.",
     ),
 )
@@ -547,7 +559,7 @@ def schema_as_dicts() -> list:
 
 
 # --- Wakeword presets -------------------------------------------------------
-# The bundled Hey Atticus model uses a hand-tuned ASR-tolerant regex. A custom
+# The bundled Atticus model uses a hand-tuned ASR-tolerant regex. A custom
 # free-text wakeword can optionally use a user-supplied openWakeWord model, or
 # fall back to ASR-only detection.
 @dataclass(frozen=True)
@@ -556,18 +568,23 @@ class WakewordPreset:
     label: str
     wakeword: str
     pattern: str
-    model: str = ""
-    model_options: tuple[tuple[str, str], ...] = ()
+    model: str
     recommended: bool = False
+    threshold: float = 0.5
+    smoothing_frames: int = 1
+    cooldown_ms: int = 1500
 
 
 WAKEWORD_PRESETS: tuple = (
     WakewordPreset(
-        "hey_atticus",
-        "Hey Atticus",
-        "hey atticus",
-        r"\b(?:hey|hay|hi)\W+[ao][dtl]{1,2}i?c\W*u[sz]\b",
+        "atticus",
+        "Atticus",
+        "atticus",
+        r"\b(?:[ao][dtl]{1,2}i?c\W*u[sz]|anikas|anakin|anne\s+case|addiciss)\b",
+        model="data/models/wakeword/atticus_v0.9.onnx",
         recommended=True,
+        threshold=0.875,
+        smoothing_frames=3,
     ),
     WakewordPreset(
         "alexa", "Alexa", "alexa", r"\balexa\b",
@@ -581,26 +598,19 @@ WAKEWORD_PRESETS: tuple = (
 
 
 def wakeword_presets_as_dicts() -> list:
-    wakeword_dir = Path("data/models/wakeword")
-    models = sorted(wakeword_dir.glob("hey_atticus_v*.onnx"), reverse=True)
-    model_options = tuple(
-        (str(model), f"Hey Atticus {model.stem.removeprefix('hey_atticus_')}")
-        for model in models
-    )
-    default_model = model_options[0][0] if model_options else ""
     return [
         {
             "id": p.id,
             "label": p.label,
             "wakeword": p.wakeword,
             "pattern": p.pattern,
-            "model": default_model if p.id == "hey_atticus" else p.model,
-            "model_options": [
-                {"path": path, "label": label + (" (Recommended)" if path == default_model else "")}
-                for path, label in (model_options if p.id == "hey_atticus" else p.model_options)
-            ],
+            "model": p.model,
+            "model_options": [{"path": p.model, "label": p.label + (" (Recommended)" if p.recommended else "")}],
+            "threshold": p.threshold,
+            "smoothing_frames": p.smoothing_frames,
+            "cooldown_ms": p.cooldown_ms,
             "recommended": p.recommended,
-            "license": "CC BY-NC-SA 4.0 (non-commercial)" if p.id != "hey_atticus" else "",
+            "license": "CC BY-NC-SA 4.0 (non-commercial)" if p.id in {"alexa", "hey_jarvis"} else "",
         }
         for p in WAKEWORD_PRESETS
     ]

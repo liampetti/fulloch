@@ -182,12 +182,23 @@ class TestBargeInTranscriptDispatch:
         assistant._queue_conversation_turn.assert_not_called()
 
 
+    def test_wakeword_does_not_let_side_talk_interrupt_playback(self, assistant):
+        assistant._cancel_turn = MagicMock()
+        assistant._start_turn = MagicMock()
+
+        self._run_transcript(assistant, "atticus, like growth there")
+
+        assistant._cancel_turn.assert_not_called()
+        assistant._start_turn.assert_not_called()
+
+
 class TestConversationTurnSettle:
-    def test_conversation_mode_accepts_acknowledgement_after_tts(self, assistant):
+    def test_conversation_mode_accepts_acknowledgement_after_a_question(self, assistant):
         sat = assistant.satellites["sat-a"]
         sat.turn_active = False
         sat.conversation_mode = True
         sat.last_turn_end = 0.5
+        sat.last_spoken_text = "Would you like me to save it?"
         assistant._queue_conversation_turn = MagicMock()
 
         TestBargeInTranscriptDispatch._run_transcript(assistant, "okay")
@@ -195,14 +206,15 @@ class TestConversationTurnSettle:
         assistant._queue_conversation_turn.assert_called_once()
         assert assistant._queue_conversation_turn.call_args.args[0] == "okay"
 
-    def test_conversation_mode_drops_acknowledgement_that_started_during_tts(self, assistant):
+    def test_conversation_mode_drops_acknowledgement_echo_during_tts(self, assistant):
         sat = assistant.satellites["sat-a"]
-        sat.turn_active = False
+        sat.turn_active = True
         sat.conversation_mode = True
         sat.last_turn_end = 2.0
+        sat.last_spoken_text = "okay, i'll check"
         assistant._queue_conversation_turn = MagicMock()
 
-        TestBargeInTranscriptDispatch._run_transcript(assistant, "okay")
+        TestBargeInTranscriptDispatch._run_transcript(assistant, "okay, I'll check")
 
         assistant._queue_conversation_turn.assert_not_called()
 
@@ -280,6 +292,13 @@ class TestStrictBargeVerification:
         )
 
         assert assistant._verify_strict_barge_wakeword("atticus stop", -38, -60) is True
+
+    def test_stop_as_part_of_a_request_still_requires_verification(self, assistant, monkeypatch):
+        verify = MagicMock(return_value=False)
+        monkeypatch.setattr(assistant, "_verify_bare_wakeword", verify)
+
+        assert assistant._verify_strict_barge_wakeword("atticus stop the timer", -38, -60) is False
+        verify.assert_called_once_with(-38, -60)
 
     def test_bare_name_redirect_skips_strict_verification(self, multiword_assistant, monkeypatch):
         monkeypatch.setattr(

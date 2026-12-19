@@ -361,7 +361,31 @@ grammar even if the data volume contains an older copy. A source checkout uses
 > the result locally and may attempt one repair round-trip, so tool-call errors
 > are more likely on servers without grammar support.
 
+## How requests authorize actions
+
+Personal preference questions such as “Do you like rainbows?” use a reply-only
+prompt. If the model still proposes tools, Fulloch discards the plan and gives
+it one more chance to answer directly.
+
+Before running a model-generated batch, Fulloch checks each operation against
+the user's request. One unsupported operation blocks the whole batch. A bare
+“yes” can accept an explicit proposal from the immediately preceding assistant
+message. A later model call cannot reuse a completed request to change another
+device. Read-only lookups and background research have separate rules.
+
+These checks use English request patterns. Unrecognized phrasing may require
+restating a command. The multilingual command matchers continue to handle
+their supported instructions directly. New model-selected operations need a
+request rule in `core/action_requests.py`; generic `ha_service` calls are
+blocked on this path.
+
 ## Home Assistant connection and sensors
+
+Before changing a thermostat, Fulloch reads `min_temp` and `max_temp` from
+each target in Home Assistant's configured temperature units. If any device is
+unavailable, lacks valid limits, or would be outside its range, Fulloch sends
+no temperature command to the group. After a successful service call, the
+thermostat tool checks each device's reported setpoint.
 
 In the wizard or **Settings → Home Assistant**, enter Home Assistant's LAN
 address (for example, `http://192.168.1.50:8123`) and long-lived access token.
@@ -461,7 +485,22 @@ interrupting one satellite can stop the broadcast on the others.
 
 The dashboard's **Entities** tab blocks specific entities (locks, alarms) from voice control without affecting dashboard or automation access. Changes apply immediately.
 
-> Search-by-name music queries (*"play the Beatles"*, *"play jazz in the kitchen"*, *"play music everywhere"*) need a `spotify:` block in `config.yml`, Fulloch searches Spotify directly via the Web API, then hands the resolved track/playlist off to a Home Assistant `media_player` entity to actually play. Requires a one-time manual OAuth step to get a refresh token. See the `spotify:` section in `data/config.example.yml` for the config keys and `data/credentials.json` fields. Without a `spotify:` block, there's no music search, pause/resume/skip still work through Home Assistant regardless (so they keep working for AVR/TV too).
+Search-by-name music requests require a `spotify:` block and one-time OAuth setup
+with `scripts/spotify_auth.py` (see `data/config.example.yml`). For *“shuffle the
+Best Discovers playlist”*, Fulloch checks every page of visible playlists, tries
+exact titles with and without the spoken label, then looks for a unique title
+containing all requested words. An ambiguous or missing named playlist prompts
+for clarification. Open-ended requests can also use semantic search.
+
+For default playback and transport, `spotify.device_id` can specify an exact
+Connect name or ID. Without it, Fulloch matches a Sonos `home_assistant.spotify_entity`
+to a unique Spotify speaker by room name. With no HA music player configured,
+Spotify can target the active device. [Spotify's device API](https://developer.spotify.com/documentation/web-api/reference/get-a-users-available-devices)
+may omit Sonos or mark it restricted. Keep the HA player configured for that
+case: [HA's Sonos integration](https://www.home-assistant.io/integrations/sonos/#playing-media)
+can queue the full Spotify playlist link when Spotify is linked in the Sonos app.
+Explicit room and multi-room requests use HA. Artist queues and other HA players
+use a bounded set of tracks. Stop pauses playback; it does not power off Sonos.
 
 ## Obsidian Integration
 

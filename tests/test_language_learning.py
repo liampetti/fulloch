@@ -593,6 +593,11 @@ def test_status_reports_learning_tts_support(tmp_path, monkeypatch):
     ("qwen-small", "qwen-small", {"zh", "ja", "ko", "ru"}),
     ("qwen", "pocket-tts-pytorch", {"zh", "nl"}),
     ("parakeet", "qwen", {"ru"}),
+    ("cohere", "qwen", {"zh", "ja", "ko"}),
+    ("cohere-nano", "qwen", {"zh", "ja", "ko"}),
+    ("cohere-nano-cpu", "qwen", {"zh", "ja", "ko"}),
+    ("cohere", "pocket-tts-pytorch", {"zh", "nl"}),
+    ("cohere-nano", "pocket-tts-pytorch", {"zh", "nl"}),
 ])
 def test_learning_offers_only_languages_both_backends_can_speak(tmp_path, monkeypatch, asr, tts, extra):
     client, assistant = dashboard(tmp_path, monkeypatch, tutor_response)

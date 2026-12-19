@@ -25,7 +25,7 @@ This project was developed with assistance from AI coding tools. If you don't wa
 - **Fast, responsive multilingual commands** - **[HassIL-powered](https://github.com/OHF-Voice/hassil)** language matching and local fast paths handle common commands without waiting for a language model, bringing near-instant home control to multiple languages
 - **Obsidian notes and memory** - read, write, append, and semantically search your [Obsidian](https://github.com/obsidianmd/obsidian-releases) vault by voice; remembered facts persist across restarts
 - **Live answers** - get source-aware summaries through self-hosted [SearXNG](https://github.com/searxng/searxng) and save results to your vault
-- **Spotify search** - link your Spotify account to enable semantic smart searching and play music on Home Assistant speakers
+- **Spotify** - play or shuffle named playlists, search by mood, and control Spotify Connect or Home Assistant speakers.
 - **Deliberate research and planning** - queue deeper background investigations for comparisons, academic literature, travel, and finance.
 - **Home Assistant automation** - use the HACS integration for status, mic control, proactive speech, chat, calendar announcements, and scheduled research
 

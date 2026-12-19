@@ -429,6 +429,7 @@ responses:
   spotify_playing_track: {success: ["Playing {name} by {artist}"]}
   spotify_missing_query: {success: ["Please provide either artist and song, playlist name, or a search query"]}
   spotify_play_failed: {success: ["Unable to play your request on Spotify"]}
+  spotify_shuffle_failed: {success: ["I couldn't turn on shuffle."]}
   obsidian_insert_empty: {success: ["What would you like me to insert?"]}
   obsidian_disabled: {success: ["Obsidian editing is disabled in the dashboard for safety."]}
   obsidian_insert_disconnected: {success: ["Obsidian isn't connected, so I can't insert text at its cursor."]}

@@ -427,6 +427,7 @@ responses:
   spotify_playing_track: {success: ["Воспроизвожу {name} от {artist}"]}
   spotify_missing_query: {success: ["Укажите, пожалуйста, исполнителя и трек, название плейлиста или поисковый запрос"]}
   spotify_play_failed: {success: ["Не удалось воспроизвести ваш запрос на Spotify"]}
+  spotify_shuffle_failed: {success: ["Не удалось включить воспроизведение в случайном порядке."]}
   obsidian_insert_empty: {success: ["Что хотите, чтобы я вставил?"]}
   obsidian_disabled: {success: ["Редактирование Obsidian отключено в панели управления в целях безопасности."]}
   obsidian_insert_disconnected: {success: ["Obsidian не подключён, поэтому я не могу вставить текст в его позицию курсора."]}

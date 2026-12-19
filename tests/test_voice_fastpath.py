@@ -13,6 +13,15 @@ from utils.voice_fastpath import VoiceFastPath, fastpath_pattern, load_hassil_su
 ROOT = Path(__file__).resolve().parents[1] / "data" / "intents"
 
 
+def test_older_english_pack_gets_bundled_shuffle_pattern(tmp_path):
+    (tmp_path / "en").mkdir()
+    pack = tmp_path / "en/fulloch-fastpath.yaml"
+    pack.write_text("patterns: {play: custom}\n")
+    pattern = fastpath_pattern("shuffle_playlist", directory=str(tmp_path))
+    assert pattern.fullmatch("Shuffle the Best Discovers playlist.")[1] == "the Best Discovers playlist"
+    assert fastpath_pattern("play", directory=str(tmp_path)).pattern == "custom"
+
+
 @pytest.mark.parametrize("language,clock,volume,play,query,timer", [
     ("it", "Che ore sono?", "Alza il volume", "riproduci jazz", "jazz", None),
     ("pt", "Que horas são?", "Aumenta o volume", "toca jazz", "jazz", None),

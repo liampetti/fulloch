@@ -130,10 +130,14 @@ def test_bundled_claim_cannot_replace_plain_failure(monkeypatch):
 
 def test_new_execution_tool_is_guarded_without_separate_registration(monkeypatch):
     claim = "Your requested change is in place."
-    loop, _, dispatch, _ = make_loop(monkeypatch, [{
+    # A deterministic binding authorizes this new operation. Model-selected
+    # tools without a request policy are rejected before the evidence stage.
+    emission = {
         "actions": [{"intent": "new_device_command", "args": ["lamp"]}],
         "delivery": claim, "reply": claim,
-    }], ["The device rejected the change."])
+    }
+    loop, _, dispatch, _ = make_loop(monkeypatch, [], ["The device rejected the change."])
+    monkeypatch.setattr("core.agent_loop.catchAll", lambda _: emission)
     loop.host.personality = "wry"
 
     assert loop.run("Change the setting on the lamp") == "The device rejected the change."

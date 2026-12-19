@@ -269,6 +269,7 @@ responses:
   spotify_playing_track: {success: ["Reproduciendo {name} de {artist}."]}
   spotify_missing_query: {success: ["Indica un artista y una canción, una lista o un término de búsqueda."]}
   spotify_play_failed: {success: ["No pude reproducir tu solicitud en Spotify."]}
+  spotify_shuffle_failed: {success: ["No pude activar la reproducción aleatoria."]}
   temperature_missing: {success: ["No encontré una lectura de temperatura para {target}."]}
   temperature_unreadable: {success: ["No pude leer la temperatura de {target}."]}
   temperature_current: {success: ["{target} está a {value} {unit}."]}

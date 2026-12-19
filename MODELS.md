@@ -13,6 +13,7 @@ has been independently tested in every Fulloch runtime.
 - Qwen3-ASR PyTorch: [1.7B](https://huggingface.co/Qwen/Qwen3-ASR-1.7B) and [0.6B](https://huggingface.co/Qwen/Qwen3-ASR-0.6B).
 - Qwen3-ASR ONNX: [1.7B](https://huggingface.co/andrewleech/qwen3-asr-1.7b-onnx) and [0.6B](https://huggingface.co/Daumee/Qwen3-ASR-0.6B-ONNX-CPU).
 - Qwen3-ASR GGUF: [1.7B](https://huggingface.co/cstr/qwen3-asr-1.7b-GGUF) and [0.6B](https://huggingface.co/cstr/qwen3-asr-0.6b-GGUF).
+- Cohere Transcribe 2: [2.15B](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) and [Nano 0.45B](https://huggingface.co/CohereLabs/cohere-transcribe-2.0-nano) (Apache-2.0). The Q8_0 conversions for [2B](https://huggingface.co/cstr/cohere-transcribe-2.0-GGUF) and [Nano](https://huggingface.co/cstr/cohere-transcribe-2.0-nano-GGUF) require CrispASR v0.8.58 or newer. Both images include v0.8.61.
 - Parakeet TDT 0.6B v3: [NeMo/GPU](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) and [ONNX/CPU](https://huggingface.co/istupakov/parakeet-tdt-0.6b-v3-onnx) (CC BY 4.0).
 - Orukeet 0.6B: [oruk/orukeet](https://huggingface.co/oruk/orukeet), using the pinned `orukeet-v0.1.0.nemo` checkpoint (CC BY-SA 4.0).
 - Moonshine: [Base](https://huggingface.co/UsefulSensors/moonshine-base) and [Tiny](https://huggingface.co/UsefulSensors/moonshine-tiny).
@@ -23,10 +24,26 @@ has been independently tested in every Fulloch runtime.
 | --- | --- | --- |
 | Qwen3-ASR 1.7B and 0.6B | CPU: ONNX. GPU: PyTorch or GGUF. | Arabic, Cantonese, Chinese, Czech, Danish, Dutch, English, Filipino, Finnish, French, German, Greek, Hindi, Hungarian, Indonesian, Italian, Japanese, Korean, Macedonian, Malay, Persian, Polish, Portuguese, Romanian, Russian, Spanish, Swedish, Thai, Turkish, Vietnamese. Qwen also documents [22 Chinese dialects](https://huggingface.co/Qwen/Qwen3-ASR-1.7B#released-models-description-and-download). |
 | Parakeet TDT 0.6B v3 and Orukeet 0.6B | CPU: Parakeet ONNX. GPU: both via NeMo. | Bulgarian, Croatian, Czech, Danish, Dutch, English, Estonian, Finnish, French, German, Greek, Hungarian, Italian, Latvian, Lithuanian, Maltese, Polish, Portuguese, Romanian, Russian, Slovak, Slovenian, Spanish, Swedish, Ukrainian. |
+| Cohere Transcribe 2 and Nano | GPU; Nano also on CPU (CrispASR GGUF) | Arabic, Chinese, Dutch, English, French, German, Greek, Italian, Japanese, Korean, Polish, Portuguese, Spanish, Vietnamese. |
 | Moonshine Base and Tiny | CPU | English. |
 
 `general.asr_language` in [`data/config.example.yml`](data/config.example.yml)
 is an optional language hint where the selected recognition backend supports it.
+
+Select `cohere` (2.15 GiB download, about 3 GB VRAM) or `cohere-nano`
+(0.47 GiB, about 1 GB VRAM) under Speech-to-text. For CPU-only inference
+select `cohere-nano-cpu` in either image. It reuses the Nano file, defaults
+to four threads and uses about 1 GiB RAM for the worker. Native Linux installs
+can fetch the CPU runtime with `python scripts/fetch_crispasr_tts.py --runtime-only`.
+
+Both models transcribe complete
+turns without context prompts. The larger model handles mixed-language speech better.
+For commands under four seconds, Cohere defaults to English because language
+detection is less reliable on short clips. Set `general.asr_language` to a
+supported name or code (for example, `French` or `fr`) to lock the language
+for all assistant turns. Longer turns otherwise use automatic detection.
+Learn always uses automatic detection and offers languages supported by both
+speech models. Russian is unavailable with either Cohere model.
 
 ## Wakeword
 

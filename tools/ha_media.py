@@ -10,6 +10,7 @@ from utils.response_language import response
 from utils.value_parsing import parse_percentage
 
 from . import ha_client as client
+from .tool_registry import tool
 
 logger = logging.getLogger(__name__)
 
@@ -134,27 +135,8 @@ def _media_target(entity: Optional[str], prefer_spotify: bool = True) -> Optiona
     return client._resolve_entity(target, domain="media_player")
 
 
-def _spotify_transport_fallback(action: str) -> Optional[str]:
-    """Fall back to direct Spotify Connect for a transport control when no
-    HA media_player entity resolved — e.g. a Spotify-only setup with no
-    `home_assistant:` block configured at all. Controls whatever device
-    Spotify Connect currently considers active, since there's no HA
-    area/entity to target without HA.
-
-    Only attempted if `spotify:` is actually configured — checked before
-    importing `tools.spotify` at all, so a user with neither integration
-    configured never pays for (or leaks into the tool registry) a module
-    they didn't ask for.
-
-    Spotify depends only on ha_client, so this optional import has no reverse
-    dependency on the media tools or their public entry point.
-
-    Returns None only if Spotify itself isn't usable either (not
-    configured, or no valid credentials) — callers should fall through to
-    their own HA-specific "I don't know which player" message in that
-    case. Otherwise always returns a string (success or a Spotify-specific
-    failure message), which is strictly more informative than that.
-    """
+def _spotify_transport_fallback(action: str, player=None) -> Optional[str]:
+    """Try Connect on the default music player, leaving HA available as fallback."""
     if "spotify" not in client.config:
         return None
     try:
@@ -167,7 +149,9 @@ def _spotify_transport_fallback(action: str) -> Optional[str]:
         return None
 
     try:
-        device_id = spotify_tool._get_active_device(sp)
+        device_id = spotify_tool._get_active_device(sp, player)
+        if not device_id:
+            return None if player else response("spotify_no_device")
         if action == "pause":
             sp.pause_playback(device_id=device_id)
             return response("spotify_paused")
@@ -180,88 +164,80 @@ def _spotify_transport_fallback(action: str) -> Optional[str]:
         if action == "previous":
             sp.previous_track(device_id=device_id)
             return response("spotify_previous")
-    except Exception:
+    except Exception as exc:
+        if player and getattr(exc, "http_status", None) in (403, 404):
+            return None
         logger.exception(f"Spotify Connect transport fallback failed ({action})")
         return response("spotify_no_device")
     return None
 
 
-@client.tool(
+def _transport(entity, action, service, success):
+    spotify_only = "spotify" in client.config and "home_assistant" not in client.config
+    default = client.SPOTIFY_ENTITY or client.HA_CONFIG.get("spotify_entity")
+    connect_target = (client.config.get("spotify") or {}).get("device_id")
+    if spotify_only or (not entity and connect_target and not default):
+        # A configured Connect speaker takes priority over an autodetected TV/AVR.
+        entity_id = None
+    elif not entity and default and default.startswith("media_player."):
+        entity_id = default
+    else:
+        entity_id = _media_target(entity)
+    if not entity and entity_id and entity_id in (default, client.SPOTIFY_ENTITY):
+        if result := _spotify_transport_fallback(action, entity_id):
+            return result
+    if entity_id is None:
+        result = None if entity else _spotify_transport_fallback(action)
+        return result or response(f"media_no_{action}")
+    return client._call_service(
+        "media_player", service, entity_id,
+        success_message=response(success, target=client._friendly_for(entity_id)),
+    )
+
+
+# These four controls are also available in a Spotify-only installation.
+# _media_target loads HA on demand when configured.
+_transport_tool = tool if "spotify" in client.config else client.tool
+
+
+@_transport_tool(
     name="pause",
     description="Pause playback on the active media player",
     aliases=["stop", "halt", "pause_music"],
 )
 def pause(entity: Optional[str] = None) -> str:
     """Pause a media_player entity. Defaults to Spotify, then AVR, then TV."""
-    entity_id = _media_target(entity)
-    if entity_id is None:
-        return _spotify_transport_fallback("pause") or response("media_no_pause")
-    friendly = client._friendly_for(entity_id)
-    return client._call_service(
-        "media_player",
-        "media_pause",
-        entity_id,
-        success_message=response("media_paused", target=friendly),
-    )
+    return _transport(entity, "pause", "media_pause", "media_paused")
 
 
-@client.tool(
+@_transport_tool(
     name="resume",
     description="Resume playback on the active media player",
     aliases=["unpause", "resume_music"],
 )
 def resume(entity: Optional[str] = None) -> str:
     """Resume a media_player entity. Defaults to Spotify, then AVR, then TV."""
-    entity_id = _media_target(entity)
-    if entity_id is None:
-        return _spotify_transport_fallback("resume") or response("media_no_resume")
-    friendly = client._friendly_for(entity_id)
-    return client._call_service(
-        "media_player",
-        "media_play",
-        entity_id,
-        success_message=response("media_resumed", target=friendly),
-    )
+    return _transport(entity, "resume", "media_play", "media_resumed")
 
 
-@client.tool(
+@_transport_tool(
     name="skip",
     description="Skip to the next track on the active media player",
     aliases=["next", "next_track", "skip_track"],
 )
 def skip(entity: Optional[str] = None) -> str:
     """Skip a media_player entity. Defaults to Spotify, then AVR, then TV."""
-    entity_id = _media_target(entity)
-    if entity_id is None:
-        return _spotify_transport_fallback("skip") or response("media_no_skip")
-    friendly = client._friendly_for(entity_id)
-    return client._call_service(
-        "media_player",
-        "media_next_track",
-        entity_id,
-        success_message=response("media_skipped", target=friendly),
-    )
+    return _transport(entity, "skip", "media_next_track", "media_skipped")
 
 
-@client.tool(
+@_transport_tool(
     name="previous",
     description="Go back to the previous track on the active media player",
     aliases=["previous_track", "skip_back", "last_track"],
 )
 def previous(entity: Optional[str] = None) -> str:
     """Go back a track on a media_player entity. Defaults to Spotify, then AVR, then TV."""
-    entity_id = _media_target(entity)
-    if entity_id is None:
-        return (
-            _spotify_transport_fallback("previous") or response("media_no_previous")
-        )
-    friendly = client._friendly_for(entity_id)
-    return client._call_service(
-        "media_player",
-        "media_previous_track",
-        entity_id,
-        success_message=response("media_previous", target=friendly),
-    )
+    return _transport(entity, "previous", "media_previous_track", "media_previous")
 
 
 @client.tool(

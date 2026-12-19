@@ -429,6 +429,7 @@ responses:
   spotify_playing_track: {success: ["Lecture de {name} par {artist}."]}
   spotify_missing_query: {success: ["Indiquez un artiste et un titre, une liste de lecture ou une recherche."]}
   spotify_play_failed: {success: ["Impossible de lancer votre demande sur Spotify."]}
+  spotify_shuffle_failed: {success: ["Je n'ai pas pu activer la lecture aléatoire."]}
   obsidian_insert_empty: {success: ["Que souhaitez-vous que j'insère ?"]}
   obsidian_disabled: {success: ["La modification dans Obsidian est désactivée dans le tableau de bord pour des raisons de sécurité."]}
   obsidian_insert_disconnected: {success: ["Obsidian n'est pas connecté ; je ne peux pas insérer de texte au curseur."]}

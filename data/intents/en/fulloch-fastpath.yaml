@@ -33,6 +33,7 @@ routes:
   - {extractor: deep_think, operation: deep_think}
 patterns:
   play: '^\s*(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+|will\s+you\s+|i\s+want\s+you\s+to\s+|i\s+want\s+to\s+|i\s+wanna\s+|go\s+ahead\s+and\s+)*play\s+(.+)$'
+  shuffle_playlist: '^\s*(?:(?:please|can you|could you|would you|will you)\s+)*shuffle\s+(.+?\s+playlist(?:\s+(?:(?:in|on)\s+.+?|everywhere))?)(?:\s+please)?\s*[.!?]*\s*$'
   stop: '^\s*(?:(?:please|just|okay)\s+)*(?:stop|pause|halt)\b(?:\s+(?:the\s+)?(?:music|song|playback))?(?:\s+(?:then|now|please))?\s*[.!?]*\s*$'
   skip: '^\s*skip\b'
   resume: '^\s*resume\b'

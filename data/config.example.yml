@@ -15,6 +15,7 @@ general:
   wakeword_pattern: '\b(?:[ao][dtl]{1,2}i?c\W*u[sz]|anikas|anakin|anne\s+case|addiciss)\b'  # auto-built from wakeword when blank
   intent_languages: ["en"]       # e.g. ["en", "fr", "de"]
   asr_language: null              # Optional single-language override, e.g. "French"; restart required.
+                                  # Cohere: blank uses English under 4 s, auto otherwise. Learn always uses auto.
   # Leave unset for automatic detection where the selected ASR supports it.
   # Some ASR models support only certain languages or ignore this override.
   log_level: "info"              # debug | info | warning | error
@@ -91,6 +92,9 @@ models:
 #     # orukeet                  # Orukeet Parakeet-derived 0.6B (GPU; CC BY-SA 4.0 weights)
 #     # qwen-gguf                # Qwen3 1.7B GGUF (GPU)
 #     # qwen-gguf-small          # Qwen3 0.6B GGUF (GPU)
+#     # cohere                   # Cohere Transcribe 2 2B Q8_0 GGUF (GPU; 14 languages, no Russian)
+#     # cohere-nano              # Cohere Transcribe 2 Nano 0.45B Q8_0 GGUF (GPU; same languages)
+#     # cohere-nano-cpu          # Same Nano weights and languages, CPU only (~1 GB RAM)
 #     # qwen-onnx                # Qwen3 1.7B ONNX (default CPU)
 #     # qwen-onnx-small          # Qwen3 0.6B ONNX (CPU)
 #     # parakeet-onnx             # NVIDIA Parakeet TDT 0.6B v3 ONNX (CPU; multilingual, no context bias)
@@ -223,14 +227,16 @@ thinking:
 #   # To prefer a specific sensor or group helper, label the entity
 #   # "Fulloch Preferred" in Home Assistant and assign it to an area.
 
-# === Spotify (Web API search; hands URI to HA) =============================
+# === Spotify (library search, Connect playback, Home Assistant fallback) ====
 # No spotify: block ⇒ no play_song tool. Run scripts/spotify_auth.py once for
 # the OAuth refresh token; put spotify_client_id/_secret/_refresh_token into
-# data/credentials.json.
+# data/credentials.json. Spotify Connect control requires Premium. For Sonos,
+# also link Spotify in the Sonos app and set home_assistant.spotify_entity.
+# If Spotify hides or restricts that speaker, HA can play a full playlist link.
 #
 # spotify:
 #   redirect_uri: "http://127.0.0.1:8080/callback"
-#   device_id: "Living Room"      # Spotify Connect device name; first available if unset
+#   device_id: "Living Room"      # optional exact Connect name or ID for the same speaker
 
 # === Notes (local markdown store) ===========================================
 # notes:

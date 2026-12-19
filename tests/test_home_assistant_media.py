@@ -104,6 +104,51 @@ def test_spotify_transport_fallback_returns_friendly_error_on_failure():
     ):
         result = media._spotify_transport_fallback("pause")
         assert result == "Couldn't control Spotify — no active device found."
+        sp.pause_playback.assert_not_called()
+
+
+def test_default_sonos_transport_prefers_controllable_connect_target():
+    sp = MagicMock()
+    player = "media_player.sonos_living_room"
+    with (
+        patch.object(client, "config", {"spotify": {}, "home_assistant": {}}),
+        patch.object(client, "SPOTIFY_ENTITY", player),
+        patch.object(media, "_media_target", return_value=player),
+        patch.object(client, "_call_service", return_value="paused via HA") as service,
+        patch("tools.spotify._get_client", return_value=sp),
+        patch("tools.spotify._get_active_device", side_effect=["speaker", None]) as select,
+    ):
+        assert media.pause() == "Spotify paused"
+        select.assert_called_once_with(sp, player)
+        sp.pause_playback.assert_called_once_with(device_id="speaker")
+        service.assert_not_called()
+        assert media.pause() == "paused via HA"
+        assert service.call_args.args == ("media_player", "media_pause", player)
+
+
+def test_spotify_only_transport_does_not_need_ha_or_redirect_explicit_rooms(monkeypatch):
+    monkeypatch.setattr(client, "config", {"spotify": {}})
+    with (
+        patch.object(media, "_media_target") as target,
+        patch.object(media, "_spotify_transport_fallback", return_value="Spotify paused") as connect,
+    ):
+        assert media.pause() == "Spotify paused"
+        assert media.pause("office") == "I don't know which player to pause."
+        connect.assert_called_once_with("pause")
+        target.assert_not_called()
+
+
+def test_configured_connect_transport_never_falls_through_to_an_unrelated_avr(monkeypatch):
+    monkeypatch.setattr(client, "config", {"spotify": {"device_id": "Living Room"}, "home_assistant": {}})
+    monkeypatch.setattr(client, "SPOTIFY_ENTITY", None)
+    monkeypatch.setattr(client, "AVR_ENTITY", "media_player.receiver")
+    with (
+        patch.object(client, "_call_service") as service,
+        patch.object(media, "_spotify_transport_fallback", return_value="no active device") as connect,
+    ):
+        assert media.skip() == "no active device"
+        connect.assert_called_once_with("skip")
+        service.assert_not_called()
 
 
 def test_pause_falls_back_to_spotify_when_no_ha_target_resolves():

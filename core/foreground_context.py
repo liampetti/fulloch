@@ -10,8 +10,30 @@ import re
 _SOCIAL_TURN = re.compile(
     r"\s*(?:hello|hi|hey|good (?:morning|afternoon|evening)|"
     r"how are you(?: doing)?|thanks(?: a lot)?|thank you(?: very much)?|"
+    r"(?:(?:please|can you|could you) )?play (?:a game|chess|cards)(?: with me)?|"
     r"(?:please )?tell me a joke)\s*[.!?]*\s*", re.I,
 )
+_PREFERENCE_QUESTION = re.compile(
+    r"\s*(?:(?:what(?:['’]s| is)|what are) your favou?rite|"
+    r"do you (?:like|love|enjoy|prefer)|how do you feel about|what do you think of)"
+    r"\s+[^.!?;\n]+[.!?]*\s*", re.I,
+)
+_ADDITIONAL_REQUEST = re.compile(
+    r"(?:[,;]|\b(?:and|then|also|but)\b)\s*(?:please |can you |could you |would you )?"
+    r"(?:play|shuffle|put on|turn|switch|set|start|stop|pause|resume|open|close|lock|unlock|"
+    r"dim|change|tell|send|save|write|add|remember|look|search|find|check|research)\b", re.I,
+)
+
+
+def preference_question(prompt: str) -> bool:
+    """A fresh personal question can follow an unrelated assistant question."""
+    return bool(_PREFERENCE_QUESTION.fullmatch(prompt) and not _ADDITIONAL_REQUEST.search(prompt))
+
+
+def social_turn(prompt: str) -> bool:
+    return bool(_SOCIAL_TURN.fullmatch(prompt) or preference_question(prompt))
+
+
 _RESEARCH_TURN = re.compile(
     r"^\s*(?:yes[,\s]+)?(?:(?:please|can you|could you|would you|"
     r"i want you to|i(?:['’]d| would) like you to)\s+)*"
@@ -88,7 +110,7 @@ _RESEARCH_DECLINE = re.compile(
 )
 _MIXED_ACTION = re.compile(
     r"\b(?:save|write|append|remember|remind|schedule|book|buy|order|delete|"
-    r"send|announce|play|pause|stop|resume|turn|switch|dim|set|lock|unlock|"
+    r"send|announce|play|shuffle|pause|stop|resume|turn|switch|dim|set|lock|unlock|"
     r"open|close|cancel|tell|calendar|timer|todo)\b", re.I,
 )
 _RESEARCH_FOLLOW_UP = re.compile(
@@ -163,7 +185,7 @@ def contextual_research_task(user_prompt: str, history: list[dict], clarificatio
             continue
         if is_research_approval(topic) or _RESEARCH_DECLINE.match(topic):
             break
-        if requests_research(topic) or (len(topic.split()) >= 3 and not _SOCIAL_TURN.fullmatch(topic)):
+        if requests_research(topic) or (len(topic.split()) >= 3 and not social_turn(topic)):
             return topic
         break
     return None
@@ -181,6 +203,8 @@ def select_prompt_profile(user_prompt: str, history: list[dict], *, plan_active:
     """
     if plan_active:
         return "full"
+    if preference_question(user_prompt):
+        return "conversation"
     # The current user message has already been appended by AgentLoop.
     prior = history[:-1] if history and history[-1].get("role") == "user" else history
     if prior:

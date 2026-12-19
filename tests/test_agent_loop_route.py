@@ -395,7 +395,7 @@ def test_translation_of_action_preserves_actual_outcome_without_repeat(monkeypat
         _note_llm_remote_status=lambda *a: None, _generate_with_context_recovery=generate,
         _record_spoken=lambda _: None,
     )
-    result = al.AgentLoop(host, source="text").run("turn on the lights and answer in French")
+    result = al.AgentLoop(host, source="text").run("turn on the kitchen lights and answer in French")
     assert observation in result
     assert "couldn't provide" in result
     dispatch.assert_called_once_with(action)
@@ -420,7 +420,7 @@ def test_translation_does_not_replace_reactive_action_failure_with_model_claim(m
         _note_llm_remote_status=lambda *a: None, _play_random_ack=lambda *a, **k: None,
         _generate_with_context_recovery=generate, _record_spoken=lambda _: None,
     )
-    result = al.AgentLoop(host, source="text").run("turn on the lights and answer in French")
+    result = al.AgentLoop(host, source="text").run("turn on the kitchen lights and answer in French")
     assert "The light was not found" in result
     assert "La lumière est allumée" not in result
     assert "couldn't provide" in result

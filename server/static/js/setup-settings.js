@@ -61,12 +61,13 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     config.appendChild(section('General', 'Home Assistant languages and notes storage. Other tuning remains in config.yml.',
       `<label>Home Assistant intent languages ${info('Choose the languages used to match Home Assistant commands. Your speech recognition and spoken response languages depend on your speech models. New language tables are downloaded once; changes save immediately.')}</label>
       <div id="settings-intent-languages"></div><p id="intent-language-status" class="help" role="status" aria-live="polite"></p>` +
-      input('general.asr_language', 'Speech recognition language override', 'Leave blank for automatic detection where supported. Enter a single language name, such as French, only if your ASR backend supports it. Independent of intent languages; restart required.') +
+      input('general.asr_language', 'Speech recognition language override', 'Leave blank for automatic detection where supported. Cohere defaults to English for commands under four seconds. Enter a supported language such as French to override. Independent of intent languages; restart required.') +
       input('notes.path', 'Notes directory', 'A directory on the Fulloch host/container for Markdown notes. It does not need to be an Obsidian vault.')));
     const asr = optsFor('asr'), tts = optsFor('tts');
     config.appendChild(section('Audio Models', 'Speech-to-text and text-to-speech models available in this image. Model changes require a restart; downloaded files are reused.', `
       <label for="sm-asr">Speech-to-text ${info('Transcribes your voice. Moonshine Base/Tiny run on CPU. The CPU image never offers GPU-only backends.')}</label>
-      <select id="sm-asr">${!asr.some(b => b.backend === backend('asr')) ? preservedOption : ''}${options(asr, backend('asr'))}</select>
+      <select id="sm-asr" aria-describedby="asr-details">${!asr.some(b => b.backend === backend('asr')) ? preservedOption : ''}${options(asr, backend('asr'))}</select>
+      <div id="asr-details" class="help" aria-live="polite"></div>
       <label for="sm-tts">Text-to-speech ${info('Kokoro has built-in voices. Qwen and Pocket support reference-audio voice cloning.')}</label>
       <select id="sm-tts">${!tts.some(b => b.backend === backend('tts')) ? preservedOption : ''}${options(tts, backend('tts'))}</select><div id="model-access"></div>`));
     config.appendChild(section('AI & Model Priority', 'Drag to reorder or use the arrows. Save and restart to apply changes.',
@@ -230,6 +231,12 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
   }
 
   function refreshAccess() {
+    const asr = optsFor('asr').find(item => item.backend === backend('asr'));
+    $('asr-details').innerHTML = [
+      asr?.vram_gb && `<span class="badge ok">~${esc(asr.vram_gb)} GB VRAM</span>`,
+      asr?.download_size_gb && `~${esc(asr.download_size_gb)} GB download`,
+      asr?.notes && esc(asr.notes),
+    ].filter(Boolean).join(' · ');
     $('model-access').innerHTML = gatedNotice(state.schema, { asr: models.asr, tts: models.tts });
     $('ai-access').innerHTML = gatedNotice(state.schema, { llm: models.llm });
     const tier = offeredTiers(state.schema).find(t => t.id === selectedTier);

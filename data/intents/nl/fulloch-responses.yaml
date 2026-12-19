@@ -427,6 +427,7 @@ responses:
   spotify_playing_track: {success: ["{name} van {artist} aan het afspelen"]}
   spotify_missing_query: {success: ["Geef alstublieft artiest en nummer, afspeellijstnaam of een zoekopdracht op"]}
   spotify_play_failed: {success: ["Kan je verzoek niet afspelen op Spotify"]}
+  spotify_shuffle_failed: {success: ["Ik kon de willekeurige afspeelvolgorde niet inschakelen."]}
   obsidian_insert_empty: {success: ["Wat zou je dat ik zou moeten invoegen?"]}
   obsidian_disabled: {success: ["Obsidian-bewerking is uitgeschakeld in het dashboard om veiligheidsredenen."]}
   obsidian_insert_disconnected: {success: ["Obsidian is niet verbonden, dus ik kan geen tekst op de cursor invoegen."]}

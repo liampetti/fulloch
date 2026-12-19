@@ -427,6 +427,7 @@ responses:
   spotify_playing_track: {success: ["{artist}의 '{name}'을(를) 재생 중입니다."]}
   spotify_missing_query: {success: ["아티스트와 곡, 재생목록 이름 또는 검색어를 입력해 주세요."]}
   spotify_play_failed: {success: ["요청을 Spotify에서 재생할 수 없습니다."]}
+  spotify_shuffle_failed: {success: ["셔플 재생을 켤 수 없었습니다."]}
   obsidian_insert_empty: {success: ["무엇을 삽입해드릴까요?"]}
   obsidian_disabled: {success: ["안전상 대시보드에서 Obsidian 편집이 비활성화되어 있습니다."]}
   obsidian_insert_disconnected: {success: ["Obsidian이 연결되어 있지 않아 커서 위치에 텍스트를 삽입할 수 없습니다."]}

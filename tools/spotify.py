@@ -1,21 +1,9 @@
 """Spotify music control via the direct Spotify Web API (spotipy).
 
-Loaded when the `spotify:` block is present in config.yml. This module's job
-is purely search: it resolves a spoken artist/song/playlist request to a
-Spotify URI. It is the sole `play_song` implementation (HA's old SpotifyPlus-
-based fallback has been removed — its search never reliably worked either).
-
-Playback dispatch hands the resolved URI to Home Assistant's
-`media_player.play_media` service rather than Spotify Connect
-(`sp.start_playback`) — Spotify Connect can't reliably target devices like
-Sonos, which register as restricted/id-less and are omitted from
-`sp.devices()` entirely, while HA already controls them correctly. This
-module imports `tools.ha_client` to share HA's area resolution, cache and
-service calls. That client has no dependency on Spotify or the HA tool modules.
-`tools.ha_media` owns pause/resume/skip/previous (also routed to AVR/TV), with
-public exports in `tools.home_assistant`. Its optional Connect fallback imports
-Spotify locally when no HA player resolves and Spotify is configured. This
-keeps Spotify's search and HA's transport on a one-way dependency chain.
+Loaded when the `spotify:` block is present in config.yml. Prefer a matching
+controllable Spotify Connect device. Sonos players can be absent or restricted
+in the Web API; Home Assistant's Sonos integration can queue the full Spotify
+playlist via a share link in that case. HA also handles multi-room requests.
 
 Auth is a one-time manual step (no in-app OAuth callback): create a Spotify
 app at https://developer.spotify.com/dashboard, then run
@@ -31,6 +19,7 @@ degrades to a no-op (not an error) against a stale token in the meantime.
 
 import difflib
 import logging
+import random
 import re
 import threading
 import time
@@ -38,6 +27,7 @@ from typing import Optional
 from urllib.parse import unquote
 
 import spotipy
+from spotipy.cache_handler import MemoryCacheHandler
 from spotipy.oauth2 import SpotifyOAuth
 
 import tools.ha_client as ha
@@ -49,23 +39,21 @@ from .tool_registry import tool
 
 logger = logging.getLogger(__name__)
 
-SPOTIFY_CONFIG = config.get("spotify", {})
+SPOTIFY_CONFIG = config.get("spotify") or {}
 REDIRECT_URI = SPOTIFY_CONFIG.get("redirect_uri", "http://127.0.0.1:8080/callback")
 DEVICE_NAME = SPOTIFY_CONFIG.get("device_id")
 
 # Fixed phrasings that mean "every media player", not a specific room/device.
 _EVERYWHERE_PHRASES = ("everywhere", "all", "every room", "every speaker")
 _GENERIC_MUSIC = re.compile(r"\s*(?:(?:some|the)\s+)?music\s*(?:on spotify)?\s*[.!?]*", re.I)
+_PLAYLIST_DESTINATION = re.compile(
+    r"(.+\bplaylist)\s+(?:(?:in|on)\s+(?:the\s+)?(.+?)|(everywhere))(?:\s+please)?[.!?]*\s*$", re.I,
+)
 
 SCOPE = (
     "user-read-playback-state user-modify-playback-state user-read-currently-playing user-top-read"
 )
-SIMILARITY_THRESHOLD = 0.6  # How similar a user query is to a playlist, track or album
-
-# Sonos (via HA) can't play a Spotify playlist/artist context in one call —
-# SetAVTransportURI only accepts a single playable item, not a collection —
-# so we resolve a bounded batch of individual track URIs and queue them via
-# repeated HA media_player.play_media calls (first REPLACE, rest ADD) instead.
+# Bound the per-track fallback for artists and players without share-link support.
 MAX_QUEUE_TRACKS = 20
 
 _client: Optional[spotipy.Spotify] = None
@@ -261,21 +249,63 @@ def _best_artist(artists: list, query: Optional[str]) -> Optional[dict]:
     return max(contenders, key=lambda a: a.get("popularity", 0))
 
 
-# Cosine-similarity floor for a semantic playlist match. Deliberately
-# higher-bar than MATCH_CONFIDENCE_FLOOR/SIMILARITY_THRESHOLD — embedding
-# similarity is a fuzzier signal than exact text/API matching, and this is
-# already a last-resort fallback (tries after literal playlist matching and
-# artist resolution have both failed), so a false positive here means
-# playing an unrelated playlist outright rather than just a slightly-off
-# search result.
+def _user_playlists(sp):
+    """Rank only after scanning every page; a later exact match beats any partial."""
+    page = sp.current_user_playlists(limit=50)
+    playlists = {}
+    while page:
+        for item in page["items"]:
+            if item and item.get("name") and item.get("uri"):
+                playlists[item["uri"]] = item
+        if not page.get("next"):
+            break
+        page = sp.next(page)
+    return list(playlists.values())
+
+
+def _words(text):
+    # Keep years and parenthetical qualifiers that identify distinct playlists.
+    return re.findall(r"[^\W_]+", text.casefold())
+
+
+def _playlist_label(words):
+    return bool(words and (words[0] == "playlist" or words[-1] == "playlist"))
+
+
+def _match_playlist(query, playlists):
+    """Return a unique title match and whether the request is playlist-specific."""
+    words = _words(query)
+    explicit = _playlist_label(words)
+    titles = [(_words(pl["name"]), pl) for pl in playlists]
+    variants = [words]
+    if explicit:
+        name = words[:-1] if words[-1] == "playlist" else words[1:]
+        variants.append(name)
+    name = variants[-1]
+    if name and name[0] in ("the", "my"):
+        variants.append(name[1:])
+
+    # Try the literal title first: "playlist" can be part of its actual name.
+    for variant in variants:
+        exact = [pl for title, pl in titles if variant and title == variant]
+        if exact:
+            return (exact[0] if len(exact) == 1 else None), True
+
+    wanted = set(variants[-1])
+    matches = [pl for title, pl in titles if wanted and wanted.issubset(title)]
+    if len(matches) == 1:
+        return matches[0], True
+    return None, explicit or bool(matches)
+
+
+# Cosine-similarity floor for open-ended mood/genre requests.
 SEMANTIC_PLAYLIST_THRESHOLD = 0.45
 
 
 def _best_semantic_playlist(query: Optional[str], playlists: list) -> Optional[dict]:
     """Semantic fallback for mood/genre playlist requests with no lexical
     overlap to any playlist name — "something for cooking" matching a
-    playlist named "Kitchen Bangers" — which tier 1's `_title_similarity`
-    (near-exact/contained wording only) can never catch. Reuses the shared
+    playlist named "Kitchen Bangers". Reuses the shared
     BGE model the `notes` tool already loads for semantic note search (see
     core/embeddings.py) instead of a second resident copy.
 
@@ -348,6 +378,7 @@ def _get_client() -> Optional[spotipy.Spotify]:
             redirect_uri=REDIRECT_URI,
             scope=SCOPE,
             open_browser=False,
+            cache_handler=MemoryCacheHandler(),
         )
         token_info = oauth.refresh_access_token(refresh_token)
         _client = spotipy.Spotify(auth=token_info["access_token"])
@@ -359,26 +390,41 @@ def _get_client() -> Optional[spotipy.Spotify]:
         return None
 
 
-def _get_active_device(sp: spotipy.Spotify) -> Optional[str]:
-    """Return the configured device's id, or the first available device."""
-    devices = sp.devices().get("devices", [])
-    if not devices:
+def _sonos_player(entity_id):
+    return "sonos" in _words(entity_id) or "sonos" in _words(ha._friendly_for(entity_id))
+
+
+def _get_active_device(sp: spotipy.Spotify, player=None) -> Optional[str]:
+    """Match one controllable destination. Never substitute the first device."""
+    # An unavailable HA server must not redirect a Sonos request to an active phone.
+    player = player or ha.HA_CONFIG.get("spotify_entity")
+    if player and (player in ha.get_denylist() or (not DEVICE_NAME and not _sonos_player(player))):
+        return None
+    try:
+        devices = sp.devices().get("devices", [])
+    except Exception:
+        logger.info("Spotify Connect discovery unavailable", exc_info=True)
         return None
     if DEVICE_NAME:
-        for device in devices:
-            if device.get("name") == DEVICE_NAME:
-                return device["id"]
-    return devices[0]["id"]
+        matches = [
+            d for d in devices
+            if d.get("id") == DEVICE_NAME or (d.get("name") or "").casefold() == DEVICE_NAME.casefold()
+        ]
+    elif player:
+        # Sonos may advertise just the room, e.g. media_player.sonos_living_room_sonos.
+        def room(text):
+            return [word for word in _words(text) if word != "sonos"]
 
-
-def _pause(sp: spotipy.Spotify) -> None:
-    """Pause playback if currently playing (best-effort, ignores errors)."""
-    try:
-        playback = sp.current_playback()
-        if playback and playback.get("is_playing"):
-            sp.pause_playback()
-    except Exception:
-        logger.exception("Spotify pause-before-play failed")
+        names = list(filter(None, (room(player.split(".")[-1]), room(ha._friendly_for(player)))))
+        matches = [
+            d for d in devices
+            if (d.get("type") or "").lower() == "speaker" and room(d.get("name") or "") in names
+        ]
+    else:
+        matches = [d for d in devices if d.get("is_active")]
+    if len(matches) == 1 and not matches[0].get("is_restricted"):
+        return matches[0].get("id") or None
+    return None
 
 
 def _resolve_media_targets(entity: Optional[str]) -> Optional[list]:
@@ -389,11 +435,18 @@ def _resolve_media_targets(entity: Optional[str]) -> Optional[list]:
          deny-listed ones excluded.
       2. `entity` names a room -> that area's media_player entities (via HA's
          own area-resolution, `ha._resolve_area` + `ha._area_entities`).
-      3. Neither -> the single default configured at `home_assistant.spotify_entity`
+      3. No destination -> the single default configured at `home_assistant.spotify_entity`
          (`ha.SPOTIFY_ENTITY` — the same entity pause/resume/skip target).
 
-    Returns None if nothing resolves (caller falls back to Spotify Connect).
+    An unresolved explicit destination must not redirect to the default player.
     """
+    if not entity:
+        # Direct entity IDs need no HA discovery before trying Spotify Connect.
+        default = ha.SPOTIFY_ENTITY or ha.HA_CONFIG.get("spotify_entity")
+        if default and default.startswith("media_player."):
+            return [default]
+        if not default:
+            return None
     ha._ensure_loaded()
 
     if entity and entity.strip().lower() in _EVERYWHERE_PHRASES:
@@ -413,8 +466,14 @@ def _resolve_media_targets(entity: Optional[str]) -> Optional[list]:
                 for eid in ha._area_entities(area_id)
                 if eid.startswith("media_player.") and eid not in ha._DENIED_ENTITIES
             ]
-            if players:
-                return players
+            return players or None
+        player = ha._resolve_entity(entity, domain="media_player")
+        known = player in ha._ENTITY_ALIASES.values() or any(
+            player in bucket for bucket in ha._ENTITY_ALIASES_MULTI.values()
+        )
+        if known and player.startswith("media_player."):
+            return [player]
+        return None
 
     if ha.SPOTIFY_ENTITY:
         return [ha.SPOTIFY_ENTITY]
@@ -429,8 +488,8 @@ def _dispatch_via_ha(
 ) -> Optional[str]:
     """Hand playback off to Home Assistant for the resolved target entity/entities.
 
-    Returns None immediately if `entity_ids` is falsy (caller falls back to
-    Spotify Connect). Otherwise reuses HA's own `_call_service` — already
+    Returns None immediately if `entity_ids` is falsy.
+    Otherwise reuses HA's own `_call_service` — already
     TTS-friendly on every path (unreachable HA, HTTP error, success) — and
     returns its message directly, whatever it is. Once an HA target resolved,
     that's the answer; there's no silent fallback to a different Spotify
@@ -545,24 +604,80 @@ def _playing_track(sp, *, entity_ids=None, device_id=None, expected_track=None, 
     return None
 
 
-def _play_context(sp, entity_ids, success_message, context_uri, track_uris) -> str:
-    result = _dispatch_queue_via_ha(entity_ids, success_message, track_uris)
-    if result is None:
-        _pause(sp)
-        device_id = _get_active_device(sp)
-        sp.start_playback(device_id=device_id, context_uri=context_uri)
-        track = _playing_track(sp, device_id=device_id, context_uri=context_uri)
-    elif result == success_message and track_uris:
-        track = _playing_track(sp, entity_ids=entity_ids, expected_track=track_uris[0])
-    else:
+def _play(sp, entity_ids, message, uri=None, *, explicit_target=False, shuffle=False):
+    """Start a track/context or resume. Only the default target uses Connect."""
+    is_track = bool(uri and uri.startswith("spotify:track:"))
+    device_id = None
+    if not explicit_target:
+        if not entity_ids:
+            device_id = _get_active_device(sp)
+        elif len(entity_ids) == 1:
+            device_id = _get_active_device(sp, entity_ids[0])
+    if device_id:
+        params = {}
+        if uri:
+            params = {"uris": [uri]} if is_track else {"context_uri": uri}
+        try:
+            sp.start_playback(device_id=device_id, **params)
+        except spotipy.SpotifyException as exc:
+            if exc.http_status not in (403, 404) or not entity_ids:
+                raise
+            logger.info("Spotify rejected Connect playback (%s); trying HA", exc.http_status)
+        else:
+            logger.info("Started Spotify Connect playback: %s", uri or "resume")
+            if shuffle:
+                try:
+                    sp.shuffle(True, device_id=device_id)
+                except Exception:
+                    # Playback already started; never replay it on the HA fallback.
+                    logger.warning("Spotify started playback but could not enable shuffle", exc_info=True)
+                    return f"{message.rstrip('.')}. {response('spotify_shuffle_failed')}"
+            if is_track:
+                return message
+            track = _playing_track(sp, device_id=device_id, context_uri=uri)
+            if not uri:
+                return track or message
+            return f"{message.rstrip('.')}. {track}" if track else message
+
+    if not entity_ids:
+        return response("spotify_no_device")
+    if not uri or is_track:
+        result = _dispatch_via_ha(entity_ids, message, uri, "music")
+        if not uri and result == message:
+            return _playing_track(sp, entity_ids=entity_ids) or result
         return result
-    return f"{success_message.rstrip('.')}. {track}" if track else success_message
+
+    playlist = uri.startswith("spotify:playlist:")
+    if playlist and all(_sonos_player(eid) for eid in entity_ids):
+        # The Sonos integration recognizes share links and replaces the queue
+        # in one request. Don't announce stale track metadata from the old queue.
+        link = "https://open.spotify.com/playlist/" + uri.split(":")[-1]
+        logger.info("Sending Spotify playlist to Sonos via HA: %s", uri)
+        result = _dispatch_via_ha(entity_ids, message, link, "playlist")
+        if result == message and shuffle:
+            shuffled = ha._call_service(
+                "media_player", "shuffle_set", entity_ids, {"shuffle": True}, success_message=message,
+            )
+            if shuffled != message:
+                return f"{message.rstrip('.')}. {response('spotify_shuffle_failed')}"
+        return result
+
+    tracks = _playlist_track_uris(sp, uri) if playlist else _artist_top_track_uris(sp, uri)
+    if not tracks:
+        return response("spotify_play_failed")
+    if shuffle:
+        random.shuffle(tracks)
+    result = _dispatch_queue_via_ha(entity_ids, message, tracks)
+    if result != message:
+        return result
+    track = _playing_track(sp, entity_ids=entity_ids, expected_track=tracks[0])
+    return f"{message.rstrip('.')}. {track}" if track else result
 
 
 @tool(
     name="play_song",
     description=(
-        "Play a song by artist and title, an artist (their top tracks, "
+        "Play or shuffle a named playlist, play a song by artist and title, an artist (their top tracks, "
         "continuing into Spotify's own autoplay), or search by query. "
         "Optionally target a room/device by name, or 'everywhere' for every "
         "media player."
@@ -573,6 +688,7 @@ def play_song(
     artist_query: Optional[str] = None,
     song: Optional[str] = None,
     entity: Optional[str] = None,
+    shuffle: bool = False,
 ) -> str:
     """Play a song or playlist on Spotify, prioritizing the user's playlist
     names, then (if no song was given) the artist's own Spotify context —
@@ -587,48 +703,43 @@ def play_song(
         entity: Optional room or device name to target (e.g. 'kitchen'), or
             'everywhere' to play on every media player. Defaults to the
             configured home_assistant.spotify_entity.
+        shuffle: Enable shuffle for a named playlist.
     """
     sp = _get_client()
     if sp is None:
         return "Reactive question: " + response("spotify_unconfigured")
 
-    entity_ids = _resolve_media_targets(entity)
+    def play(message, uri=None):
+        entity_ids = _resolve_media_targets(entity)
+        return _play(sp, entity_ids, message, uri, explicit_target=bool(entity), shuffle=shuffle)
 
     try:
-        if artist_query and re.search(r"\s+by\s+", artist_query):
-            parts = artist_query.split(" by ")
-            if len(parts) == 2:
-                artist_query, song = parts[1].strip(), parts[0].strip()
+        if song is None and not shuffle and (artist_query is None or _GENERIC_MUSIC.fullmatch(artist_query)):
+            return play(response("spotify_playing_music"))
 
-        if song is None and (artist_query is None or _GENERIC_MUSIC.fullmatch(artist_query)):
-            success_message = response("spotify_playing_music")
-            result = _dispatch_via_ha(entity_ids, success_message)
-            if result:
-                if result == success_message:
-                    return _playing_track(sp, entity_ids=entity_ids) or result
-                return result
-            _pause(sp)
-            device_id = _get_active_device(sp)
-            sp.start_playback(device_id=device_id)
-            return _playing_track(sp, device_id=device_id) or success_message
-
-        playlists = sp.current_user_playlists(limit=50)["items"]
-
-        # 1. Check if query closely matches a playlist name. Uses the same
-        # normalized/substring-aware scorer as track matching (below)
-        # instead of raw difflib.get_close_matches, which had no case
-        # normalization and no preference for an exact/contained match over
-        # a merely-similar one — e.g. "best discovers" (exact) losing out
-        # to "2020 discovers" (partial) purely on character-level ratio.
-        best_score, best_playlist = max(
-            ((_title_similarity(artist_query, pl["name"]), pl) for pl in playlists),
-            key=lambda pair: pair[0],
-            default=(0.0, None),
-        )
-        if best_playlist is not None and best_score >= SIMILARITY_THRESHOLD:
-            success_message = response("spotify_playing_playlist", name=best_playlist["name"])
-            track_uris = _playlist_track_uris(sp, best_playlist["uri"])
-            return _play_context(sp, entity_ids, success_message, best_playlist["uri"], track_uris)
+        if not artist_query or (shuffle and song):
+            return response("spotify_missing_query")
+        if song is None:
+            # The English play route puts the full spoken query in one argument.
+            # A named destination must never be fed to the mood search.
+            destination = _PLAYLIST_DESTINATION.fullmatch(artist_query)
+            if destination:
+                artist_query, room, everywhere = destination.groups()
+                if not entity and (room or everywhere).casefold() != "spotify":
+                    entity = room or everywhere
+            artist_query = re.sub(r"(\bplaylist)\s+please[.!?]*\s*$", r"\1", artist_query, flags=re.I)
+            if not shuffle and not _playlist_label(_words(artist_query)):
+                parts = artist_query.split(" by ")
+                if len(parts) == 2:
+                    artist_query, song = parts[1].strip(), parts[0].strip()
+        if song is None:
+            playlists = _user_playlists(sp)
+            best_playlist, clarify = _match_playlist(artist_query, playlists)
+            if best_playlist:
+                return play(response("spotify_playing_playlist", name=best_playlist["name"]), best_playlist["uri"])
+            if clarify or shuffle:
+                return ("Reactive question: " + response("spotify_no_match", query=repr(artist_query))
+                        + " Ask the user for the exact playlist name.")
 
         _refresh_top_affinity(sp)
 
@@ -648,19 +759,14 @@ def play_song(
             artist = _best_artist(artists, artist_query)
             if artist is not None:
                 success_message = response("spotify_playing_artist", name=artist["name"])
-                track_uris = _artist_top_track_uris(sp, artist["uri"])
-                return _play_context(sp, entity_ids, success_message, artist["uri"], track_uris)
+                return play(success_message, artist["uri"])
 
             # 2b. Mood/genre request with no lexical overlap to a playlist
-            # name ("something for cooking" -> "Kitchen Bangers") — tier 1
-            # above only catches near-exact/contained wording. Semantic
-            # fallback, tried only after literal matching and artist
-            # resolution both failed (see `_best_semantic_playlist`).
+            # name ("something for cooking" -> "Kitchen Bangers").
             semantic_playlist = _best_semantic_playlist(artist_query, playlists)
             if semantic_playlist is not None:
                 success_message = response("spotify_playing_playlist", name=semantic_playlist["name"])
-                track_uris = _playlist_track_uris(sp, semantic_playlist["uri"])
-                return _play_context(sp, entity_ids, success_message, semantic_playlist["uri"], track_uris)
+                return play(success_message, semantic_playlist["uri"])
 
         # 3. General search, fetching a batch of candidates and reranking
         # them rather than trusting Spotify's own (personalization-weighted)
@@ -671,7 +777,7 @@ def play_song(
         # playlist contents. When both artist and song are given, the
         # strict field-filtered query is tried first and only falls back
         # to a freeform query if it comes up empty.
-        if artist_query and song:
+        if song:
             # Try the strict field filter first — it's precise when both
             # names are right, but ASR mangling either one can make it
             # return nothing even though a looser query would find the
@@ -682,11 +788,9 @@ def play_song(
             if not tracks:
                 results = sp.search(q=f"{artist_query} {song}", type="track", limit=10)
                 tracks = results.get("tracks", {}).get("items", [])
-        elif artist_query:
+        else:
             results = sp.search(q=artist_query, type="track", limit=10)
             tracks = results.get("tracks", {}).get("items", [])
-        else:
-            return response("spotify_missing_query")
 
         track = _best_track(tracks, artist_query, song)
         if track is None:
@@ -698,12 +802,7 @@ def play_song(
             return "Reactive question: " + response("spotify_no_match", query=repr(query_desc)) + " Ask the user to confirm the artist and song, or try different wording."
 
         success_message = response("spotify_playing_track", name=track["name"], artist=track["artists"][0]["name"])
-        result = _dispatch_via_ha(entity_ids, success_message, track["uri"], "music")
-        if result:
-            return result
-        _pause(sp)
-        sp.start_playback(device_id=_get_active_device(sp), uris=[track["uri"]])
-        return success_message
+        return play(success_message, track["uri"])
     except Exception:
         logger.exception("Spotify play_song failed")
         return response("spotify_play_failed")

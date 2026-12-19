@@ -47,6 +47,7 @@ from .action_evidence import (
     claims_research_execution,
     without_execution_claims,
 )
+from .action_requests import unrequested_action
 from .agent_emission import normalize_emission, parse_model_emission, should_style_satellite_message
 from .agent_follow_up import (
     ReportRoute,
@@ -66,6 +67,7 @@ from .foreground_context import (
     requests_research,
     research_uses_conversation,
     select_prompt_profile,
+    social_turn,
 )
 from .live_fact_guard import date_time_conflict, live_fact_requirement, memory_framed
 from .research_task import (
@@ -759,6 +761,9 @@ class AgentLoop:
 
         # Regex fast-path: if it matches, use it as the first agent emission.
         regex_emission = caught if isinstance(caught, dict) else None
+        social = social_turn(user_prompt)
+        if social and regex_emission and regex_emission.get("actions"):
+            regex_emission = None
         if contextual_research is not None and regex_emission is None:
             regex_emission = (
                 {"actions": [{"intent": "deep_think", "args": [contextual_research]}]}
@@ -837,6 +842,7 @@ class AgentLoop:
         evidence = ActionEvidence()
         argument_repairs = set()
         argument_repair = None
+        reply_only_retry = False
         # Each distinct raw lookup gets a composing replan. A repeated lookup
         # reuses its observation and cannot start another composing loop.
         lookup_composed = set()
@@ -912,6 +918,7 @@ class AgentLoop:
                 return ""
 
             ready = plan.ready() if iteration and not argument_repair else []
+            from_model = not ready and not (iteration == 0 and first_emission is not None)
             if ready:
                 # Explicitly independent work and a research handoff survive a
                 # tool's replan. Dependent arguments still require model repair.
@@ -979,7 +986,7 @@ class AgentLoop:
                         max_stalls=1 if iteration == 0 else 0,
                     ):
                         turn_history = host._history_for(self.satellite)
-                        prompt_profile = select_prompt_profile(
+                        prompt_profile = "conversation" if reply_only_retry else select_prompt_profile(
                             user_prompt, turn_history, plan_active=bool(plan.steps) or iteration > 0,
                         )
                         model_history = _model_history(
@@ -988,6 +995,11 @@ class AgentLoop:
                         )
                         if stats is not None:
                             stats.prompt_profile = prompt_profile
+                        if reply_only_retry:
+                            model_history.append({
+                                "role": "tool", "name": "plan_guard",
+                                "content": 'No actions ran. Answer the social question directly using {"reply":"..."}.',
+                            })
                         if argument_repair:
                             model_history.append({"role": "tool", "name": "argument_repair",
                                                   "content": argument_repair})
@@ -1185,6 +1197,22 @@ class AgentLoop:
                     })
                     continue
                 return plan.finish(response("thinking_topic_required"), include_results=False)
+
+            actions = emission.get("actions") or []
+            if actions and from_model:
+                # Reject the entire batch before publishing or staging it. A
+                # rejected plan must never become pending work on a later pass.
+                blocked = None
+                if social:
+                    blocked = actions[0]["intent"]
+                elif all(intents.is_registered_tool(action["intent"]) for action in actions):
+                    blocked = unrequested_action(actions, user_prompt, prior_history, tool_registry, steps=plan.steps)
+                if blocked:
+                    logger.warning("Withheld model plan: no user request for %s", blocked)
+                    if social and not reply_only_retry and iteration < MAX_AGENT_CALLS_PER_TURN - 1:
+                        reply_only_retry = True
+                        continue
+                    return plan.finish(response("agent_repeat_request"), include_results=True)
 
             if "reply" in emission and not emission.get("actions") and required_live_fact:
                 verified_step = _live_fact_step(plan, required_live_fact)
@@ -1741,7 +1769,8 @@ class AgentLoop:
         host, stats = self.host, self.stats
         routed = False
         router = getattr(host, "laya_router", None)
-        if first_emission is None and getattr(host, "laya_enabled", False) and not requests_translation(user_prompt):
+        if (first_emission is None and getattr(host, "laya_enabled", False)
+                and not requests_translation(user_prompt) and not social_turn(user_prompt)):
             context = None
             if self.satellite_id in (None, "dashboard-text"):
                 from utils.voice_fastpath import contextual_followup
@@ -1752,8 +1781,13 @@ class AgentLoop:
                 started = time.monotonic()
                 try:
                     first_emission = router.route(user_prompt, context=context) if context else router.route(user_prompt)
+                    if first_emission and unrequested_action(
+                        first_emission.get("actions", []), user_prompt, [], tool_registry, laya_context=context,
+                    ):
+                        first_emission = None
                     routed = first_emission is not None
                 except Exception:
+                    first_emission = None
                     logger.exception("Laya routing failed; using CPU fallback")
                 finally:
                     if stats is not None:

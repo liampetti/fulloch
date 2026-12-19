@@ -2,6 +2,7 @@
 
 import base64
 import json
+from unittest.mock import Mock
 
 import core.crispasr_worker as worker  # noqa: E402
 
@@ -99,6 +100,31 @@ def test_worker_uses_module_subprocess_not_multiprocessing_spawn(monkeypatch, tm
     assert str(cuda_lib) in created["process"].env["LD_LIBRARY_PATH"]
     assert created["process"].env["GGML_CUDA_DISABLE_GRAPHS"] == "1"
     instance.close()
+
+
+def test_cpu_only_worker_disables_gpu_in_environment_and_session(monkeypatch, tmp_path):
+    runtime = tmp_path / "runtime" / "crispasr"
+    runtime.mkdir(parents=True)
+    (runtime / "__init__.py").touch()
+    monkeypatch.setattr(_Listener, "connection", _Connection())
+    monkeypatch.setattr(worker, "Listener", _Listener)
+    monkeypatch.setattr(worker.subprocess, "Popen", _Process)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    instance = worker.CrispASRWorker(
+        model_path="model.gguf", lib_dir=runtime.parent, backend="cohere_v2", cpu_only=True,
+    )
+    process = instance._process
+    assert process.env["CUDA_VISIBLE_DEVICES"] == ""
+    encoded = next(arg for arg in process.args if arg.startswith("--settings="))
+    settings = json.loads(base64.urlsafe_b64decode(encoded.split("=", 1)[1]))
+    instance.close()
+    binding = Mock()
+    monkeypatch.setitem(worker.sys.modules, "crispasr", binding)
+    monkeypatch.syspath_prepend(settings["lib_dir"])
+    connection = Mock()
+    connection.recv.return_value = ("close", {})
+    worker._run(connection, settings)
+    assert binding.Session.call_args.kwargs["use_gpu"] is False
 
 
 def test_direct_tts_worker_requests_streaming_session(monkeypatch, tmp_path):

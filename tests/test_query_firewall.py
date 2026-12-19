@@ -83,6 +83,8 @@ class TestScreenQuery:
     "what happened last night",
     "could you check the weather for Perth",
     "please turn down the living room speakers",
+    "Shuffle the Best Discovers playlist.",
+    "Shuffle Best Discovers Playlist.",
     "explain how solar panels work",
     "summarise the differences between solar thermal panels and photovoltaic arrays",
     "write a short bedtime story for a five year old",
@@ -100,6 +102,7 @@ def test_request_forms_pass_both_screens(text):
     "will do",
     "could be any day now",
     "she told me to turn the volume down",
+    "she told me to shuffle the best discovers playlist",
     "the report was about something like that",
 ])
 def test_unprompted_fragments_are_not_directed_requests(text):

@@ -187,6 +187,18 @@ def test_legacy_complete_hf_snapshot_is_present_without_marker(tmp_path):
     assert dl._already_present(asset) is True
 
 
+@pytest.mark.parametrize(("backend", "size"), [("cohere", 2.3), ("cohere-nano", 0.5), ("cohere-nano-cpu", 0.5)])
+def test_plan_cohere_single_file(backend, size):
+    suffix = "-nano" if "nano" in backend else ""
+    resolved = resolve_models({"asr": {"backend": backend}})
+    asset, = [a for a in dl.plan_assets(resolved) if a.key.startswith("asr:")]
+    assert asset.key == f"asr:{backend}"
+    assert asset.kind == "file" and asset.size_gb == size
+    assert asset.repo == f"cstr/cohere-transcribe-2.0{suffix}-GGUF"
+    assert asset.filename == f"cohere-transcribe-2{suffix}-q8_0.gguf"
+    assert Path(asset.dest) / asset.filename == Path(resolved["asr"]["model"])
+
+
 def test_plan_downloads_compound_crispasr_tts_model_to_one_directory(tmp_path):
     resolved = resolve_models(
         {

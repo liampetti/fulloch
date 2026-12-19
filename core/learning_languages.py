@@ -13,7 +13,11 @@ LANGUAGES = {
 
 # Only these adapters support automatic language switching during a lesson.
 _PARAKEET = {"en", "de", "fr", "es", "it", "pt", "nl", "ru"}
-_ASR = {"qwen": set(LANGUAGES), "qwen-small": set(LANGUAGES), "orukeet": _PARAKEET, "parakeet": _PARAKEET}
+_COHERE = {"en", "de", "fr", "es", "it", "pt", "nl", "zh", "ja", "ko"}
+_ASR = {
+    "qwen": set(LANGUAGES), "qwen-small": set(LANGUAGES), "orukeet": _PARAKEET, "parakeet": _PARAKEET,
+    "cohere": _COHERE, "cohere-nano": _COHERE, "cohere-nano-cpu": _COHERE,
+}
 _QWEN_TTS = {"en", "de", "fr", "es", "it", "pt", "zh", "ja", "ko", "ru"}
 SPEECH_BACKENDS = {
     "qwen": _QWEN_TTS,

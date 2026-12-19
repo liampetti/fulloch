@@ -70,7 +70,7 @@ QUERY_MARKERS = frozenset({
     "turn", "set", "toggle", "switch", "open", "close", "lock", "unlock",
     "dim", "brighten", "increase", "decrease", "raise", "lower", "adjust",
     # Media / playback.
-    "play", "pause", "resume", "stop", "skip", "next", "previous", "volume",
+    "play", "shuffle", "pause", "resume", "stop", "skip", "next", "previous", "volume",
     "mute", "unmute", "listen",
     # Information / assistant verbs.
     "tell", "give", "show", "find", "search", "look", "check", "get", "read",
@@ -106,7 +106,7 @@ _SUBJECT_PRONOUNS = frozenset({"i", "you", "he", "she", "it", "we", "they"})
 _REQUEST_VERBS = frozenset({
     "turn", "set", "toggle", "switch", "open", "close", "lock", "unlock",
     "dim", "brighten", "raise", "lower", "adjust", "increase", "decrease",
-    "play", "pause", "resume", "stop", "skip", "mute", "unmute",
+    "play", "shuffle", "pause", "resume", "stop", "skip", "mute", "unmute",
     "tell", "give", "show", "find", "search", "look", "check", "get", "read",
     "announce", "remind", "schedule", "calculate", "convert", "explain",
     "remember", "add", "create", "make", "delete", "remove", "send",

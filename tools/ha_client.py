@@ -8,6 +8,7 @@ import datetime as _dt
 import functools
 import json
 import logging
+import math
 import os
 import threading
 import time
@@ -461,6 +462,26 @@ def _domain_of(entity_id: str) -> str:
     return entity_id.split(".")[0] if "." in entity_id else "homeassistant"
 
 
+def _temperature_error(state, data):
+    """Validate a setpoint against the device's range in HA's configured units."""
+    if not isinstance(state, dict) or state.get("state") in (None, "unknown", "unavailable"):
+        return "I couldn't reach the thermostat.", "climate_unavailable"
+    attrs = state.get("attributes")
+    low, high = (attrs.get("min_temp"), attrs.get("max_temp")) if isinstance(attrs, dict) else (None, None)
+
+    def number(value):
+        return type(value) is int or (type(value) is float and math.isfinite(value))
+
+    if not number(low) or not number(high) or low > high:
+        return "I couldn't verify the thermostat's temperature limits.", "climate_limits_unknown"
+    values = [data[key] for key in ("temperature", "target_temp_low", "target_temp_high") if key in data]
+    if not values or not all(number(value) for value in values):
+        return "I couldn't read that temperature.", "invalid_temperature"
+    if any(not low <= value <= high for value in values):
+        return f"The thermostat only supports temperatures from {low} to {high} degrees.", "climate_out_of_range"
+    return None
+
+
 def _call_service(
     domain: str,
     service: str,
@@ -511,7 +532,14 @@ def _call_service(
         known_ids.update(ids)
     targets = [entity_id] if isinstance(entity_id, str) else entity_id
     for target in targets:
-        if target not in known_ids and _get_state(target) is None:
+        # Preflight the whole group, including generic ha_service calls. Cached
+        # aliases establish identity but carry no current device limits.
+        if (domain, service) == ("climate", "set_temperature"):
+            error = _temperature_error(_get_state(target), data or {})
+            if error:
+                message, code = error
+                return result(f"{message} No command was sent.", False, code)
+        elif target not in known_ids and _get_state(target) is None:
             return result(
                 f"Reactive question: I couldn't verify the Home Assistant target {target!r}. "
                 "No command was sent. Ask the user to clarify the target or use a lookup.",
@@ -523,8 +551,10 @@ def _call_service(
     if data:
         payload.update(data)
 
-    friendly = _friendly_for(entity_id) if isinstance(entity_id, str) else "those"
+    friendly = _friendly_for(targets[0]) if len(targets) == 1 else "the selected devices"
     action = service.replace("_", " ")
+    failure = (f"Couldn't set the temperature for {friendly}." if service == "set_temperature"
+               else f"Couldn't {action} {friendly}.")
     try:
         response = _post(path, json=payload)
         response.raise_for_status()
@@ -546,10 +576,10 @@ def _call_service(
                 f"{entity_id!r}. Try a different name or be more specific.",
                 False, "ha_target_rejected",
             )
-        return result(f"Couldn't {action} {friendly}.", False, "ha_service_error")
+        return result(failure, False, "ha_service_error")
     except Exception as e:
         logger.warning(f"HA {domain}.{service} on {entity_id} failed: {e}")
-        return result(f"Couldn't {action} {friendly}.", False, "ha_service_error")
+        return result(failure, False, "ha_service_error")
 
 
 def _call_service_with_response(

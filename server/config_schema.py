@@ -83,7 +83,7 @@ SCHEMA: tuple = (
         "General",
         None,
         "Optional single-language transcription override. Leave blank for "
-        "automatic detection when supported by the selected ASR model. "
+        "automatic detection where supported. Cohere defaults to English for commands under four seconds. "
         "This is independent of intent languages and requires a restart.",
     ),
     Field(
@@ -455,8 +455,8 @@ SCHEMA: tuple = (
         "str",
         "Home Assistant",
         None,
-        "Default media_player for music (friendly name or entity_id). No autodetection — "
-        "also the play_song dispatch target if tools/spotify.py's spotify: block is configured.",
+        "Default music player (friendly name or entity_id). For Sonos, Fulloch checks Spotify Connect "
+        "and uses Home Assistant if the speaker is unavailable or restricted.",
     ),
     Field(
         "home_assistant",

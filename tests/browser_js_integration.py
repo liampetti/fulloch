@@ -1755,6 +1755,21 @@ class BrowserModules(unittest.TestCase):
         self.assertTrue(picker.locator('input[value="en"]').is_checked())
         self.assertIn("at least one", picker.locator(".language-validation").inner_text())
 
+    def test_settings_cohere_options_show_vram_and_save_selected_model(self):
+        self.schema["variant"] = "gpu"
+        for model in self.schema["backends"]["asr"]:
+            model["offerable"] = True
+        self.page.goto("http://localhost/setup")
+        self.page.locator('[data-section="Audio Models"]').evaluate("node => node.open = true")
+        for backend, vram in (("cohere", 3), ("cohere-nano", 1)):
+            self.page.locator("#sm-asr").select_option(backend)
+            self.assertIn(f"{vram} GB VRAM", self.page.locator("#asr-details .badge").inner_text())
+            self.assertIn("No Russian", self.page.locator("#asr-details").inner_text())
+            with self.page.expect_request("**/setup/models") as saved:
+                self.page.locator("#save-cfg").click()
+            self.assertEqual(saved.value.post_data_json["models"]["asr"], {"backend": backend})
+            self.page.locator("#save-cfg:enabled").wait_for()
+
     def test_settings_uses_runtime_defaults_not_first_gpu_dropdown_option(self):
         self.schema["variant"] = "gpu"
         self.schema['default_backends'] = {'asr': 'qwen', 'tts': 'qwen', 'llm': 'llama'}

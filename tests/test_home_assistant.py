@@ -17,6 +17,8 @@ import json
 from unittest.mock import patch
 
 with patch("requests.sessions.Session.request") as request:
+    from tools import tool_registry
+    assert tool_registry.canonical_name("stop") == "pause"
     import tools.home_assistant as ha
     from tools import ha_calendar, ha_client, ha_devices, ha_media, ha_state, spotify
     from tools.tool_registry import tool_registry
@@ -34,7 +36,7 @@ assert ha.set_entity_denied is ha_client.set_entity_denied
 registered = {name: fn for name, fn in tool_registry._tools.items() if fn.__module__.startswith("tools.ha_")}
 for fn in registered.values():
     assert getattr(ha, fn.__name__) is fn
-if registered:
+if "turn_on" in registered:
     assert tool_registry.get_tool("stop") is ha.pause
     assert tool_registry.get_tool("weather") is ha.get_weather_forecast
 print(json.dumps(sorted(registered)))
@@ -101,4 +103,4 @@ print(json.dumps(sorted(registered)))
         "get_entity_history",
         "get_conversation_history",
     }
-    assert set(json.loads(result.stdout)) == (expected if configured else set())
+    assert set(json.loads(result.stdout)) == (expected if configured else {"pause", "resume", "skip", "previous"})

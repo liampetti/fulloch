@@ -98,7 +98,7 @@ def test_resolve_media_targets_room_name_uses_area_resolution():
         assert spotify._resolve_media_targets("kitchen") == ["media_player.sonos_kitchen"]
 
 
-def test_resolve_media_targets_falls_back_to_default_when_area_has_no_player():
+def test_resolve_media_targets_does_not_redirect_empty_area():
     import tools.spotify as spotify
 
     with (
@@ -108,10 +108,10 @@ def test_resolve_media_targets_falls_back_to_default_when_area_has_no_player():
         patch.object(spotify.ha, "_DENIED_ENTITIES", set()),
         patch.object(spotify.ha, "SPOTIFY_ENTITY", "media_player.sonos_living_room"),
     ):
-        assert spotify._resolve_media_targets("office") == ["media_player.sonos_living_room"]
+        assert spotify._resolve_media_targets("office") is None
 
 
-def test_resolve_media_targets_falls_back_to_default_when_name_unresolvable():
+def test_resolve_media_targets_does_not_redirect_unknown_name():
     import tools.spotify as spotify
 
     with (
@@ -119,9 +119,7 @@ def test_resolve_media_targets_falls_back_to_default_when_name_unresolvable():
         patch.object(spotify.ha, "_resolve_area", return_value=None),
         patch.object(spotify.ha, "SPOTIFY_ENTITY", "media_player.sonos_living_room"),
     ):
-        assert spotify._resolve_media_targets("nonexistent room") == [
-            "media_player.sonos_living_room"
-        ]
+        assert spotify._resolve_media_targets("nonexistent room") is None
 
 
 def test_resolve_media_targets_none_when_nothing_named_and_no_default():
@@ -343,7 +341,7 @@ def test_play_song_playlist_match_prefers_exact_over_partial():
     }
     with (
         patch.object(spotify, "_get_client", return_value=sp),
-        patch.object(spotify, "_resolve_media_targets", return_value=None),
+        patch.object(spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]),
         patch.object(
             spotify, "_playlist_track_uris", return_value=["spotify:track:x"]
         ) as track_uris,
@@ -357,7 +355,7 @@ def test_play_song_playlist_match_prefers_exact_over_partial():
     ("x-sonos-spotify:spotify%3atrack%3ax", ". Playing Confirmed Track by Confirmed Artist"),
     ("x-sonos-spotify:spotify%3atrack%3aprevious", ""),
 ])
-def test_play_song_uses_ha_dispatch_and_skips_spotify_connect(monkeypatch, reported_id, track_confirmation):
+def test_ha_track_queue_confirms_only_expected_track(monkeypatch, reported_id, track_confirmation):
     import tools.spotify as spotify
 
     sp = MagicMock()
@@ -372,7 +370,7 @@ def test_play_song_uses_ha_dispatch_and_skips_spotify_connect(monkeypatch, repor
     with (
         patch.object(spotify, "_get_client", return_value=sp),
         patch.object(
-            spotify, "_resolve_media_targets", return_value=["media_player.sonos_kitchen"]
+            spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]
         ),
         patch.object(spotify, "_playlist_track_uris", return_value=["spotify:track:x"]),
         patch.object(
@@ -423,7 +421,6 @@ def test_spotify_connect_only_announces_track_from_selected_device(monkeypatch, 
     monkeypatch.setattr(spotify, "_get_client", lambda: sp)
     monkeypatch.setattr(spotify, "_resolve_media_targets", lambda _: None)
     monkeypatch.setattr(spotify, "_get_active_device", lambda _: "selected")
-    monkeypatch.setattr(spotify, "_pause", MagicMock())
 
     assert spotify.play_song("music") == expected
     sp.start_playback.assert_called_once_with(device_id="selected")
@@ -598,7 +595,7 @@ def test_play_song_semantic_playlist_fallback_after_literal_and_artist_miss(monk
 
     with (
         patch.object(spotify, "_get_client", return_value=sp),
-        patch.object(spotify, "_resolve_media_targets", return_value=None),
+        patch.object(spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]),
         patch.object(
             spotify, "_playlist_track_uris", return_value=["spotify:track:x"]
         ) as track_uris,
@@ -628,19 +625,17 @@ def test_play_song_artist_only_plays_artist_context():
     with (
         patch.object(spotify, "_get_client", return_value=sp),
         patch.object(spotify, "_resolve_media_targets", return_value=None),
-        patch.object(
-            spotify, "_artist_top_track_uris", return_value=["spotify:track:x"]
-        ) as track_uris,
-        patch.object(spotify, "_dispatch_queue_via_ha"),
+        patch.object(spotify, "_get_active_device", return_value="speaker"),
     ):
         spotify.play_song(artist_query="The Teskey Brothers")
-        track_uris.assert_called_once_with(sp, "spotify:artist:teskey")
+        sp.start_playback.assert_called_once_with(device_id="speaker", context_uri="spotify:artist:teskey")
+        sp.artist_top_tracks.assert_not_called()
 
 
 def test_play_song_playlist_match_wins_over_artist_context():
     """A "best of <artist>" playlist should win over the artist-context
     fallback — playlist matching (tier 1) runs before artist resolution
-    (tier 2), and its substring-aware scorer already catches this without
+    (tier 2), and its whole-word matcher already catches this without
     needing special-cased "best of" wording.
     """
     import tools.spotify as spotify
@@ -651,7 +646,7 @@ def test_play_song_playlist_match_wins_over_artist_context():
     }
     with (
         patch.object(spotify, "_get_client", return_value=sp),
-        patch.object(spotify, "_resolve_media_targets", return_value=None),
+        patch.object(spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]),
         patch.object(
             spotify, "_playlist_track_uris", return_value=["spotify:track:x"]
         ) as track_uris,
@@ -692,7 +687,7 @@ def test_play_song_falls_back_to_general_search_when_query_is_not_an_artist():
     sp.search.side_effect = _search
     with (
         patch.object(spotify, "_get_client", return_value=sp),
-        patch.object(spotify, "_resolve_media_targets", return_value=None),
+        patch.object(spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]),
         patch.object(spotify, "_dispatch_via_ha") as dispatch,
     ):
         spotify.play_song(artist_query="take five")
@@ -729,7 +724,7 @@ def test_play_song_falls_back_to_freeform_search_when_field_filter_finds_nothing
     sp.search.side_effect = _search
     with (
         patch.object(spotify, "_get_client", return_value=sp),
-        patch.object(spotify, "_resolve_media_targets", return_value=None),
+        patch.object(spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]),
         patch.object(spotify, "_dispatch_via_ha") as dispatch,
     ):
         spotify.play_song(artist_query="The Beatles", song="Yesterday")
@@ -759,7 +754,7 @@ def test_play_song_skips_freeform_fallback_when_field_filter_finds_a_match():
     }
     with (
         patch.object(spotify, "_get_client", return_value=sp),
-        patch.object(spotify, "_resolve_media_targets", return_value=None),
+        patch.object(spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]),
         patch.object(spotify, "_dispatch_via_ha") as dispatch,
     ):
         spotify.play_song(artist_query="The Beatles", song="Yesterday")
@@ -818,7 +813,7 @@ def test_play_song_reranks_general_search_candidates_by_match_quality():
     }
     with (
         patch.object(spotify, "_get_client", return_value=sp),
-        patch.object(spotify, "_resolve_media_targets", return_value=None),
+        patch.object(spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]),
         patch.object(spotify, "_dispatch_via_ha", return_value="Playing Yesterday by The Beatles"),
     ):
         result = spotify.play_song(artist_query="The Beatles", song="Yesterday")
@@ -844,7 +839,7 @@ def test_play_song_general_search_matches_featured_artist():
     }
     with (
         patch.object(spotify, "_get_client", return_value=sp),
-        patch.object(spotify, "_resolve_media_targets", return_value=None),
+        patch.object(spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]),
         patch.object(spotify, "_dispatch_via_ha", return_value="Playing it"),
     ):
         result = spotify.play_song(artist_query="Featured Star")
@@ -929,7 +924,7 @@ def test_play_song_affinity_boost_prefers_artist_user_listens_to():
     }
     with (
         patch.object(spotify, "_get_client", return_value=sp),
-        patch.object(spotify, "_resolve_media_targets", return_value=None),
+        patch.object(spotify, "_resolve_media_targets", return_value=["media_player.kitchen"]),
         patch.object(spotify, "_top_artist_names", frozenset({"the beatles"})),
         patch.object(spotify, "_refresh_top_affinity"),  # cache pre-seeded above, skip the fetch
         patch.object(spotify, "_dispatch_via_ha") as dispatch,
@@ -957,3 +952,188 @@ def test_play_song_falls_back_to_spotify_connect_when_ha_dispatch_unavailable():
         sp.start_playback.assert_called_once_with(
             device_id="device1", context_uri="spotify:playlist:abc"
         )
+
+
+@pytest.mark.parametrize("query,expected", [
+    ("best discovers playlist", "Best Discovers"),
+    ("the best discovers playlist", "Best Discovers"),
+    ("the best discovers", "Best Discovers"),
+    ("my best discovers playlist", "Best Discovers"),
+    ("discovers best playlist", None),  # two titles have both words
+    ("best discoveries playlist", None),
+    ("best discover playlist", None),  # no partial word matches
+    ("road trip playlist", "Road Trip Playlist"),
+    ("night driving playlist", "Driving At Night"),
+])
+def test_playlist_word_matching(query, expected):
+    import tools.spotify as spotify
+
+    playlists = [{"name": title} for title in (
+        "2020 discovers", "My Best Discovers 2025", "Best Discovers",
+        "Road Trip", "Road Trip Playlist", "Driving At Night",
+    )]
+    match, _ = spotify._match_playlist(query, playlists)
+    assert (match or {}).get("name") == expected
+
+
+@pytest.mark.parametrize("prompt", [
+    "play best discovers playlist", "shuffle the best discovers playlist", "Shuffle Best Discovers Playlist.",
+])
+def test_spoken_playlist_reaches_second_page_and_plays_whole_context(monkeypatch, prompt):
+    import tools.spotify as spotify
+    from utils.intent_catch import catchAll
+    from utils.intents import coerce_args
+
+    sp = MagicMock()
+    first = {"items": [None, {"name": "2020 discovers", "uri": "spotify:playlist:old"}], "next": "page2"}
+    sp.current_user_playlists.return_value = first
+    sp.next.side_effect = [
+        {"items": [{"name": "best discovers", "uri": "spotify:playlist:right"}], "next": "page3"},
+        {"items": [{"name": "other", "uri": "spotify:playlist:other"}]},
+    ]
+    sp.devices.return_value = {"devices": [
+        {"name": "Phone", "id": "phone", "is_active": True},
+        {"name": "Living Room", "id": "speaker", "type": "Speaker"},
+    ]}
+    monkeypatch.setattr(spotify, "DEVICE_NAME", None)
+    monkeypatch.setattr(spotify, "_get_client", lambda: sp)
+    monkeypatch.setattr(spotify, "_resolve_media_targets", lambda _: ["media_player.sonos_living_room_sonos"])
+    action, = catchAll(prompt)["actions"]
+    assert action["intent"] == "play_song"
+    args, kwargs = coerce_args(action["args"])
+    assert spotify.play_song(*args, **kwargs) == 'Playing your playlist "best discovers"'
+    assert sp.next.call_count == 2
+    sp.search.assert_not_called()
+    sp.playlist_items.assert_not_called()
+    sp.start_playback.assert_called_once_with(device_id="speaker", context_uri="spotify:playlist:right")
+    sp.pause_playback.assert_not_called()
+    if prompt.lower().startswith("shuffle"):
+        sp.shuffle.assert_called_once_with(True, device_id="speaker")
+    else:
+        sp.shuffle.assert_not_called()
+
+
+def test_named_playlist_miss_does_not_play_semantic_substitute(monkeypatch):
+    import tools.spotify as spotify
+
+    sp = MagicMock()
+    sp.current_user_playlists.return_value = {"items": [
+        {"name": "2020 discovers", "uri": "spotify:playlist:old"},
+        {"name": "Frankies extraordinary playlist", "uri": "spotify:playlist:unrelated"},
+    ]}
+    monkeypatch.setattr(spotify, "_get_client", lambda: sp)
+    monkeypatch.setattr(spotify, "_resolve_media_targets", lambda _: None)
+    with patch.object(spotify, "_best_semantic_playlist") as semantic:
+        assert spotify.play_song("best discovers playlist").startswith("Reactive question:")
+        semantic.assert_not_called()
+    sp.search.assert_not_called()
+    sp.start_playback.assert_not_called()
+
+
+@pytest.mark.parametrize("device", [
+    None, {"id": None}, {"id": "target", "is_restricted": True}, {"id": "rejected"},
+])
+def test_sonos_uses_full_playlist_and_shuffle_when_connect_unavailable(monkeypatch, device):
+    import tools.spotify as spotify
+
+    sp = MagicMock()
+    sp.devices.return_value = {"devices": [{"name": "Phone", "id": "phone", "is_active": True}] +
+                               ([dict(device, name="Living room")] if device else [])}
+    sp.start_playback.side_effect = spotify.spotipy.SpotifyException(403, -1, "restricted")
+    monkeypatch.setattr(spotify, "DEVICE_NAME", "Living Room")
+    service = MagicMock(side_effect=lambda *_, success_message: success_message)
+    monkeypatch.setattr(spotify.ha, "_call_service", service)
+    target = ["media_player.sonos_living_room"]
+    assert spotify._play(sp, target, "ok", "spotify:playlist:right", shuffle=True) == "ok"
+    if device == {"id": "rejected"}:
+        sp.start_playback.assert_called_once_with(device_id="rejected", context_uri="spotify:playlist:right")
+    else:
+        sp.start_playback.assert_not_called()
+    sp.playlist_items.assert_not_called()
+    sp.shuffle.assert_not_called()
+    play, shuffle = service.call_args_list
+    assert play.args == ("media_player", "play_media", target, {
+        "media_content_id": "https://open.spotify.com/playlist/right", "media_content_type": "playlist",
+    })
+    assert shuffle.args == ("media_player", "shuffle_set", target, {"shuffle": True})
+
+
+def test_no_connect_redirection_for_explicit_or_denied_targets(monkeypatch):
+    import tools.spotify as spotify
+
+    sp = MagicMock()
+    monkeypatch.setattr(spotify, "DEVICE_NAME", "Living Room")
+    monkeypatch.setattr(spotify.ha, "_DENIED_ENTITIES", {"media_player.sonos"})
+    assert spotify._get_active_device(sp, "media_player.sonos") is None
+    assert "no active device" in spotify._play(sp, None, "ok", explicit_target=True)
+    with patch.object(spotify, "_dispatch_via_ha", return_value="ok"):
+        spotify._play(sp, ["media_player.a", "media_player.b"], "ok", "spotify:track:x", explicit_target=True)
+    sp.devices.assert_not_called()
+    sp.start_playback.assert_not_called()
+
+
+def test_connect_before_ha_discovery_and_no_second_play_when_shuffle_fails(monkeypatch):
+    import tools.spotify as spotify
+
+    sp = MagicMock()
+    sp.current_user_playlists.return_value = {"items": [{"name": "Best Discovers", "uri": "spotify:playlist:x"}]}
+    sp.devices.return_value = {"devices": [{"id": "speaker", "name": "Living Room"}]}
+    sp.shuffle.side_effect = spotify.spotipy.SpotifyException(403, -1, "restricted")
+    monkeypatch.setattr(spotify, "DEVICE_NAME", "speaker")
+    monkeypatch.setattr(spotify.ha, "SPOTIFY_ENTITY", None)
+    monkeypatch.setattr(spotify.ha, "HA_CONFIG", {"spotify_entity": "media_player.sonos_living_room_sonos"})
+    monkeypatch.setattr(spotify, "_get_client", lambda: sp)
+    with patch.object(spotify.ha, "_ensure_loaded") as discover, patch.object(spotify.ha, "_call_service") as service:
+        result = spotify.play_song("best discovers playlist", shuffle=True)
+        assert "Playing" in result and "couldn't turn on shuffle" in result
+        sp.start_playback.assert_called_once_with(device_id="speaker", context_uri="spotify:playlist:x")
+        discover.assert_not_called()
+        service.assert_not_called()
+
+
+def test_no_active_phone_substitution_when_ha_discovery_is_down(monkeypatch):
+    import tools.spotify as spotify
+
+    sp = MagicMock()
+    sp.devices.return_value = {"devices": [{"id": "phone", "name": "Phone", "is_active": True}]}
+    monkeypatch.setattr(spotify, "DEVICE_NAME", None)
+    monkeypatch.setattr(spotify.ha, "HA_CONFIG", {"spotify_entity": "media_player.sonos_living_room_sonos"})
+    assert spotify._get_active_device(sp) is None
+
+
+@pytest.mark.parametrize("phrase,expected", [
+    ("shuffle best discovers playlist in the kitchen.", "kitchen"),
+    ("play best discovers playlist everywhere", "everywhere"),
+    ("shuffle best discovers playlist on Spotify", None),
+])
+def test_playlist_spoken_destination(monkeypatch, phrase, expected):
+    import tools.spotify as spotify
+    from utils.intent_catch import catchAll
+    from utils.intents import coerce_args
+
+    sp = MagicMock()
+    sp.current_user_playlists.return_value = {"items": [{"name": "Best Discovers", "uri": "spotify:playlist:x"}]}
+    monkeypatch.setattr(spotify, "_get_client", lambda: sp)
+    action, = catchAll(phrase)["actions"]
+    args, kwargs = coerce_args(action["args"])
+    with patch.object(spotify, "_resolve_media_targets", return_value=None) as resolve:
+        spotify.play_song(*args, **kwargs)
+        resolve.assert_called_once_with(expected)
+        if expected:
+            sp.devices.assert_not_called()
+    sp.search.assert_not_called()
+
+
+def test_ambiguous_speaker_and_playlist_names_do_not_select_first_match(monkeypatch):
+    import tools.spotify as spotify
+
+    sp = MagicMock()
+    sp.devices.return_value = {"devices": [
+        {"name": "Living Room", "type": "Speaker", "id": "active", "is_active": True},
+        {"name": "Living Room", "type": "Speaker", "id": "other"},
+    ]}
+    for configured in ("Living Room", None):
+        monkeypatch.setattr(spotify, "DEVICE_NAME", configured)
+        assert spotify._get_active_device(sp, "media_player.sonos_living_room") is None
+    titles = [{"name": "Best Discovers", "uri": f"spotify:playlist:{i}"} for i in range(2)]
+    assert spotify._match_playlist("best discovers playlist", titles) == (None, True)

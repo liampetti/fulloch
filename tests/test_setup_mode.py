@@ -200,6 +200,28 @@ def test_missing_model_assets_needs_setup(tmp_path, monkeypatch):
     assert d.reason == "setup incomplete"
 
 
+@pytest.mark.parametrize("backend", ["cohere", "cohere-nano", "cohere-nano-cpu"])
+def test_cohere_setup_requires_only_selected_file(tmp_path, monkeypatch, backend):
+    from core.backends import get_spec
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("FULLOCH_VARIANT", "gpu")
+    models = Path("data/models")
+    _mk_hub(models, "Qwen/Qwen3-TTS-12Hz-1.7B-Base")
+    complete = tmp_path / ".setup_complete"
+    complete.touch()
+    config = {
+        "general": {"wakeword": "hey atticus"},
+        "models": {"asr": {"backend": backend}, "llm": {"backend": "none"}},
+    }
+    decision = detect_setup_state(config, models_dir=str(models), completion_marker=str(complete))
+    assert decision.needs_setup and decision.auto_download
+    assert len(decision.missing_assets) == 1
+    assert decision.missing_assets[0].startswith(f"asr:{backend}")
+    Path(get_spec("asr", backend).default_model).touch()
+    assert not detect_setup_state(config, models_dir=str(models), completion_marker=str(complete)).needs_setup
+
+
 def test_missing_orukeet_snapshot_enters_setup_and_auto_downloads(tmp_path, monkeypatch):
     import core.setup as setup
 

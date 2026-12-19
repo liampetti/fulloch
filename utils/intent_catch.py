@@ -26,6 +26,7 @@ def _match(label: str, pattern: re.Pattern, command: str):
 # Anchor "play" at the start, after an optional polite prefix. A mid-sentence
 # "play" in "search for games I can play offline" is not a music command.
 _PLAY_RE = _pattern("play")
+_SHUFFLE_PLAYLIST_RE = _pattern("shuffle_playlist")
 _STOP_RE = _pattern("stop")
 _SKIP_RE = _pattern("skip")
 _RESUME_RE = _pattern("resume")
@@ -92,6 +93,14 @@ _LIST_TIMERS_RE = _pattern("list_timers")
 def extract_after_play(command: str) -> Optional[str]:
     m = _match("Play", _PLAY_RE, command)
     return m.group(1).strip() if m else None
+
+
+def _play_args(command: str):
+    if match := _match("Shuffle playlist", _SHUFFLE_PLAYLIST_RE, command):
+        return {"artist_query": match.group(1).strip(), "shuffle": True}
+    if query := extract_after_play(command):
+        return [query]
+    return None
 
 
 def extract_stop(command: str) -> Optional[bool]:
@@ -660,7 +669,7 @@ _ROUTE_ADAPTERS = {
     "cover": (extract_cover, "cover", lambda v: {"intent": "ha_open_cover" if v[0] == "open" else "ha_close_cover", "args": [v[1]]}),
     "turn_onoff": (extract_turn_onoff, "turn_onoff", lambda v: {"intent": "turn_on" if v[0] == "on" else "turn_off", "args": [v[1]]}),
     "toggle": (extract_toggle, "toggle", lambda v: {"intent": "toggle", "args": [v]}),
-    "play": (extract_after_play, "play", lambda v: {"intent": "play_song", "args": [v]}),
+    "play": (_play_args, "play", lambda args: {"intent": "play_song", "args": args}),
     "satellite_message": (extract_satellite_message, "satellite_message", lambda v: {"intent": "send_satellite_message", "args": [v[0], v[1]]}),
     "stop": (extract_stop, "pause", lambda _: {"intent": "pause", "args": []}),
     "time": (has_time_query, "time", lambda _: {"intent": "get_current_time", "args": []}),

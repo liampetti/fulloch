@@ -209,6 +209,7 @@ RESPONSE_FIELDS = {
     "spotify_playing_track": frozenset({"name", "artist"}),
     "spotify_missing_query": frozenset(),
     "spotify_play_failed": frozenset(),
+    "spotify_shuffle_failed": frozenset(),
     "calc_scientific": frozenset({"mantissa", "exponent"}),
     "calc_undefined": frozenset(),
     "calc_infinity": frozenset(),

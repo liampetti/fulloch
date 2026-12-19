@@ -61,7 +61,7 @@ RUN set -eux; \
 FROM pytorch/pytorch:2.8.0-cuda12.8-cudnn9-runtime
 
 ENV DEBIAN_FRONTEND=noninteractive
-ARG CRISPASR_RELEASE_TAG=v0.8.35
+ARG CRISPASR_RELEASE_TAG=v0.8.61
 
 WORKDIR /app
 
@@ -97,14 +97,21 @@ RUN apt-get update && apt-get install -y \
 
 # CrispASR publishes its Python glue and CUDA native runtime separately. Keep
 # the assembled runtime outside /app/data so setup only downloads model weights.
+# v0.8.61 omits two imported modules from the Linux Python archive.
 RUN set -eux; \
-    curl -L "https://github.com/CrispStrobe/CrispASR/releases/download/${CRISPASR_RELEASE_TAG}/crispasr-python-linux-x86_64.tar.gz" -o /tmp/crispasr-python.tar.gz; \
-    curl -L "https://github.com/CrispStrobe/CrispASR/releases/download/${CRISPASR_RELEASE_TAG}/libcrispasr-linux-x86_64-cuda.tar.gz" -o /tmp/crispasr-cuda.tar.gz; \
+    curl -fL --retry 3 "https://github.com/CrispStrobe/CrispASR/releases/download/${CRISPASR_RELEASE_TAG}/crispasr-python-linux-x86_64.tar.gz" -o /tmp/crispasr-python.tar.gz; \
+    curl -fL --retry 3 "https://github.com/CrispStrobe/CrispASR/releases/download/${CRISPASR_RELEASE_TAG}/libcrispasr-linux-x86_64-cuda.tar.gz" -o /tmp/crispasr-cuda.tar.gz; \
     tar -xzf /tmp/crispasr-python.tar.gz -C /tmp; \
     mv /tmp/crispasr-python-linux-x86_64 /opt/crispasr-python-cuda; \
+    for module in _session_extra.py _utilities.py; do \
+        curl -fsSL --retry 3 "https://raw.githubusercontent.com/CrispStrobe/CrispASR/${CRISPASR_RELEASE_TAG}/python/crispasr/${module}" -o "/opt/crispasr-python-cuda/crispasr/${module}"; \
+    done; \
+    cp -a /opt/crispasr-python-cuda /opt/crispasr-python; \
+    PYTHONPATH=/opt/crispasr-python python -c "from crispasr import Session"; \
     tar -xzf /tmp/crispasr-cuda.tar.gz -C /tmp; \
     rm -f /opt/crispasr-python-cuda/crispasr/libcrispasr.so* /opt/crispasr-python-cuda/crispasr/libggml*.so*; \
     cp -a /tmp/libcrispasr-linux-x86_64-cuda/lib/. /opt/crispasr-python-cuda/crispasr/; \
+    PYTHONPATH=/opt/crispasr-python-cuda python -c "from crispasr import Session"; \
     rm -rf /tmp/crispasr-python.tar.gz /tmp/crispasr-cuda.tar.gz /tmp/libcrispasr-linux-x86_64-cuda
 
 # Route ALSA's default device through PulseAudio so the host's selected

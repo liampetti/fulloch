@@ -427,6 +427,7 @@ responses:
   spotify_playing_track: {success: ["Reproduzindo {name} de {artist}"]}
   spotify_missing_query: {success: ["Forneça o artista e a música, o nome da playlist ou uma consulta de pesquisa"]}
   spotify_play_failed: {success: ["Não foi possível reproduzir seu pedido no Spotify"]}
+  spotify_shuffle_failed: {success: ["Não consegui ativar a reprodução aleatória."]}
   obsidian_insert_empty: {success: ["O que você gostaria que eu inserisse?"]}
   obsidian_disabled: {success: ["A edição do Obsidian está desativada no painel por segurança."]}
   obsidian_insert_disconnected: {success: ["O Obsidian não está conectado, então não consigo inserir texto no cursor dele."]}

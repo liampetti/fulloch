@@ -429,6 +429,7 @@ responses:
   spotify_playing_track: {success: ["{name} von {artist} wird abgespielt."]}
   spotify_missing_query: {success: ["Nenne einen Künstler und Titel, eine Playlist oder einen Suchbegriff."]}
   spotify_play_failed: {success: ["Deine Anfrage konnte auf Spotify nicht abgespielt werden."]}
+  spotify_shuffle_failed: {success: ["Ich konnte die Zufallswiedergabe nicht einschalten."]}
   obsidian_insert_empty: {success: ["Was soll ich einfügen?"]}
   obsidian_disabled: {success: ["Die Bearbeitung in Obsidian ist im Dashboard aus Sicherheitsgründen deaktiviert."]}
   obsidian_insert_disconnected: {success: ["Obsidian ist nicht verbunden; ich kann dort keinen Text am Cursor einfügen."]}

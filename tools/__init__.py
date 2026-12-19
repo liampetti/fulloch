@@ -42,5 +42,9 @@ for _key, _name in _OPTIONAL_TOOLS.items():
     else:
         logger.info(f"Skipping tool {_name} ('{_key}' not in config)")
 
+if "spotify" in config and "home_assistant" not in config:
+    # Only the shared playback controls are registered without HA.
+    _load("ha_media")
+
 
 __all__ = ["tool_registry", "tool"]

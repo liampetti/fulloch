@@ -41,7 +41,7 @@ from .agent_loop import (
     AgentLoop,
 )
 from .audio import AudioCapture
-from .backends import ASR, LLM, TTS, get_module, resolve_models
+from .backends import ASR, LLM, TTS, get_loader, get_module, resolve_models
 from .background_jobs import BackgroundJob, BackgroundJobManager
 from .breeze_controls import apply_delivery as apply_breeze_delivery
 from .breeze_controls import extract_delivery_request as extract_breeze_delivery_request
@@ -873,7 +873,7 @@ class Assistant:
         self._set_loading_detail(ASR, asr_cfg)
         asr_mod = get_module(ASR, asr_cfg["backend"])
         logger.info(f"Using {asr_cfg['spec'].display_name}")
-        self.asr_pipe = asr_mod.load_asr_model(
+        self.asr_pipe = get_loader(ASR, asr_cfg["backend"])(
             model_name=asr_cfg["model"],
             language=self.asr_language,
             **asr_cfg["opts"],
@@ -888,6 +888,11 @@ class Assistant:
                 daemon=True,
             )
             self._live_asr_event_thread.start()
+        if not getattr(self.asr_pipe, "supports_context_hint", True):
+            # No decoder prompt means no context echoes to filter, including
+            # commands made up entirely of configured terms.
+            self.asr_context_hint = False
+            self._asr_context_tokens = frozenset()
         if self.asr_context_hint:
             _MAX_CONTEXT_TERMS = 10
             extras = [t for t in self.asr_context_terms if t]

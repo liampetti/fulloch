@@ -35,7 +35,7 @@ import logging
 import math
 import os
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
@@ -235,6 +235,51 @@ _register(
         deps=(),
         notes="Smaller CUDA CrispASR worker. Supports the same context prompting as the 1.7B "
         "GGUF model, with lower accuracy.",
+    )
+)
+_register(
+    BackendSpec(
+        domain=ASR,
+        backend="cohere",
+        gpu_only=True,
+        display_name="Cohere Transcribe 2 (2B GGUF)",
+        loader="core.asr_crispasr:load_cohere_asr_model",
+        default_model="./data/models/cohere-transcribe-2-q8_0.gguf",
+        hf_repo="cstr/cohere-transcribe-2.0-GGUF",
+        hf_file="cohere-transcribe-2-q8_0.gguf",
+        download_size_gb=2.3,
+        vram_gb=3,
+        notes="14 languages including Chinese, Japanese and Korean. No Russian, streaming or context prompts. "
+        "Set the ASR language for short commands (default: English).",
+    )
+)
+_register(
+    BackendSpec(
+        domain=ASR,
+        backend="cohere-nano",
+        gpu_only=True,
+        display_name="Cohere Transcribe 2 Nano (0.45B GGUF, GPU)",
+        loader="core.asr_crispasr:load_cohere_nano_asr_model",
+        default_model="./data/models/cohere-transcribe-2-nano-q8_0.gguf",
+        hf_repo="cstr/cohere-transcribe-2.0-nano-GGUF",
+        hf_file="cohere-transcribe-2-nano-q8_0.gguf",
+        download_size_gb=0.5,
+        vram_gb=1,
+        notes="Smaller 14-language model, weaker on mixed-language speech. No Russian, streaming or context prompts. "
+        "Set the ASR language for short commands (default: English).",
+    )
+)
+# Both runtimes read the same local Q8_0 file.
+_register(
+    replace(
+        _REGISTRY[ASR, "cohere-nano"],
+        backend="cohere-nano-cpu",
+        display_name="Cohere Transcribe 2 Nano (0.45B GGUF, CPU)",
+        loader="core.asr_crispasr:load_cohere_nano_cpu_asr_model",
+        cpu_ok=True,
+        gpu_only=False,
+        vram_gb=None,
+        ram_gb=1.0,
     )
 )
 # Smaller GPU torch ASR (Qwen3-ASR 0.6B) — lower VRAM than the 1.7B, lower
@@ -787,6 +832,9 @@ def list_backends(domain: str) -> list[BackendSpec]:
             "orukeet",
             "qwen-gguf",
             "qwen-gguf-small",
+            "cohere",
+            "cohere-nano",
+            "cohere-nano-cpu",
             "qwen-onnx",
             "qwen-onnx-small",
             "parakeet-onnx",

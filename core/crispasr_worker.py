@@ -1,4 +1,4 @@
-"""Persistent isolated CrispASR session used by GPU GGUF backends.
+"""Persistent isolated CrispASR session used by GGUF backends.
 
 CrispASR runs in a separate process so its bundled ggml runtime stays isolated
 from the assistant's other CUDA model runtimes.
@@ -320,6 +320,7 @@ def _run(connection, settings):
                 settings["model_path"],
                 backend=settings.get("backend"),
                 n_threads=int(settings.get("num_threads", 4)),
+                **({"use_gpu": False} if settings.get("cpu_only") else {}),
             )
             codec_path = settings.get("codec_path")
             if codec_path:
@@ -377,6 +378,7 @@ class CrispASRWorker:
         num_threads=4,
         direct_tts=False,
         direct_breeze_tts=False,
+        cpu_only=False,
     ):
         if not (Path(lib_dir) / "crispasr" / "__init__.py").is_file():
             raise FileNotFoundError(f"CrispASR runtime not found at {lib_dir}")
@@ -395,14 +397,18 @@ class CrispASRWorker:
             "num_threads": int(num_threads),
             "direct_tts": bool(direct_tts),
             "direct_breeze_tts": bool(direct_breeze_tts),
+            "cpu_only": cpu_only,
         }
         encoded_authkey = base64.urlsafe_b64encode(authkey).decode("ascii")
         encoded_settings = base64.urlsafe_b64encode(json.dumps(settings).encode("utf-8")).decode("ascii")
         env = os.environ.copy()
         cuda_libs = []
-        for package_dir in site.getsitepackages():
-            nvidia_dir = Path(package_dir) / "nvidia"
-            cuda_libs.extend(str(path) for path in nvidia_dir.glob("*/lib") if path.is_dir())
+        if cpu_only:
+            env["CUDA_VISIBLE_DEVICES"] = ""
+        else:
+            for package_dir in site.getsitepackages():
+                nvidia_dir = Path(package_dir) / "nvidia"
+                cuda_libs.extend(str(path) for path in nvidia_dir.glob("*/lib") if path.is_dir())
         if cuda_libs:
             env["LD_LIBRARY_PATH"] = ":".join(cuda_libs + [env.get("LD_LIBRARY_PATH", "")])
         # A full 16 GB stack keeps LLM, ASR, and TTS weights resident. ggml CUDA

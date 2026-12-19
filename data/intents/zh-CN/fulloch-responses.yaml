@@ -427,6 +427,7 @@ responses:
   spotify_playing_track: {success: ["正在播放 {artist} 的 {name}"]}
   spotify_missing_query: {success: ["请提供歌手和歌曲、播放列表名称，或搜索查询"]}
   spotify_play_failed: {success: ["无法在 Spotify 上播放你的请求"]}
+  spotify_shuffle_failed: {success: ["无法开启随机播放。"]}
   obsidian_insert_empty: {success: ["你想让我插入什么？"]}
   obsidian_disabled: {success: ["出于安全考虑，仪表板中已禁用 Obsidian 编辑功能。"]}
   obsidian_insert_disconnected: {success: ["Obsidian 未连接，我无法在其光标处插入文本。"]}

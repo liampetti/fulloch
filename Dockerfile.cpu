@@ -41,6 +41,12 @@ COPY requirements-cpu.txt /tmp/requirements-cpu.txt
 RUN pip install --no-cache-dir -r /tmp/requirements-cpu.txt
 RUN python -m spacy download en_core_web_sm
 
+# The CPU binding includes the native GGML libraries. Keep it outside the data mount.
+COPY scripts/fetch_crispasr_tts.py /tmp/fetch_crispasr_tts.py
+RUN python /tmp/fetch_crispasr_tts.py --runtime-only \
+    && mv data/models/crispasr-python /opt/crispasr-python \
+    && PYTHONPATH=/opt/crispasr-python python -c "from crispasr import Session"
+
 # openWakeWord's wheel excludes its CC BY-NC-SA 4.0 feature extractors. They
 # are vendored with their attribution notice, avoiding an external build-time
 # download. The bundled Alexa/Jarvis classifiers are also available to the UI.

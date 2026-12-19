@@ -166,6 +166,25 @@ def test_pocket_pytorch_backend_metadata_and_cpu_gating():
     assert b.is_offerable(pocket, "cpu") is True
 
 
+@pytest.mark.parametrize(("backend", "vram"), [("cohere", 3), ("cohere-nano", 1)])
+def test_cohere_backend_metadata_and_cpu_gating(backend, vram):
+    spec = b.get_spec("asr", backend)
+    assert spec.implemented and spec.gpu_only and not spec.cpu_ok
+    assert b.is_offerable(spec, "gpu") and not b.is_offerable(spec, "cpu")
+    assert spec.vram_gb == vram
+    assert spec.default_model == f"./data/models/{spec.hf_file}"
+
+
+def test_nano_cpu_reuses_gpu_weights_and_is_offered_in_both_images():
+    cpu = b.get_spec("asr", "cohere-nano-cpu")
+    gpu = b.get_spec("asr", "cohere-nano")
+    assert cpu.implemented and cpu.cpu_ok and not cpu.gpu_only
+    assert b.is_offerable(cpu, "gpu") and b.is_offerable(cpu, "cpu")
+    assert cpu.vram_gb is None and cpu.ram_gb == 1
+    assert cpu.default_model == gpu.default_model
+    assert cpu.hf_repo == gpu.hf_repo and cpu.hf_file == gpu.hf_file
+
+
 def test_orukeet_backend_metadata_and_cpu_gating():
     orukeet = b.get_spec("asr", "orukeet")
     assert orukeet.loader == "core.asr_orukeet:load_asr_model"
@@ -366,6 +385,9 @@ def test_asr_and_tts_options_have_stable_user_facing_order():
         "orukeet",
         "qwen-gguf",
         "qwen-gguf-small",
+        "cohere",
+        "cohere-nano",
+        "cohere-nano-cpu",
         "qwen-onnx",
         "qwen-onnx-small",
         "parakeet-onnx",

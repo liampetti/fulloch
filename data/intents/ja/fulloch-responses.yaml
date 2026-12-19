@@ -427,6 +427,7 @@ responses:
   spotify_playing_track: {success: ["{artist}の{name}を再生中"]}
   spotify_missing_query: {success: ["アーティストと曲、プレイリスト名、または検索クエリのいずれかをお伝えください"]}
   spotify_play_failed: {success: ["リクエストをSpotifyで再生できませんでした"]}
+  spotify_shuffle_failed: {success: ["シャッフル再生をオンにできませんでした。"]}
   obsidian_insert_empty: {success: ["何を挿入しましょうか？"]}
   obsidian_disabled: {success: ["安全のため、Obsidianの編集はダッシュボードで無効化されています。"]}
   obsidian_insert_disconnected: {success: ["Obsidianが接続されていませんので、カーソル位置にテキストを挿入できません。"]}

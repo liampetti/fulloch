@@ -70,6 +70,13 @@ def test_spanish_music_keeps_play_fastpath():
     }
 
 
+@pytest.mark.parametrize("prompt", [
+    "shuffle the cards", "don't shuffle my playlist", "we could shuffle the best discovers playlist",
+])
+def test_non_music_or_incidental_shuffle_does_not_trigger_playback(prompt):
+    assert catchAll(prompt) == prompt
+
+
 class TestExtractAfterPlay:
     """Tests for play command extraction."""
 

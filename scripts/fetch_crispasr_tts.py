@@ -16,14 +16,15 @@ MODELS_ROOT = Path("data/models")
 LIB_DIR = MODELS_ROOT / "crispasr-python"
 LIB_DIR_GPU = MODELS_ROOT / "crispasr-python-cuda"
 
-CRISPASR_RELEASE_TAG = "v0.8.7"
+CRISPASR_RELEASE_TAG = "v0.8.61"
+# Required imports omitted from the v0.8.61 Linux Python release archive.
+_EXTRA_MODULES = ("_session_extra.py", "_utilities.py")
 _ARCH_TARBALLS = {
     "x86_64": "crispasr-python-linux-x86_64.tar.gz",
     "amd64": "crispasr-python-linux-x86_64.tar.gz",
     "aarch64": "crispasr-python-linux-arm64.tar.gz",
     "arm64": "crispasr-python-linux-arm64.tar.gz",
 }
-# CUDA build is x86_64-only (no arm64 CUDA release exists for CrispASR).
 _CUDA_TARBALL = "libcrispasr-linux-x86_64-cuda.tar.gz"
 
 CODEC_REPO = "cstr/qwen3-tts-tokenizer-12hz-GGUF"
@@ -44,8 +45,14 @@ TALKERS = {
 }
 
 
+def _current(root: Path) -> bool:
+    marker = root / ".release"
+    return (marker.is_file() and marker.read_text().strip() == CRISPASR_RELEASE_TAG
+            and all((root / "crispasr" / module).is_file() for module in _EXTRA_MODULES))
+
+
 def fetch_lib(force: bool = False):
-    if (LIB_DIR / "crispasr" / "__init__.py").is_file() and not force:
+    if not force and _current(LIB_DIR) and (LIB_DIR / "crispasr" / "__init__.py").is_file():
         logger.info("SKIP crispasr Python runtime (exists): %s", LIB_DIR)
         return
     machine = platform.machine().lower()
@@ -65,21 +72,29 @@ def fetch_lib(force: bool = False):
         archive = tmp / tarball
         urllib.request.urlretrieve(url, archive)
         with tarfile.open(archive) as tf:
-            tf.extractall(tmp)
+            tf.extractall(tmp, filter="data")
         # Release tarball is a single top-level dir (crispasr-python-linux-*/crispasr/…);
         # flatten so LIB_DIR/crispasr/__init__.py is the final layout.
         extracted = next(p for p in tmp.iterdir() if p.is_dir() and p.name.startswith("crispasr-python"))
+        for module in _EXTRA_MODULES:
+            urllib.request.urlretrieve(
+                f"https://raw.githubusercontent.com/CrispStrobe/CrispASR/{CRISPASR_RELEASE_TAG}/python/crispasr/{module}",
+                extracted / "crispasr" / module,
+            )
         LIB_DIR.parent.mkdir(parents=True, exist_ok=True)
         shutil.rmtree(LIB_DIR, ignore_errors=True)
         shutil.move(str(extracted), str(LIB_DIR))
+        (LIB_DIR / ".release").write_text(CRISPASR_RELEASE_TAG)
     logger.info("CrispASR Python runtime -> %s", LIB_DIR)
 
 
 def fetch_lib_gpu(force: bool = False):
     """Assemble the CUDA runtime from the Python binding and CUDA native libraries."""
+    if platform.machine().lower() not in ("x86_64", "amd64"):
+        raise RuntimeError("Fulloch's CrispASR CUDA installer requires x86_64")
     fetch_lib(force=force)  # need its Python glue + libcrispasr_helpers.so
     dst = LIB_DIR_GPU / "crispasr"
-    if (dst / "libggml-cuda.so.0").is_file() and not force:
+    if not force and _current(LIB_DIR_GPU) and (dst / "libggml-cuda.so").is_file():
         logger.info("SKIP crispasr CUDA runtime (exists): %s", LIB_DIR_GPU)
         return
 
@@ -93,21 +108,18 @@ def fetch_lib_gpu(force: bool = False):
         archive = tmp / _CUDA_TARBALL
         urllib.request.urlretrieve(url, archive)
         with tarfile.open(archive) as tf:
-            tf.extractall(tmp)
+            tf.extractall(tmp, filter="data")
         extracted = next(p for p in tmp.iterdir() if p.is_dir() and p.name.startswith("libcrispasr-linux"))
 
-        dst.mkdir(parents=True, exist_ok=True)
-        for name in ("_binding.py", "__init__.py", "libcrispasr_helpers.so"):
-            shutil.copy2(LIB_DIR / "crispasr" / name, dst / name)
-        # (source relative path under the CUDA tarball, dest filename with the SONAME it needs)
-        for src_rel, dst_name in (
-            ("src/libcrispasr.so.0.8.7", "libcrispasr.so"),
-            ("ggml/src/libggml.so.0.10.2", "libggml.so.0"),
-            ("ggml/src/libggml-cpu.so.0.10.2", "libggml-cpu.so.0"),
-            ("ggml/src/libggml-base.so.0.10.2", "libggml-base.so.0"),
-            ("ggml/src/libggml-cuda.so.0.10.2", "libggml-cuda.so.0"),
-        ):
-            shutil.copy2(extracted / src_rel, dst / dst_name)
+        # Mirror the image's lib/ layout, including the release's SONAME links.
+        # Build in isolation so an interrupted download leaves the old runtime usable.
+        package = tmp / "runtime" / "crispasr"
+        shutil.copytree(extracted / "lib", package, symlinks=True)
+        for name in ("_binding.py", "__init__.py", *_EXTRA_MODULES, "libcrispasr_helpers.so"):
+            shutil.copy2(LIB_DIR / "crispasr" / name, package / name)
+        shutil.rmtree(LIB_DIR_GPU, ignore_errors=True)
+        shutil.move(str(package.parent), str(LIB_DIR_GPU))
+        (LIB_DIR_GPU / ".release").write_text(CRISPASR_RELEASE_TAG)
     logger.info("CrispASR CUDA runtime -> %s", LIB_DIR_GPU)
 
 
@@ -144,13 +156,17 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--model", choices=("1.7b", "0.6b", "both"), default="both")
     ap.add_argument("--gpu", action="store_true", help="also assemble the CUDA-enabled runtime")
+    ap.add_argument("--runtime-only", action="store_true", help="skip TTS weights, e.g. for ASR")
     ap.add_argument("--force", action="store_true", help="re-fetch even if already present")
     args = ap.parse_args()
     models = list(TALKERS) if args.model == "both" else [args.model]
 
-    fetch_lib(force=args.force)
     if args.gpu:
         fetch_lib_gpu(force=args.force)
+    else:
+        fetch_lib(force=args.force)
+    if args.runtime_only:
+        return
     fetch_gguf(models, force=args.force)
     backend_ids = {"1.7b": "qwen-gguf", "0.6b": "qwen-gguf-small"}
     logger.info(

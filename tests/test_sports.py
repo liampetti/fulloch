@@ -37,6 +37,17 @@ def _responses(http, *data):
     http.side_effect = [Mock(status_code=200, json=Mock(return_value=item)) for item in data]
 
 
+def test_requested_score_windows_keeps_distinct_requests():
+    assert sports.requested_score_windows("score today and yesterday") == ["yesterday", "today"]
+    assert sports.requested_score_windows("compare live and latest results") == ["live", "latest"]
+    assert sports.requested_score_windows("Lakers score") == []
+    assert sports.requested_score_windows("Lakers score now") == ["today"]
+    assert sports.requested_score_windows("Lakers score 2026-12-19") == ["2026-12-19"]
+    # The single-window accessor keeps its one-constraint contract.
+    assert sports.requested_score_window("Lakers score today") == "today"
+    assert sports.requested_score_window("score today and yesterday") is None
+
+
 def test_scores_use_verified_match_date_in_household_timezone(provider):
     _, http = provider
     _responses(

@@ -16,7 +16,7 @@ from typing import Optional
 
 from tools import notes
 from tools.capabilities import native_access_class, native_requires_deep_think
-from tools.sports import SCORES_TOOL, is_sports_score_request, requested_score_window
+from tools.sports import SCORES_TOOL, is_sports_score_request, requested_score_windows
 from tools.thinking_context import reset_handoff, set_handoff
 from tools.tool_registry import OperationOutcome, tool_registry
 from utils import intents
@@ -34,7 +34,7 @@ from utils.prompts import (
     EMPTY_EMISSION_REPAIR,
     FOREGROUND_HISTORY_MESSAGES,
     MEMORY_FRAMING_GUIDANCE,
-    assemble_foreground_history,
+    assemble_model_history,
     get_agent_system_prompt,
     watchlist_status_arguments,
 )
@@ -48,16 +48,28 @@ from .action_evidence import (
     without_execution_claims,
 )
 from .action_requests import unrequested_action
-from .agent_emission import normalize_emission, parse_model_emission, should_style_satellite_message
+from .agent_emission import (
+    normalize_emission,
+    normalize_score_actions,
+    parse_model_emission,
+    should_style_satellite_message,
+)
 from .agent_follow_up import (
     ReportRoute,
     disputed_answer_note,
     route_report_follow_up,
     startup_greeting_follow_up,
 )
+from .agent_gate import PreDispatchGate
 from .agent_plan import TurnPlan
 from .agent_search import PROMPT_STRIP_CHARS as _PROMPT_STRIP_CHARS  # noqa: F401 — Assistant export
-from .agent_search import TurnSearch, dated_score_search, last_user_question, normalise_search_query
+from .agent_search import (
+    TurnSearch,
+    dated_score_search,
+    last_user_question,
+    search_cache_key,
+    wants_follow_up_action,
+)
 from .foreground_context import (
     contextual_research_task,
     is_research_approval,
@@ -66,12 +78,12 @@ from .foreground_context import (
     requests_a_song_from_assistant,
     requests_research,
     research_uses_conversation,
-    select_prompt_profile,
+    select_turn_direction,
     social_turn,
 )
 from .live_fact_guard import date_time_conflict, live_fact_requirement, memory_framed
 from .research_task import (
-    RESEARCH_HISTORY_MESSAGES,
+    history_budget,
     is_unresolved_task_reference,
     prepare_research_brief,
 )
@@ -146,31 +158,6 @@ def _read_chat_observation(event):
     return {"role": "tool", "name": name, "content": result, "ts": event["ts"]}
 
 
-def _model_history(
-    history, visible_history, user_prompt, profile, disputed, *, limit=FOREGROUND_HISTORY_MESSAGES,
-    contextual_research=False,
-):
-    if profile == "conversation":
-        messages = [entry for entry in visible_history or [] if entry.get("role") != "tool"]
-        return assemble_foreground_history([*messages, {"role": "user", "content": user_prompt}])
-    if visible_history is None:
-        return assemble_foreground_history(history, limit=limit)
-    current_turn = next((i for i in reversed(range(len(history))) if history[i].get("role") == "user"), len(history))
-    # Keep internal tool evidence and the current turn's protocol, but use
-    # the published messages for the conversation before this turn.
-    published_tools = {entry["name"] for entry in visible_history if entry.get("role") == "tool"}
-    previous_outcomes = [] if contextual_research else [
-        entry for entry in history[:current_turn]
-        if entry.get("role") in {"tool", "system"} and entry is not disputed
-        and entry.get("name") not in published_tools
-    ]
-    messages = [*previous_outcomes, *visible_history]
-    if disputed:
-        messages.append(disputed)
-    messages.extend(history[current_turn:])
-    return assemble_foreground_history(messages, limit=limit)
-
-
 def _live_fact_step(plan, requirement):
     """Find an actual, successful tool observation for the requested live fact."""
     for planned in reversed(plan.steps):
@@ -189,10 +176,14 @@ def _live_fact_step(plan, requirement):
             continue
         if name == SCORES_TOOL:
             provider_evidence = (step.outcome or {}).get("evidence", {})
-            if not provider_evidence.get("matches") or (
-                requirement.sports_window is not None
-                and provider_evidence.get("window") != requirement.sports_window
-            ):
+            if not provider_evidence.get("matches"):
+                continue
+            # A pinned past day must match exactly. Current-ish requests
+            # (today/live/latest) accept any fresh structured result, so a
+            # retry that explored a different window can still answer the
+            # question instead of being rejected.
+            if (requirement.sports_window not in (None, "today", "live", "latest")
+                    and provider_evidence.get("window") != requirement.sports_window):
                 continue
         return step
     return None
@@ -644,6 +635,12 @@ class AgentLoop:
         cancel_check = self.cancel_check
         if session is not None and session.cancelled:
             return ""
+        # Typed lifecycle stream (telemetry.jsonl when enabled): every
+        # blocking or failure path in the loop emits its own event, so
+        # diagnosing a pathology no longer needs log archaeology.
+        telemetry_event(
+            "turn_start", turn_id=self.turn_id, source=source, satellite_id=self.satellite_id,
+        )
         self._light_trace = []
         self._light_clarification = False
         token = _current_satellite_id.set(self.satellite_id)
@@ -661,6 +658,18 @@ class AgentLoop:
                                 source=source, transcript=user_prompt, language=language,
                                 route=getattr(stats, "route", None), actions=self._light_trace,
                                 response=spoken, cancelled=bool(session is not None and session.cancelled))
+            if spoken:
+                # Content-free lifecycle marker: pairs with turn_start and
+                # the gate's tool_blocked events for near-real-time diagnosis.
+                # The work counters answer "how much did this turn cost?"
+                # without joining llm_start/tool_dispatch events.
+                telemetry_event(
+                    "reply_finalized", turn_id=self.turn_id, source=source,
+                    chars=len(spoken), route=getattr(stats, "route", None),
+                    llm_calls=getattr(stats, "llm_calls", 0),
+                    dispatches=getattr(stats, "tool_dispatches", 0),
+                    prompt_profile=getattr(stats, "prompt_profile", None),
+                )
             return spoken
         finally:
             current_response_intents_dir.reset(intents_token)
@@ -705,10 +714,9 @@ class AgentLoop:
         contextual_request = is_research_follow_up(user_prompt) or (
             explicit_research and research_uses_conversation(user_prompt)
         )
-        history_limit = (
-            RESEARCH_HISTORY_MESSAGES
-            if contextual_request or is_research_approval(user_prompt)
-            else FOREGROUND_HISTORY_MESSAGES
+        history_limit = history_budget(
+            contextual_request=contextual_request,
+            research_approved=is_research_approval(user_prompt),
         )
         visible_history = None
         transcript = getattr(host, "_chat_events_provider", None)
@@ -835,6 +843,7 @@ class AgentLoop:
         # Fresh even when callers reuse this AgentLoop instance for another run.
         search = TurnSearch()
         plan = TurnPlan(tool_registry, native_access_class)
+        gate = PreDispatchGate(plan, registry=tool_registry, intent_services=intents, turn_id=self.turn_id)
         # Set true once a note-write tool actually dispatches this turn, so a
         # confabulated "I saved this to your notes" can be scrubbed from the
         # spoken reply when no write happened (see strip_unfounded_save_claim).
@@ -870,7 +879,7 @@ class AgentLoop:
             and required_live_fact.clock_intent is None
             and set(required_live_fact.tools) <= _MEMORY_FRAME_TOOLS
         )
-        sports_window = requested_score_window(user_prompt) if sports_available else None
+        sports_windows = requested_score_windows(user_prompt) if sports_available else []
         # Ordinary clock requests are already handled by the existing local
         # fast path. This guard addresses the model-routed translation path.
         if required_live_fact and required_live_fact.clock_intent and not requests_translation(user_prompt):
@@ -986,15 +995,31 @@ class AgentLoop:
                         max_stalls=1 if iteration == 0 else 0,
                     ):
                         turn_history = host._history_for(self.satellite)
-                        prompt_profile = "conversation" if reply_only_retry else select_prompt_profile(
-                            user_prompt, turn_history, plan_active=bool(plan.steps) or iteration > 0,
+                        # One direction decision per model call: prompt profile
+                        # plus, for full-profile turns, the focused guidance
+                        # sections and tool catalogue (core.foreground_context).
+                        direction = select_turn_direction(
+                            user_prompt, turn_history,
+                            reply_only_retry=reply_only_retry,
+                            plan_steps=plan.steps, iteration=iteration,
                         )
-                        model_history = _model_history(
+                        prompt_profile = direction.profile
+                        model_history = assemble_model_history(
                             turn_history, visible_history, user_prompt, prompt_profile, disputed, limit=history_limit,
                             contextual_research=contextual_request,
                         )
                         if stats is not None:
                             stats.prompt_profile = prompt_profile
+                        telemetry_event(
+                            "prompt_direction",
+                            iteration=iteration,
+                            source=source,
+                            profile=direction.profile,
+                            sections=sorted(direction.sections) if direction.sections else None,
+                            hidden=direction.hidden,
+                            reason=direction.reason,
+                            turn_id=self.turn_id,
+                        )
                         if reply_only_retry:
                             model_history.append({
                                 "role": "tool", "name": "plan_guard",
@@ -1034,6 +1059,8 @@ class AgentLoop:
                             contextual_research=contextual_request,
                             user_prompt=user_prompt,
                             checked_time=checked_time,
+                            voice_output=source == "voice",
+                            sections=direction.sections,
                         )
                     telemetry_event(
                         "llm_complete",
@@ -1121,18 +1148,13 @@ class AgentLoop:
             emission = normalized.emission
             emission_text = normalized.history_text
 
-            actions = emission.get("actions") or []
-            for action in actions:
-                if len(actions) == 1 and sports_lookup_required and intents.is_web_search(action.get("intent")):
-                    action["intent"] = SCORES_TOOL
-                elif tool_registry.canonical_name(action.get("intent", "")) != SCORES_TOOL:
-                    continue
-                args, kwargs = intents.coerce_args(action.get("args"))
-                query = kwargs.get("query", args[0] if args else "")
-                when = sports_window or kwargs.get("when", args[1] if len(args) > 1 else "today")
-                action["args"] = [query, when]
-                emission.pop("delivery", None)
-                emission_text = json.dumps(emission)
+            if sports_available and emission.get("actions"):
+                normalize_score_actions(
+                    emission["actions"], registry=tool_registry, intent_services=intents,
+                    required=sports_lookup_required, windows=sports_windows, initial=not plan.steps,
+                )
+            if emission.get("actions") and not plan.steps:
+                emission["actions"] = plan.coalesce_reads(emission["actions"])
 
             reply_text = emission.get("reply")
             if not emission.get("actions") and (
@@ -1202,13 +1224,11 @@ class AgentLoop:
             if actions and from_model:
                 # Reject the entire batch before publishing or staging it. A
                 # rejected plan must never become pending work on a later pass.
-                blocked = None
-                if social:
-                    blocked = actions[0]["intent"]
-                elif all(intents.is_registered_tool(action["intent"]) for action in actions):
-                    blocked = unrequested_action(actions, user_prompt, prior_history, tool_registry, steps=plan.steps)
-                if blocked:
-                    logger.warning("Withheld model plan: no user request for %s", blocked)
+                verdict = gate.unrequested(
+                    actions, user_prompt=user_prompt, prior_history=prior_history, social=social,
+                )
+                if not verdict.allowed:
+                    logger.warning("Withheld model plan: no user request for %s", verdict.intent)
                     if social and not reply_only_retry and iteration < MAX_AGENT_CALLS_PER_TURN - 1:
                         reply_only_retry = True
                         continue
@@ -1220,14 +1240,17 @@ class AgentLoop:
                     if request_live_fact_repair(iteration):
                         continue
                     drafted = str(emission.get("reply") or "").strip()
-                    if memory_framing_attempted:
-                        # Only a draft that explicitly disclaims its currency
-                        # may pass; an unframed guess still gets the canned
-                        # fallback.
-                        if not memory_framed(drafted):
-                            return plan.finish(response(live_lookup_fallback), include_results=bool(evidence.records))
+                    if memory_framed(drafted):
+                        # A draft that already disclaims its currency is a
+                        # valid answer. Deliver it before the framing ladder
+                        # so a good late reply is never replaced by canned
+                        # text, even on the final iteration when no repair or
+                        # framing retry is available.
                         emission = {"reply": drafted}
                         emission_text = json.dumps(emission)
+                    elif memory_framing_attempted:
+                        # An unframed guess still gets the canned fallback.
+                        return plan.finish(response(live_lookup_fallback), include_results=bool(evidence.records))
                     elif request_memory_framing(iteration):
                         continue
                     else:
@@ -1238,11 +1261,28 @@ class AgentLoop:
                         emission = {"reply": verified_clock}
                         emission_text = json.dumps(emission)
 
-            if emission.get("actions") and plan.repeated_without_progress(emission["actions"]):
+            if emission.get("actions") and not gate.repeated(emission["actions"], iteration=iteration).allowed:
                 if translation_pending and not evidence.records:
                     return response("agent_translation_unavailable")
+                if (memory_frameable and not evidence.records
+                        and iteration < MAX_AGENT_CALLS_PER_TURN - 1
+                        and request_memory_framing(iteration)):
+                    # The plan is stuck on a failing read, but an honest,
+                    # explicitly unverified answer is still possible. Offer
+                    # the memory-framing attempt instead of stopping on a
+                    # bare blocker; the live-fact gate delivers a framed
+                    # draft if the model produces one.
+                    logger.warning(
+                        "Stuck plan: offering one memory-framed answer turn_id=%s observations=%d",
+                        self.turn_id, len(plan.observations),
+                    )
+                    telemetry_event(
+                        "agent_no_progress_framing", turn_id=self.turn_id,
+                        observations=len(plan.observations),
+                    )
+                    continue
                 blocker = response("agent_no_progress")
-                findings = search.output_parts(plan.output(include_lookups=True))
+                findings = search.output_parts(plan.output(include_findings=True))
                 spoken = " ".join([*findings, blocker])
                 logger.warning(
                     "Stopping unchanged agent plan turn_id=%s observations=%d",
@@ -1283,11 +1323,24 @@ class AgentLoop:
                     spoken = plan.finish(question, include_results=True)
                     host._record_spoken(spoken)
                     return spoken
-                if iteration < MAX_AGENT_CALLS_PER_TURN - 1:
+                # Allow one targeted correction per observation, instead of
+                # repeatedly asking for a new answer with unchanged evidence.
+                if iteration < MAX_AGENT_CALLS_PER_TURN - 1 and plan.request_reply_repair():
                     continue
                 if translation_pending and not evidence.records:
                     return response("agent_translation_unavailable")
-                return plan.finish(response("agent_steps_incomplete"), include_results=True)
+                # An unfinished optional lookup does not make the answer
+                # "incomplete": the findings already gathered can answer the
+                # question. Only pending operations the user asked to run
+                # justify an incomplete-work notice.
+                if any(native_access_class(plan.name(step.action)) != "read" for step in plan.pending()):
+                    spoken = plan.finish(response("agent_steps_incomplete"), include_results=True)
+                else:
+                    spoken = plan.finish("", include_results=True, report_unfinished=False)
+                    if not spoken.strip():
+                        spoken = without_execution_claims(str(emission.get("reply") or "").strip())
+                host._record_spoken(spoken)
+                return spoken
 
             if emission.get("actions"):
                 # Store the plan, not a model-authored outcome written before
@@ -1344,7 +1397,10 @@ class AgentLoop:
                         reply = without_execution_claims(reply)
                     else:
                         reply = ""
-                    reply = plan.finish(reply or ("" if plan.output() else evidence.response()), include_results=True)
+                    reply = plan.finish(
+                        reply or ("" if plan.output() else evidence.response()),
+                        include_results=True, composed=bool(reply),
+                    )
                     turn_history = host._history_for(self.satellite)
                     if turn_history:
                         turn_history[-1] = {"role": "assistant", "content": json.dumps({"reply": reply})}
@@ -1380,28 +1436,21 @@ class AgentLoop:
             batch = plan.stage(actions[:3])
 
             # Hallucinated-tool guard (direct registry match, not a heuristic
-            # read of the observation): a weaker model — especially a remote one
-            # without the GBNF grammar — sometimes invents a tool name that was
-            # never in its prompt, then fabricates an answer from priors when
-            # told it "failed". If ANY action this emission names a tool that
-            # isn't loaded, block the turn up front (before dispatching the valid
-            # ones, so no partial side effects) and speak a canned "can't do
-            # that" instead of letting it replan into a fabrication.
-            unknown = [
-                a.get("intent", "?")
-                for a in actions[:3]
-                if not intents.is_registered_tool(a.get("intent"))
-            ]
-            if unknown:
+            # read of the observation): block the turn up front (before
+            # dispatching the valid ones, so no partial side effects) and
+            # speak a canned "can't do that" instead of letting it replan
+            # into a fabrication. The gate records the typed block reason.
+            verdict = gate.unknown_tools(actions[:3])
+            if not verdict.allowed:
                 logger.warning(
                     "Agent called unregistered tool(s) %s; blocking fabrication",
-                    unknown,
+                    list(verdict.intents),
                 )
                 host._emit_agent_event(
                     "observation",
                     {
-                        "intent": unknown[0],
-                        "result": f"Blocked: tool {unknown[0]!r} is not available.",
+                        "intent": verdict.intent,
+                        "result": f"Blocked: tool {verdict.intent!r} is not available.",
                     },
                     source=source,
                 )
@@ -1429,13 +1478,14 @@ class AgentLoop:
                     source=source,
                 )
 
-                # Per-turn idempotent web search: if this exact query already
-                # ran this turn, reuse the cached summary instead of paying
-                # for another SearXNG round-trip + summarise.
+                # Per-turn idempotent web search: if this exact retrieval
+                # already ran this turn (query AND profile/category/time
+                # range/page), reuse the cached summary instead of paying for
+                # another SearXNG round-trip + summarise.
                 search_query = None
                 cached_step = None
                 if intents.is_web_search(intent_name):
-                    search_query = normalise_search_query(action.get("args") or [])
+                    search_query = search_cache_key(action.get("args") or [])
                     cached_step = search.cached(search_query)
 
                 web_summarised = False
@@ -1450,6 +1500,12 @@ class AgentLoop:
                     step = cached_step
                     web_summarised = True
                     reused = True
+                    # Cache entries only exist for answered lookups, so the
+                    # status is known without re-summarising.
+                    telemetry_event(
+                        "search_summary", turn_id=self.turn_id, status="answered",
+                        chars=len(cached_step.text), cache=True, iteration=iteration,
+                    )
                 else:
                     # A web search blocks on a SearXNG round-trip that can run
                     # many seconds (engine timeouts / rate-limits). Play the
@@ -1494,6 +1550,10 @@ class AgentLoop:
                             prior_history if contextual_request or contextual_research else [],
                         )
                         action = {**action, "args": [objective]}
+                    telemetry_event(
+                        "tool_dispatch", turn_id=self.turn_id, iteration=iteration,
+                        intent=action.get("intent"), source=source,
+                    )
                     _t_dispatch = time.monotonic()
                     # Single typed boundary: handle_action runs the tool,
                     # classify_step maps any leading sentinel to a StepKind so
@@ -1572,6 +1632,13 @@ class AgentLoop:
                         # still forces a replan via web_summarised below.
                         step = search.accept(search_query, summary, step)
                         web_summarised = True
+                        # Content-free lookup outcome: contract status and the
+                        # delivered answer length, never the query or content.
+                        telemetry_event(
+                            "search_summary", turn_id=self.turn_id,
+                            status=search.last_status, chars=len(step.text),
+                            cache=False, iteration=iteration,
+                        )
 
                 if sports_score_required and intent_name == sports_tool and step.should_replan and step.in_output:
                     step = replace(step, text=response(live_lookup_fallback))
@@ -1671,6 +1738,25 @@ class AgentLoop:
                     and (later.action.get("depends_on") or plan.name(later.action) in NOTE_WRITE_TOOLS)
                     for later in batch[batch.index(planned_step) + 1:]
                 )
+                # A single answered, sufficient summary from a search-only plan
+                # with no pending work can be delivered directly. The replan
+                # generation it would trigger only paraphrases the summary —
+                # the reply branch already delivers a lone search summary
+                # verbatim. Anything else (mixed plans, shortfalls, conflicts,
+                # follow-up actions, sports verification, translation) keeps
+                # the replan path.
+                search_only_plan = all(
+                    intents.is_web_search(plan.name(staged.action)) for staged in plan.steps
+                )
+                if (web_summarised and not step.should_replan and search_only_plan
+                        and search.last_status == "answered" and len(search.summaries) == 1
+                        and not plan.pending() and not dependent_replan
+                        and not sports_score_required
+                        and not requests_translation(user_prompt)
+                        and not wants_follow_up_action(user_prompt)):
+                    spoken = plan.finish(search.summaries[0])
+                    host._record_spoken(spoken)
+                    return spoken
                 if web_summarised or step.should_replan or lookup_replan or translation_replan or dependent_replan:
                     if web_summarised and requests_translation(user_prompt):
                         translation_pending = True
@@ -1749,10 +1835,14 @@ class AgentLoop:
 
         def generate(model):
             # Each client gets its own prompt budget and disposable history.
+            # The declared scaling label travels on the client the cascade
+            # selected, so a capable tier's prompt is built for it without
+            # any model-name inference.
             return host._generate_with_context_recovery(
                 user_prompt=None, grammar=host.grammar, history=list(history),
                 system_prompt=get_agent_system_prompt(
                     host.wakeword_name, context_tokens=getattr(model, "context_tokens", None),
+                    capability=getattr(model, "_fulloch_capability", "compact"),
                     **prompt_options,
                 ),
                 cancel_check=self.cancel_check, stats=self.stats,

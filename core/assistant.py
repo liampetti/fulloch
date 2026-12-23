@@ -1047,7 +1047,8 @@ class Assistant:
             else:
                 name = cfg.get("name") or ("Laya" if kind == "laya" else self._llm_stat_label(cfg))
             tier = Tier(cfg.get("id", f"legacy-{kind}"), kind, name, enabled=cfg.get("enabled", True),
-                        interval=cfg.get("health_interval", REMOTE_LLM_RETRY_COOLDOWN_S))
+                        interval=cfg.get("health_interval", REMOTE_LLM_RETRY_COOLDOWN_S),
+                        capability=cfg.get("capability", "compact"))
             tiers.append(tier)
             if not tier.enabled:
                 continue
@@ -1078,6 +1079,15 @@ class Assistant:
                     local._fulloch_on_memory_emergency = self.thinking_jobs.cancel_for_memory_pressure
                     tier.client = local
                     tier.ok = True
+                # Generation call sites read the declared scaling label from
+                # the client in scope; mirror it there (established ad-hoc
+                # attribute pattern, see _fulloch_backend_state).
+                if tier.client is not None:
+                    try:
+                        tier.client._fulloch_capability = tier.capability
+                    except AttributeError:
+                        logger.warning("Client for tier %s does not accept attributes; "
+                                       "prompts will use the compact default", tier.id)
                 if kind != "laya" and self.slm_model is None:
                     self.grammar, self.slm_model = grammar, tier.client
             except Exception:
@@ -1212,6 +1222,7 @@ class Assistant:
                             breeze_tts=self._tts_backend == "breeze-tts-2-gguf",
                             obsidian_edit_enabled=notes._obsidian_edit_allowed(),
                             context_tokens=getattr(model, "context_tokens", None),
+                            capability=getattr(model, "_fulloch_capability", "compact"),
                         ),
                     )
                 except RemoteUnreachable:
@@ -1506,13 +1517,13 @@ class Assistant:
         if isinstance(context_tokens, int) and context_tokens > 0:
             output_reserve = min(int(kwargs.get("max_new_tokens") or 1024), 1024)
             kwargs["max_new_tokens"] = output_reserve
+            # Margin defaults to the shared formula in utils.prompts.context_budget.
             turn_history.fit_prompt_history(
                 kwargs.setdefault("history", _active_conversation_history(self)),
                 system_prompt=str(kwargs.get("system_prompt") or ""),
                 user_prompt=kwargs.get("user_prompt"),
                 context_tokens=context_tokens,
                 output_reserve=output_reserve,
-                margin=max(256, int(context_tokens * 0.08)),
                 allow_estimated_overflow=True,
             )
         stats = kwargs.get("stats")
@@ -1975,6 +1986,7 @@ class Assistant:
             return "", ""
         finally:
             job.progress = reporter.progress.copy()
+            job.stage_seconds = dict(reporter.stage_seconds)
         if title := re.search(r"(?m)^# (.+)$", report):
             job.title = title[1].strip()
         return report, ""

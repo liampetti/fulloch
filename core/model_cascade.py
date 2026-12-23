@@ -28,7 +28,20 @@ class Tier:
     last_request: float = 0
     interval: float = 30
     in_flight: int = 0
+    # Declared prompt-scaling label for this tier ("compact" default,
+    # "capable" for larger models). Mirrored onto the client as
+    # `_fulloch_capability` so generation call sites can read it without
+    # cascade context. Never inferred from model names.
+    capability: str = "compact"
     wake: threading.Event = field(default_factory=threading.Event)
+    # Per-tier usage accounting. Backends that report usage (the OpenAI-
+    # compatible client) fill token counters; local ones that expose none
+    # stay at zero rather than guessing. `calls` counts attempts, including
+    # ones that failed over, so failover pressure is visible per tier.
+    calls: int = 0
+    failed_calls: int = 0
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
 
     @property
     def label(self):
@@ -148,7 +161,10 @@ class ModelCascade:
             else:
                 state = "standby" if selected else "active"
             selected |= state == "active"
-            rows.append({"id": tier.id, "model": tier.label, "state": state, "kind": tier.kind})
+            rows.append({"id": tier.id, "model": tier.label, "state": state, "kind": tier.kind,
+                         **({"calls": tier.calls, "failed_calls": tier.failed_calls,
+                             "prompt_tokens": tier.prompt_tokens,
+                             "completion_tokens": tier.completion_tokens} if tier.calls else {})})
         if not selected:
             rows.append({"model": "Fast Commands", "state": "active"})
         return rows
@@ -173,7 +189,14 @@ class ModelCascade:
                 generation = tier.process_generation
                 tier.in_flight += 1
                 tier.revision += 1
+                tier.calls += 1
                 revision = tier.revision
+            # Attribute whatever usage the operation records to this tier.
+            # Clients update `stats` synchronously inside generate(), so the
+            # delta is exact for this attempt (including any context-recovery
+            # retries the operation performs).
+            prompt_before = stats.llm_prompt_tokens if stats is not None else 0
+            output_before = stats.llm_output_tokens if stats is not None else 0
             # Share the wait for a first response, reserving time for standbys.
             token = failover_deadline.set((deadline, max(1, available)) if deadline else None)
             available -= 1
@@ -184,6 +207,7 @@ class ModelCascade:
                     return ""
                 logger.warning("Cascade: %s unavailable: %s", tier.id, exc)
                 with self._lock:
+                    tier.failed_calls += 1
                     if tier.revision == revision:
                         tier.ok, tier.generation = False, generation
                 if stats is not None:
@@ -193,6 +217,9 @@ class ModelCascade:
                 continue
             else:
                 with self._lock:
+                    if stats is not None:
+                        tier.prompt_tokens += max(0, stats.llm_prompt_tokens - prompt_before)
+                        tier.completion_tokens += max(0, stats.llm_output_tokens - output_before)
                     if tier.revision == revision:
                         tier.ok, tier.last_request = True, time.monotonic()
             finally:

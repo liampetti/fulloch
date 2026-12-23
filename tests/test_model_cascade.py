@@ -294,3 +294,56 @@ def test_disabled_entries_are_not_provisioned(tmp_path, monkeypatch):
 def test_invalid_priority(entries):
     with pytest.raises(ValueError):
         resolve_models({"llm": {"priority": entries}})
+
+
+def test_tier_usage_is_attributed_per_call(assistant):
+    # The OpenAI-compatible client records usage on `stats` synchronously;
+    # the cascade attributes the delta to the tier that served the call.
+    cascade = assistant.model_cascade
+    remote = cascade.models[0]
+
+    def counting_generate(*args, **kwargs):
+        stats = kwargs.get("stats")
+        if stats is not None:
+            stats.llm_prompt_tokens += 120
+            stats.llm_output_tokens += 30
+        return '{"reply": "From Strata."}'
+
+    cascade.remote.generate.side_effect = counting_generate
+    stats = TurnStats()
+    assert turn(assistant, stats) == "From Strata."
+
+    assert remote.calls == 1
+    assert remote.failed_calls == 0
+    assert remote.prompt_tokens == 120
+    assert remote.completion_tokens == 30
+    assert stats.llm_prompt_tokens == 120
+    rows = {row["id"]: row for row in cascade.status()}
+    assert rows[remote.id]["calls"] == 1
+    assert rows[remote.id]["prompt_tokens"] == 120
+    assert rows[remote.id]["completion_tokens"] == 30
+
+
+def test_failed_over_calls_are_counted_per_tier(assistant):
+    cascade = assistant.model_cascade
+    remote, local = cascade.models[0], next(t for t in cascade.models if t.kind == "local")
+    cascade.remote.generate.side_effect = RemoteUnreachable("connection refused")
+
+    assert turn(assistant) == "From local."
+
+    assert remote.calls == 1
+    assert remote.failed_calls == 1
+    assert local.calls == 1
+    assert local.failed_calls == 0
+    rows = {row["id"]: row for row in cascade.status()}
+    assert rows[remote.id]["failed_calls"] == 1
+    # The local mock records no usage: honest zeros, not invented numbers.
+    assert rows[local.id]["prompt_tokens"] == 0
+    # A tier that never served shows no usage rows at all.
+    laya_row = next(row for row in cascade.status() if row["kind"] == "laya")
+    assert "calls" not in laya_row
+
+
+def test_tier_capability_defaults_to_compact():
+    # The scaling label is declared in config, never inferred from names.
+    assert Tier("t", "local", "Some 35B Model").capability == "compact"

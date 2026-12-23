@@ -174,7 +174,11 @@ def test_light_trace_correlates_text_and_verified_tool_result(monkeypatch):
         return "Done."
     monkeypatch.setattr(loop, "_run", run)
     assert loop.run("turn off table") == "Done."
-    kind, trace = events[0]
+    kinds = [kind for kind, _ in events]
+    # The lifecycle stream brackets every turn; light_turn stays the detailed trace.
+    assert kinds[0] == "turn_start"
+    assert kinds[-1] == "reply_finalized"
+    kind, trace = events[kinds.index("light_turn")]
     assert kind == "light_turn"
     assert (trace["turn_id"], trace["satellite_id"], trace["transcript"], trace["response"]) == (
         "turn", "sat", "turn off table", "Done.")

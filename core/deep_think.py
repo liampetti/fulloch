@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import textwrap
+import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -267,6 +268,10 @@ class Reporter:
         self.model_lock = model_lock
         self.research_brief = research_brief
         self.progress: dict[str, int] = {}
+        # Wall-clock seconds spent in model generation per stage (all attempts,
+        # including failures), so report latency is attributable without log
+        # archaeology.
+        self.stage_seconds: dict[str, float] = {}
         names = (HOME_TOOLS if home_only else PUBLIC_TOOLS) + MATH_TOOLS
         self.capabilities = {
             name: capability for name, capability in native_capabilities(names).items()
@@ -364,13 +369,21 @@ class Reporter:
                         minimum_timeout,
                         REPORT_PROMPT_TIME_ALLOWANCE + request_tokens / REPORT_GENERATION_TOKENS_PER_SECOND,
                     )
-                text = self.client.generate(
-                    system_prompt=system_prompt, user_prompt=user_prompt,
-                    response_schema=schema, max_new_tokens=request_tokens, temperature=0.0,
-                    output_policy="research", recover_on_failure=False, diagnostics=diagnostics,
-                    cancel_check=self.cancelled,
-                    generation_timeout=generation_timeout,
-                )
+                started = time.monotonic()
+                try:
+                    text = self.client.generate(
+                        system_prompt=system_prompt, user_prompt=user_prompt,
+                        response_schema=schema, max_new_tokens=request_tokens, temperature=0.0,
+                        output_policy="research", recover_on_failure=False, diagnostics=diagnostics,
+                        cancel_check=self.cancelled,
+                        generation_timeout=generation_timeout,
+                    )
+                finally:
+                    # Time every attempt, including failures: a stage that
+                    # timed out twice owes the same latency explanation.
+                    self.stage_seconds[stage] = (
+                        self.stage_seconds.get(stage, 0.0) + time.monotonic() - started
+                    )
                 self.check_interrupted()
             except ContextExhaustedError as exc:
                 self.check_interrupted()

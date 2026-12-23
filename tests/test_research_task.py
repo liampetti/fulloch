@@ -4,11 +4,39 @@ import json
 
 from core.background_jobs import BackgroundJob, BackgroundJobManager, JobSnapshot, JobStatus
 from core.research_task import (
+    RESEARCH_HISTORY_MESSAGES,
+    history_budget,
     is_unresolved_task_reference,
     match_research_task,
     resolve_research_task,
     task_status_intent,
 )
+
+
+def test_history_budget_is_the_single_owner_of_history_windowing():
+    from utils.prompts import FOREGROUND_HISTORY_MESSAGES
+
+    assert history_budget(contextual_request=False, research_approved=False) == FOREGROUND_HISTORY_MESSAGES
+    assert history_budget(contextual_request=True, research_approved=False) == RESEARCH_HISTORY_MESSAGES
+    assert history_budget(contextual_request=False, research_approved=True) == RESEARCH_HISTORY_MESSAGES
+    assert RESEARCH_HISTORY_MESSAGES > FOREGROUND_HISTORY_MESSAGES
+
+
+def test_assemble_model_history_conversation_profile_uses_published_messages():
+    from utils.prompts import assemble_model_history
+
+    visible = [
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": "hello"},
+        {"role": "tool", "name": "read_note", "content": "internal evidence"},
+    ]
+    history = [{"role": "user", "content": "older internal turn"}]
+    messages = assemble_model_history(history, visible, "how are you?", "conversation", None)
+
+    # The conversation profile drops tool evidence and keeps the published
+    # exchange plus the current request.
+    assert [message["role"] for message in messages] == ["user", "assistant", "user"]
+    assert messages[-1]["content"] == "how are you?"
 
 
 def test_task_record_round_trips_with_objective_constraints_and_lineage():
@@ -40,6 +68,15 @@ def test_task_record_round_trips_with_objective_constraints_and_lineage():
     assert resumed.snapshot.task_record["execution_status"] == "queued"
     assert resumed.snapshot.task_record["delivery_status"] == "pending"
     manager.cancel(job_id)
+
+
+def test_stage_seconds_survive_checkpoint_and_reach_the_job_view():
+    job = BackgroundJob("stage-job", JobSnapshot("Research solar options"))
+    job.stage_seconds = {"Planning": 1.234, "Writing the report": 45.678}
+
+    resumed = BackgroundJob.from_checkpoint(job.checkpoint())
+    assert resumed.stage_seconds == {"Planning": 1.234, "Writing the report": 45.678}
+    assert resumed.view()["stage_seconds"] == {"Planning": 1.23, "Writing the report": 45.68}
 
 
 def test_generic_retry_resolves_to_prior_objective_and_preserves_constraints():

@@ -391,6 +391,39 @@ def test_executed_lookup_failure_is_not_hidden_by_research_acknowledgement():
     assert "get conversation history" in plan.finish(include_results=True)
 
 
+def test_coalesce_reads_dedupes_equivalent_lookups_and_reindexes_dependencies():
+    registry = ToolRegistry()
+    registry.register_tool(lambda query: "", name="external_information")
+    registry.register_tool(lambda content: "", name="append_to_today")
+    plan = TurnPlan(registry, lambda name: "write" if name == "append_to_today" else "read")
+
+    # Equivalent queries (case/spacing only) collapse through the normalised
+    # search key, keeping the first occurrence.
+    assert plan.coalesce_reads([_search(" Latest  NEWS! "), _search("latest news")]) == [
+        _search(" Latest  NEWS! "),
+    ]
+    # Distinct lookups are all kept.
+    assert len(plan.coalesce_reads([_search("news today"), _search("weather tomorrow")])) == 2
+    # A write between two identical reads invalidates the cache: a write can
+    # change the answer to a later identical read, so it must not be deduped.
+    assert len(plan.coalesce_reads([
+        _search("news"), {"intent": "append_to_today", "args": ["note"]}, _search("news"),
+    ])) == 3
+
+    # depends_on indices are remapped onto the deduplicated plan.
+    remapped = plan.coalesce_reads([
+        {"intent": "external_information", "args": ["news"], "depends_on": []},
+        {"intent": "external_information", "args": ["news"]},
+        {"intent": "append_to_today", "args": ["note"], "depends_on": [0, 1]},
+    ])
+    assert len(remapped) == 2
+    assert remapped[-1]["depends_on"] == [0]
+
+    # Malformed dependencies are left untouched for stage() to reject.
+    malformed = [_search("news"), {"intent": "external_information", "args": ["news"], "depends_on": [5]}]
+    assert plan.coalesce_reads(malformed) == malformed
+
+
 def test_generation_failure_keeps_results_and_reports_remaining_work(turn):
     turn.catch.return_value = {"actions": [_search(),
         {"intent": "append_to_today", "args": ["Unresearched guess"], "depends_on": [0]}]}

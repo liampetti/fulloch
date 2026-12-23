@@ -2,6 +2,9 @@
 
 import inspect
 import logging
+import math
+import types
+import typing
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, List, Optional
 
@@ -121,6 +124,10 @@ class Param:
     name: str
     required: bool
     default: Any = None
+    # Raw signature annotation (or None). Drives pre-dispatch argument
+    # coercion; never used for validation, so unconvertible values pass
+    # through and the tool itself rejects them.
+    annotation: Any = None
 
 
 @dataclass
@@ -132,20 +139,128 @@ class ToolSchema:
     thinking_outcome: bool = False
 
 
+def _resolve_annotations(func: Callable) -> dict:
+    """Signature annotations with postponed (string) forms resolved.
+
+    ``from __future__ import annotations`` turns every annotation into a
+    string; coercion needs the real type, so resolve once at registration
+    and fall back to the raw value when resolution fails (forward
+    references to not-yet-defined names).
+    """
+    try:
+        return typing.get_type_hints(func)
+    except Exception:
+        return {}
+
+
 def _extract_params(func: Callable) -> List[Param]:
+    hints = _resolve_annotations(func)
     params = []
     for name, p in inspect.signature(func).parameters.items():
         if name == "self":
             continue
         required = p.default is inspect.Parameter.empty
+        if p.annotation is inspect.Parameter.empty:
+            annotation = None
+        else:
+            annotation = hints.get(name, p.annotation)
         params.append(
             Param(
                 name=name,
                 required=required,
                 default=None if required else p.default,
+                annotation=annotation,
             )
         )
     return params
+
+
+def _annotation_type(annotation):
+    """The single concrete type an annotation pins a value to, else None.
+
+    ``Optional[int]``/``int | None`` resolve to ``int``. A real multi-type
+    union (``int | str``) resolves to None: any member may legitimately
+    accept the value as-is, so coercion must not guess.
+    """
+    if annotation is None:
+        return None
+    origin = typing.get_origin(annotation)
+    if origin is typing.Union or origin is getattr(types, "UnionType", None):
+        members = [a for a in typing.get_args(annotation) if a is not type(None)]
+        return members[0] if len(members) == 1 else None
+    return annotation
+
+
+def coerce_value(value, param):
+    """Convert one loosely typed argument value toward its declared type.
+
+    The pi-style coercion layer: grammar-less remote models constantly emit
+    ``"75"`` for an int, ``"true"`` for a bool, or a bare scalar where a list
+    is expected. Each mismatch is normally a full JSON-repair round-trip (an
+    extra LLM call and a hammering risk); coercion absorbs the cheap ones
+    here. Never raises and never rewrites structured values: anything it
+    cannot convert with confidence passes through unchanged so validation
+    errors still surface at the tool.
+    """
+    if param is None or isinstance(value, dict):
+        return value
+    if param.annotation is None:
+        # No declared type: fall back to the default's concrete type.
+        target = None
+        if param.default is not None:
+            candidate = type(param.default)
+            if candidate in (int, float, bool, list):
+                target = candidate
+    else:
+        # A declared annotation governs, even when it resolves to None
+        # (a multi-type union): the value may legitimately match any member.
+        target = _annotation_type(param.annotation)
+    if target is None:
+        return value
+    if target is list or typing.get_origin(target) is list:
+        if isinstance(value, list):
+            return value
+        if isinstance(value, tuple):
+            return list(value)
+        # A single value where the tool declares a list parameter.
+        return [value]
+    if isinstance(value, (list, tuple)):
+        return value
+    if target is bool:
+        if isinstance(value, str):
+            text = value.strip().lower()
+            if text in ("true", "yes", "1", "on"):
+                return True
+            if text in ("false", "no", "0", "off", ""):
+                return False
+        return value
+    if target in (int, float):
+        if isinstance(value, bool):
+            return value  # bool is an int subclass; never silently rewrite
+        if isinstance(value, float) and not math.isfinite(value):
+            return value  # nan/inf are never a valid numeric argument
+        if isinstance(value, str):
+            text = value.strip()
+            if target is float:
+                try:
+                    number = float(text)
+                except ValueError:
+                    return value
+                return number if math.isfinite(number) else value
+            try:
+                return int(text)
+            except ValueError:
+                try:
+                    number = float(text)
+                except ValueError:
+                    return value
+                return int(number) if number.is_integer() else value
+        if target is int and isinstance(value, float) and value.is_integer():
+            return int(value)
+        if target is float and isinstance(value, int):
+            return float(value)
+        return value
+    return value
 
 
 class ToolRegistry:
@@ -231,6 +346,10 @@ class ToolRegistry:
         available = self._availability.get(canonical)
         return available is None or available()
 
+    def registered_names(self) -> set[str]:
+        """Every registered canonical tool name, available or not."""
+        return set(self._schemas)
+
     def get_schema(self, name: str) -> Optional[ToolSchema]:
         """Return a tool's public schema, resolving aliases when necessary."""
         canonical = self.canonical_name(name)
@@ -240,6 +359,28 @@ class ToolRegistry:
         """Whether foreground calls to this tool must use the planning worker."""
         canonical = self.canonical_name(name)
         return bool(canonical and self._schemas[canonical].deep_think_only)
+
+    def coerce_arguments(self, name: str, args=None, kwargs=None):
+        """Coerce loosely typed args/kwargs toward the tool's declared types.
+
+        The single pre-dispatch coercion seam: positional values match params
+        by position, keyword values by name. Unknown tools and unknown params
+        pass through untouched. Returns ``(args, kwargs)``.
+        """
+        schema = self.get_schema(name)
+        if schema is None:
+            return list(args or []), dict(kwargs or {})
+        params = schema.params
+        by_name = {param.name: param for param in params}
+        coerced_args = [
+            coerce_value(value, params[i] if i < len(params) else None)
+            for i, value in enumerate(args or [])
+        ]
+        coerced_kwargs = {
+            key: coerce_value(value, by_name.get(key))
+            for key, value in (kwargs or {}).items()
+        }
+        return coerced_args, coerced_kwargs
 
     def execute_tool(
         self,

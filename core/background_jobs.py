@@ -69,6 +69,8 @@ class BackgroundJob:
     note_id: str = ""
     title: str = ""
     progress: dict[str, int] = field(default_factory=dict)
+    # Wall-clock generation seconds per reporter stage; attribution only.
+    stage_seconds: dict[str, float] = field(default_factory=dict)
     research_checkpoint: dict = field(default_factory=dict, repr=False)
     memory_safety_stop: bool = False
     checkpoint_engine: str = ""
@@ -138,6 +140,7 @@ class BackgroundJob:
             "finished_at": finished_at,
             "elapsed_seconds": round(max(0.0, duration_end - self.created_at), 2),
             "progress": self.progress.copy(),
+            "stage_seconds": {stage: round(seconds, 2) for stage, seconds in self.stage_seconds.items()},
             "partial_artifact_link": f"/reports/{quote(self.note_id, safe='/')}" if self.note_id else "",
             "acknowledgement_seconds": task_record.get("acknowledgement_seconds"),
             "job_duration_seconds": (

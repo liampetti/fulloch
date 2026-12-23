@@ -6,6 +6,10 @@ the agent plan, availability checks and execution-evidence guards.
 
 import json
 import re
+from dataclasses import dataclass
+from typing import Optional
+
+from utils import prompts
 
 _SOCIAL_TURN = re.compile(
     r"\s*(?:hello|hi|hey|good (?:morning|afternoon|evening)|"
@@ -195,6 +199,26 @@ def requests_a_song_from_assistant(user_prompt: str) -> bool:
     return _SING_REQUEST.fullmatch(user_prompt) is not None
 
 
+def _unresolved_prior(history: list[dict]) -> bool:
+    """Whether the newest prior message shows an unfinished flow: a tool
+    observation awaiting an answer, an open question, an emitted action, or a
+    pending task. The current user message is already appended by AgentLoop,
+    so everything before it is what the model is continuing — such turns need
+    the full schema and the full catalogue, because the next dispatch may
+    depend on tools the current phrasing never mentions.
+    """
+    prior = history[:-1] if history and history[-1].get("role") == "user" else history
+    if not prior:
+        return False
+    latest = str(prior[-1].get("content") or "")
+    return bool(
+        prior[-1].get("role") == "tool"
+        or "?" in latest
+        or '"actions"' in latest
+        or any(marker in latest.casefold() for marker in ("open task:", "pending task:"))
+    )
+
+
 def select_prompt_profile(user_prompt: str, history: list[dict], *, plan_active: bool = False) -> str:
     """Narrow only standalone social exchanges or explicit research handoffs.
 
@@ -205,16 +229,75 @@ def select_prompt_profile(user_prompt: str, history: list[dict], *, plan_active:
         return "full"
     if preference_question(user_prompt):
         return "conversation"
-    # The current user message has already been appended by AgentLoop.
-    prior = history[:-1] if history and history[-1].get("role") == "user" else history
-    if prior:
-        latest = str(prior[-1].get("content") or "")
-        if (prior[-1].get("role") == "tool" or "?" in latest
-                or '"actions"' in latest
-                or any(marker in latest.casefold() for marker in ("open task:", "pending task:"))):
-            return "full"
+    if _unresolved_prior(history):
+        return "full"
     if _SOCIAL_TURN.fullmatch(user_prompt):
         return "conversation"
     if is_standalone_research_request(user_prompt):
         return "research"
     return "full"
+
+
+@dataclass(frozen=True)
+class TurnDirection:
+    """One conservative decision per model turn.
+
+    `profile` selects the prompt shape (utils.prompts.get_agent_system_prompt).
+    `sections` is the guidance subset a *full-profile* turn keeps — or None to
+    keep all guidance and the complete tool catalogue. Both projections come
+    from the same signal map, so prose and signatures never disagree.
+    `hidden` counts catalogue signatures the narrowing removed (telemetry),
+    and `reason` records why the turn narrowed or stayed broad.
+    """
+
+    profile: str
+    sections: Optional[frozenset] = None
+    hidden: int = 0
+    reason: str = "full"
+
+
+def select_turn_direction(user_prompt: str, history: list[dict], *,
+                          reply_only_retry: bool = False, plan_steps=(),
+                          iteration: int = 0) -> TurnDirection:
+    """The single direction decision: prompt profile plus focused narrowing.
+
+    Consolidates what used to be two separate calls — profile selection here
+    and `select_capability_sections` at the prompt call site — so the history
+    guard that keeps follow-ups on an unfinished flow broad lives in one
+    place instead of being duplicated (and drifting) in two.
+
+    Narrowing only ever applies to full-profile turns: conversation, research,
+    continuation and compose keep their contracted prompts; a replan iteration
+    never narrows; and a turn continuing an unresolved flow (open question,
+    pending task, tool result awaiting an answer) keeps the full catalogue
+    even when its phrasing looks single-domain.
+    """
+    if reply_only_retry:
+        profile = "conversation"
+    elif plan_steps and all(step.status == "completed" for step in plan_steps):
+        # Every staged step finished: compose from observations, don't narrow.
+        profile = "compose"
+    elif plan_steps:
+        profile = "continuation"
+    else:
+        profile = select_prompt_profile(user_prompt, history, plan_active=iteration > 0)
+
+    if profile != "full":
+        return TurnDirection(profile=profile, reason=profile)
+    if iteration > 0:
+        return TurnDirection(profile="full", reason="replan")
+    if _unresolved_prior(history):
+        return TurnDirection(profile="full", reason="unresolved-context")
+    sections = prompts.select_capability_sections(user_prompt)
+    if sections is None:
+        # Unsignalled, or the matches span more than one tool group: the turn
+        # is ambiguous about what it needs, so keep every section and tool.
+        return TurnDirection(profile="full", reason="no-signal")
+    from tools.tool_registry import tool_registry
+
+    registered = tool_registry.registered_names()
+    focused = prompts.focused_tool_names(sections, registered=registered)
+    return TurnDirection(
+        profile="full", sections=sections,
+        hidden=len(registered - focused), reason="narrowed",
+    )

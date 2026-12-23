@@ -809,6 +809,12 @@ def remember_fact(content: str) -> str:
     return response("fact_saved")
 
 
+# Long-term facts are injected into every non-conversation prompt, so a
+# growing facts file must never crowd out conversation history or the
+# tool signatures. Newest facts win (the file is append-only).
+FACTS_BLOCK_MAX_CHARS = 1600
+
+
 def recall_facts() -> str:
     """Return saved facts as a prompt-ready 'Known facts' block (or '').
 
@@ -832,6 +838,14 @@ def recall_facts() -> str:
     if not body_lines:
         return ""
     body = "\n".join(body_lines)
+    if len(body) > FACTS_BLOCK_MAX_CHARS:
+        # Keep the most recent tail on a line boundary so a truncated fact
+        # never claims partial context, and mark that earlier facts exist.
+        tail = body[-FACTS_BLOCK_MAX_CHARS:]
+        cut = tail.find("\n")
+        if cut != -1:
+            tail = tail[cut + 1:]
+        body = "(earlier facts omitted)\n" + tail
     return f"## Known facts about the user\n{body}"
 
 

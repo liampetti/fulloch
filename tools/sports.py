@@ -22,7 +22,8 @@ _GAME_ID = re.compile(r"/(?:g|m)/[a-z0-9_]+", re.I)
 _SCORE = re.compile(r"\d{1,4}(?:\s*[-/–]\s*\d{1,4})?(?:\s*\(\d{1,4}(?:\.\d)?\))?")
 _SCORE_REQUEST = re.compile(
     r"\b(?:scores?|scoreboard|results?|who won|who(?: is|['’]s) winning|"
-    r"résultats?|spielst(?:and|ände)|ergebnisse?|marcador(?:es)?)\b", re.I,
+    r"résultats?|spielst(?:and|ände)|ergebnisse?|marcador(?:es)?)\b|"
+    r"\bhow(?: is|['’]s) .+ going(?: right now| today)?[?.!,\s]*$", re.I,
 )
 _SPORT_CONTEXT = re.compile(
     r"\b(?:sports?|games?|match(?:es)?|matchups?|league|football|soccer|basketball|baseball|"
@@ -49,16 +50,22 @@ def is_sports_score_request(text: str, *, follow_up: bool = False) -> bool:
     )
 
 
-def requested_score_window(text: str) -> str | None:
-    """Return a single explicit date or freshness constraint, if present."""
+def requested_score_windows(text: str) -> list[str]:
+    """Keep distinct requested windows separate from an unspecified window."""
     dates = local_time.extract_dates(text)
     if dates:
-        return dates[0] if len(dates) == 1 else None
+        return dates
     matches = [window for window, pattern in _DAY_REQUESTS.items() if pattern.search(text)]
-    if "yesterday" in matches and "today" in matches:
-        return None
-    window = next(iter(matches), None)
-    return "today" if window == "current" else window
+    if ("yesterday" in matches and "today" in matches
+            or "live" in matches and "latest" in matches and re.search(r"\b(?:and|both|compare)\b", text, re.I)):
+        return matches
+    return ["today" if matches[0] == "current" else matches[0]] if matches else []
+
+
+def requested_score_window(text: str) -> str | None:
+    """Return a single explicit date or freshness constraint, if present."""
+    windows = requested_score_windows(text)
+    return windows[0] if len(windows) == 1 else None
 
 
 def _game_refs(sports_results: dict):
@@ -187,7 +194,8 @@ def score_text(match: dict) -> str:
     name=SCORES_TOOL,
     description=(
         "Google Sports scores. Send only the team, league or matchup to SerpApi. "
-        "When: today, live, yesterday, latest (last available result), or YYYY-MM-DD."
+        "Choose one window per requested score: live for a match in progress, today, yesterday, "
+        "latest (last available result), or YYYY-MM-DD. Wait for the result before trying another window."
     ),
     available=available,
     thinking_outcome=True,

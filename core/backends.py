@@ -40,6 +40,8 @@ from pathlib import Path
 from typing import Callable, Optional
 from urllib.parse import urlsplit
 
+from utils.prompts import PROMPT_CAPABILITIES
+
 from .llm_cache_config import (
     DEFAULT_LOCAL_CONTEXT,
     validate_kv_cache_type,
@@ -977,6 +979,9 @@ def _resolve_priority(block: dict) -> dict:
         name = options.pop("name", "")
         enabled = options.pop("enabled", True)
         interval = options.pop("health_interval", 30)
+        capability = options.pop("capability", "compact")
+        if capability not in PROMPT_CAPABILITIES:
+            raise ValueError(f"Capability must be compact or capable for {key}")
         if type(interval) is not int or not 10 <= interval <= 3600:
             raise ValueError("Health check interval must be between 10 and 3600 seconds")
         if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{1,80}", key) or key in seen:
@@ -1015,7 +1020,8 @@ def _resolve_priority(block: dict) -> dict:
             if options.get("local_model") == "custom" and not options.get("model", "").lower().endswith(".gguf"):
                 raise ValueError("A custom local model must be a .gguf file")
         tier = resolve_models({LLM: options})[LLM]
-        tiers.append(dict(tier, id=key, name=name.strip(), enabled=enabled, health_interval=interval))
+        tiers.append(dict(tier, id=key, name=name.strip(), enabled=enabled,
+                          health_interval=interval, capability=capability))
     primary = next((t for t in tiers if t["enabled"]), None)
     if primary is None:
         primary = resolve_models({LLM: {"backend": "none"}})[LLM]
@@ -1059,6 +1065,7 @@ def resolve_models(config_models: Optional[dict], tts_language: Optional[str] = 
             continue
         backend = block.pop("backend", None) or _DEFAULT_BACKENDS[domain]
         projector_download = None
+        capability = "compact"
         if domain == LLM:
             # Public config deliberately exposes only local/external. Keep the
             # old implementation names readable so existing installs continue
@@ -1088,6 +1095,10 @@ def resolve_models(config_models: Optional[dict], tts_language: Optional[str] = 
                 validate_prompt_cache_mib(block["prompt_cache_mib"])
             if "kv_cache_type" in block:
                 validate_kv_cache_type(block["kv_cache_type"])
+            if "capability" in block:
+                if block["capability"] not in PROMPT_CAPABILITIES:
+                    raise ValueError("models.llm.capability must be compact or capable")
+                capability = block.pop("capability")
         spec = get_spec(domain, backend)
         model = block.pop("model", None) or spec.default_model
         opts = dict(spec.extra)
@@ -1135,6 +1146,8 @@ def resolve_models(config_models: Optional[dict], tts_language: Optional[str] = 
             "spec": spec,
             "opts": opts,  # registry defaults + leftover config keys forwarded to the loader
         }
+        if domain == LLM:
+            resolved[domain]["capability"] = capability
         if projector_download:
             resolved[domain]["projector_download"] = projector_download
         if domain == LLM and "fallbacks" in opts:

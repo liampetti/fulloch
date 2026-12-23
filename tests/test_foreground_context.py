@@ -1,6 +1,7 @@
 """Narrow prompt profiles never replace contextual or mixed-action routing."""
 
 import json
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -13,6 +14,7 @@ from core.foreground_context import (
     requests_research,
     research_uses_conversation,
     select_prompt_profile,
+    select_turn_direction,
 )
 from core.satellite_context import current_conversation_id
 from tests.test_agent_plan import research_tool
@@ -131,6 +133,29 @@ def test_reply_guard_replan_restores_full_schema_and_current_outcomes(turn):
     assert "Available tools:" not in first.kwargs["system_prompt"]
     assert "Available tools:" in second.kwargs["system_prompt"]
     assert any(item.get("name") == "reply_guard" for item in second.kwargs["history"])
+
+
+def test_mid_plan_generation_uses_continuation_and_final_uses_compose(turn):
+    """Phase 5: the profile follows plan state, not just the user prompt."""
+    lookup = Mock(return_value="Note results from the alternative source.")
+    al.tool_registry.register_tool(lambda name: lookup(name), name="read_note")
+    turn.catch.return_value = {"actions": [
+        {"intent": "external_information", "args": ["latest news"]},
+        {"intent": "external_information", "args": ["more detail"]},
+    ]}
+    _emissions(turn, {"actions": [{"intent": "read_note", "args": ["news"], "step_id": 2}]},
+               {"reply": "The web and saved note agree on the news."})
+    assert turn.loop.run("Look up the news and its details.") == "The web and saved note agree on the news."
+    first, second = turn.host._generate_with_context_recovery.call_args_list
+    # Pending work remains: continuation keeps plan rules and signatures but
+    # drops capability guidance and examples.
+    assert "plan_progress" in first.kwargs["system_prompt"]
+    assert "Available tools:" in first.kwargs["system_prompt"]
+    assert "Examples:" not in first.kwargs["system_prompt"]
+    # Every step complete: compose answers from observations, no plan machinery.
+    assert "answer from the actual tool observations" in second.kwargs["system_prompt"]
+    assert "plan_progress" not in second.kwargs["system_prompt"]
+    assert turn.stats.prompt_profile == "compose"
 
 
 def test_current_request_and_inflight_tool_results_are_not_character_clipped():
@@ -433,3 +458,90 @@ def test_contextual_report_recovers_from_an_acknowledgement_without_a_dispatch(t
     assert "I'll look into that" in turn.loop.run("Create a detailed report on what we've discussed.")
     assistant.run_thinking_task.assert_called_once()
     assert assistant.run_thinking_task.call_args.args == ("Compare heat pumps and gas heating.",)
+
+
+def _direction_history(prior_content, prompt):
+    """History as AgentLoop appends it: the current user message last."""
+    return [{"role": "assistant", "content": prior_content}, {"role": "user", "content": prompt}]
+
+
+class TestTurnDirection:
+    """The single per-turn decision: profile plus focused narrowing."""
+
+    def test_confident_single_domain_turn_narrows(self):
+        history = _direction_history("The light is on.", "Turn on the kitchen light")
+        direction = select_turn_direction("Turn on the kitchen light", history)
+        assert direction.profile == "full"
+        assert direction.sections == frozenset({"home_control"})
+        assert direction.reason == "narrowed"
+        # The narrowing removed owned signatures the turn can't dispatch.
+        assert direction.hidden > 0
+
+    def test_same_group_mixed_sections_narrow_together(self):
+        prompt = "Dim the lights and check the kitchen temperature"
+        direction = select_turn_direction(prompt, _direction_history("Done.", prompt))
+        assert direction.sections == frozenset({"home_control", "home_readings"})
+        assert direction.reason == "narrowed"
+
+    def test_cross_group_mixed_turn_stays_full(self):
+        prompt = "Play music and turn on the lights"
+        direction = select_turn_direction(prompt, _direction_history("Done.", prompt))
+        assert direction.sections is None
+        assert direction.hidden == 0
+        assert direction.reason == "no-signal"
+
+    def test_unsignalled_turn_stays_full(self):
+        prompt = "What's the best way to fix a leaky faucet?"
+        direction = select_turn_direction(prompt, _direction_history("Interesting question.", prompt))
+        assert direction.profile == "full"
+        assert direction.sections is None
+        assert direction.reason == "no-signal"
+
+    @pytest.mark.parametrize("prior", [
+        {"role": "assistant", "content": "Shall I dim the lights?"},
+        {"role": "assistant", "content": '{"actions":[{"intent":"turn_on"}]}'},
+        {"role": "tool", "content": "The light is on."},
+        {"role": "system", "content": "Open task: confirm the route"},
+    ])
+    def test_unresolved_flow_keeps_full_catalogue_even_when_phrased_single_domain(self, prior):
+        # The profile guard already refuses to narrow these; the catalogue
+        # narrowing shares that guard instead of drifting from it. A follow-up
+        # may still need tools the current phrasing never mentions.
+        prompt = "Turn on the kitchen light"
+        history = [prior, {"role": "user", "content": prompt}]
+        direction = select_turn_direction(prompt, history)
+        assert direction.profile == "full"
+        assert direction.sections is None
+        assert direction.hidden == 0
+        assert direction.reason == "unresolved-context"
+
+    def test_replan_iteration_never_narrows(self):
+        history = _direction_history("The light is on.", "Turn on the kitchen light")
+        direction = select_turn_direction("Turn on the kitchen light", history, iteration=1)
+        assert direction.profile == "full"
+        assert direction.sections is None
+        assert direction.reason == "replan"
+
+    @pytest.mark.parametrize(("steps", "expected"), [
+        ([SimpleNamespace(status="pending")], "continuation"),
+        ([SimpleNamespace(status="completed")], "compose"),
+        ([SimpleNamespace(status="pending"), SimpleNamespace(status="completed")], "continuation"),
+    ])
+    def test_plan_state_selects_its_contracted_profile_without_narrowing(self, steps, expected):
+        prompt = "Turn on the kitchen light"
+        direction = select_turn_direction(prompt, _direction_history("Working on it.", prompt), plan_steps=steps)
+        assert direction.profile == expected
+        assert direction.sections is None
+        assert direction.reason == expected
+
+    def test_reply_only_retry_and_social_turns_keep_their_profiles(self):
+        history = _direction_history("Done.", "Turn on the kitchen light")
+        retry = select_turn_direction("Turn on the kitchen light", history, reply_only_retry=True)
+        assert (retry.profile, retry.sections, retry.reason) == ("conversation", None, "conversation")
+        social = select_turn_direction("Hello", _direction_history("Done.", "Hello"))
+        assert (social.profile, social.sections, social.reason) == ("conversation", None, "conversation")
+
+    def test_research_handoff_keeps_its_profile(self):
+        prompt = "Research the latest local AI trends for running capable models at home"
+        direction = select_turn_direction(prompt, _direction_history("Happy to.", prompt))
+        assert (direction.profile, direction.sections, direction.reason) == ("research", None, "research")

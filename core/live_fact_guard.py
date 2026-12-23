@@ -119,8 +119,14 @@ def live_fact_requirement(
         )
     if (sports_tool and (sports_follow_up or _SPORTS_ASK.match(prompt))
             and is_sports_score_request(prompt, follow_up=sports_follow_up)):
+        tools = (sports_tool,)
+        if sports_tool == "get_sports_scores":
+            # The structured provider gets the first attempt, but a provider
+            # miss must not trap the turn: after it has failed, a successful
+            # web lookup is equally verified evidence for the score.
+            tools = ("get_sports_scores", "external_information")
         return LiveFactRequirement(
-            (sports_tool,),
+            tools,
             f"Use {sports_tool} to verify the requested match date and score.",
             sports_window=requested_score_window(prompt),
             sports_score=True,

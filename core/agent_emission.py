@@ -5,9 +5,44 @@ import logging
 import re
 from dataclasses import dataclass
 
+from tools.sports import SCORES_TOOL
+
 from .agent_search import normalise_search_query
 
 logger = logging.getLogger(__name__)
+
+
+def normalize_score_actions(actions, *, registry, intent_services, required, windows, initial):
+    """Resolve score windows before the planner compares equivalent reads."""
+    window = windows[0] if len(windows) == 1 else None
+    scores = []
+    for action in actions:
+        if len(actions) == 1 and required and initial and intent_services.is_web_search(action["intent"]):
+            # The structured provider gets the first attempt. On retries the
+            # model may switch to a plain web search instead of being
+            # rewritten back into the tool that just failed.
+            action["intent"] = SCORES_TOOL
+        elif registry.canonical_name(action["intent"]) != SCORES_TOOL:
+            continue
+        args, kwargs = intent_services.coerce_args(action.get("args"))
+        query = kwargs.get("query", args[0] if args else "")
+        chosen = kwargs.get("when", args[1] if len(args) > 1 else "today")
+        # The user's explicit window governs the first plan. A retry gets to
+        # explore the window the model picked; forcing every attempt back
+        # onto the same window turns retries into identical provider calls.
+        when = (window or chosen) if initial else chosen
+        action["args"] = [query, when]
+        if isinstance(query, str) and query.strip() and not action.get("depends_on"):
+            scores.append(action)
+    # For one unspecified update prefer a proposed live lookup. A failed
+    # attempt can still be revised to latest on the next model call.
+    if initial and required and not windows:
+        live = {a["args"][0].casefold(): a["args"] for a in scores if a["args"][1] == "live"}
+        for action in scores:
+            query, when = action["args"]
+            if when == "latest" and query.casefold() in live:
+                action["args"] = live[query.casefold()]
+
 
 _FINANCE_ADVICE_RE = re.compile(
     r"\b(buy|sell|hold|invest(?:ment)?|allocat(?:e|ion)|margin|options?|short(?:ing)?|tax|legal)\b",
@@ -75,6 +110,33 @@ def route_deep_think_only_tools(emission, user_prompt, *, registry, requires_dee
                                         else dependency for dependency in action["depends_on"]]
             routed.append(action)
     return {"actions": routed}
+
+
+def coerce_emission_args(emission, *, registry, intent_services):
+    """Coerce every action's arguments toward its tool's declared types.
+
+    Runs inside the normalization pass, before routing and dispatch, so the
+    cheap grammar-less-model mismatches (numeric strings, ``"true"``, a bare
+    scalar for a list parameter) never cost a JSON-repair round-trip. The
+    original args shape is preserved: kwargs-style stays kwargs-style.
+    """
+    actions = emission.get("actions")
+    if not isinstance(actions, list) or not actions:
+        return emission
+    changed = False
+    coerced = []
+    for action in actions:
+        if not isinstance(action, dict) or not isinstance(action.get("intent"), str):
+            coerced.append(action)
+            continue
+        raw = action.get("args")
+        args, kwargs = intent_services.coerce_args(raw)
+        new_args, new_kwargs = registry.coerce_arguments(action["intent"], args, kwargs)
+        if (new_args, new_kwargs) != (args, kwargs):
+            changed = True
+            action = {**action, "args": new_kwargs if isinstance(raw, dict) else new_args}
+        coerced.append(action)
+    return {**emission, "actions": coerced} if changed else emission
 
 
 def repair_nested_date_actions(emission, *, registry, intent_services, requires_deep_think):
@@ -179,6 +241,9 @@ def normalize_emission(
     """
     if emission is not regex_emission:
         apply_announcement_fallback(personality, user_prompt, regex_emission, emission)
+    emission = coerce_emission_args(
+        emission, registry=registry, intent_services=intent_services,
+    )
     repaired = repair_nested_date_actions(
         emission, registry=registry, intent_services=intent_services, requires_deep_think=requires_deep_think,
     )

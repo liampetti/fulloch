@@ -128,6 +128,20 @@ def test_proactive_fit_compacts_tool_payloads_before_shedding_turns():
     assert history[-1]["content"] == "current question"
 
 
+def test_fit_prompt_history_default_margin_matches_the_shared_budget():
+    # Phase 7: the assistant no longer passes a margin; fit_prompt_history
+    # derives the allowance from utils.prompts.context_budget instead.
+    a = _import_assistant_module()
+    from utils.prompts import context_budget
+
+    history = [{"role": "user", "content": "current question"}]
+    size = a.turn_history.fit_prompt_history(
+        history, system_prompt="system", user_prompt=None,
+        context_tokens=4096, output_reserve=512,
+    )
+    assert size <= context_budget(4096)
+
+
 def test_oversized_fixed_context_fails_explicitly():
     a = _import_assistant_module()
     try:

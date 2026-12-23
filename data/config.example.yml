@@ -136,6 +136,8 @@ models:
 #     # vision_on_cpu: false     # Local only. Encode images on CPU to save VRAM.
 #     # vision_projector: "/path/to/mmproj.gguf"  # Matching projector for a custom local model.
 #     # confidence_threshold: 0.90  # Optional for laya only; lower values accept more semantic routes.
+#     # capability: compact      # Prompt-scaling label: compact (default, full few-shot scaffolding)
+#                                # or capable (larger models: fewer examples). Enforcement never scales down.
 #     # n_context: 16384         # Default per slot for all local GGUFs; larger contexts use more VRAM.
 #                                # Per-slot window, also used in full by Deep Think (e.g. 32768 for 32K).
 #                                # Evidence intake and output reserves scale with this value; restart required.

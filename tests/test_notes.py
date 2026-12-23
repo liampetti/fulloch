@@ -476,6 +476,16 @@ class TestRecallFacts:
         # No empty lines between the block header and the bullet
         assert "\n\n\n" not in block
 
+    def test_block_is_capped_and_keeps_the_most_recent_facts(self, notes_dir):
+        for index in range(40):
+            notes.remember_fact(f"Fact number {index} " + "detail " * 12)
+        block = notes.recall_facts()
+        # The cap keeps the newest tail on a line boundary and marks the gap.
+        assert "(earlier facts omitted)" in block
+        assert "Fact number 39" in block
+        assert "Fact number 0 " not in block
+        assert len(block) <= notes.FACTS_BLOCK_MAX_CHARS + 64
+
 
 class TestFactsCrud:
     def test_list_facts_empty_when_no_file(self, notes_dir):

@@ -9,7 +9,13 @@ from unittest.mock import Mock, call
 import pytest
 
 from core import agent_loop as al
-from core.agent_search import normalise_search_query
+from core.agent_search import (
+    TurnSearch,
+    dated_score_search,
+    normalise_search_query,
+    parse_summary_contract,
+    search_cache_key,
+)
 from core.tts_session import TtsSession
 from core.turn_stats import TurnStats
 from tools.tool_registry import ThinkingResult, ToolRegistry
@@ -139,7 +145,10 @@ def test_sports_follow_up_cannot_reuse_an_old_score_without_a_lookup(turn):
 @pytest.mark.parametrize("day,summary,expected", [
     ("2026-12-11", "The Lakers lead 109 to 94 in today's game.", "The Lakers lead 109 to 94 in today's game."),
     ("2026-12-11", "The snippets don't answer this.", response("agent_sports_score_unverified")),
-    ("2026-12-10", "The Lakers lead 109 to 94 in today's game.", response("agent_sports_score_unverified")),
+    # No excerpt covers today: the fallback keeps yesterday's result and the
+    # summary delivers it dated instead of rejecting the turn.
+    ("2026-12-10", "The latest result I found is from 2026-12-10: Jazz 94, Lakers 109.",
+     "The latest result I found is from 2026-12-10: Jazz 94, Lakers 109."),
 ])
 def test_sports_without_serpapi_requires_web_evidence(turn, monkeypatch, day, summary, expected):
     from utils import local_time
@@ -159,8 +168,7 @@ def test_sports_without_serpapi_requires_web_evidence(turn, monkeypatch, day, su
     )
     assert turn.loop.run("What is the score of the Lakers game today?") == expected
     turn.search.assert_called_once_with("Lakers score today")
-    if day == "2026-12-10":
-        turn.host._summarise_search_result.assert_not_called()
+    turn.host._summarise_search_result.assert_called_once()
 
 
 @pytest.mark.parametrize("prompt,expected", [
@@ -193,7 +201,138 @@ def test_unverifiable_score_returns_a_caveated_memory_answer(turn, monkeypatch):
     assert "130 to 110" not in reply
 
 
-def test_search_stall_precedes_dispatch_and_summary_is_in_history_before_replan(turn):
+def test_identical_failing_lookup_is_not_dispatched_a_third_time(turn):
+    # A failed read is never cached, so every repeat looks like "new progress"
+    # to the observation counter. The per-action dispatch count must stop the
+    # third identical provider call even while observations keep growing.
+    turn.search.return_value = ThinkingResult(
+        "User question: no usable snippets", status="rejected", scope="No sources."
+    )
+    repeated = {"actions": [_search("Harbour green C Example Cars timing")]}
+    _emissions(turn, repeated, repeated, repeated)
+
+    result = turn.loop.run("Search web and cross-check the Harbour green C meaning")
+
+    assert turn.search.call_count == 2
+    assert "repeated without a new result" in result
+    assert turn.host._generate_with_context_recovery.call_count == 3
+
+
+def test_stuck_failing_lookup_offers_a_framed_answer_instead_of_a_blocker(turn):
+    turn.search.return_value = ThinkingResult(
+        "User question: no usable snippets", status="rejected", scope="No sources."
+    )
+    stuck = {"actions": [_search("Australia vs New Zealand test cricket")]}
+    _emissions(
+        turn,
+        stuck, stuck, stuck,
+        {"reply": "I can't confirm the result of that match yet."},
+        {"reply": "I can't confirm the result — my memory says the series has been close, "
+                  "but I have no current information to verify the latest play."},
+    )
+
+    result = turn.loop.run("What is the score of the Australia vs New Zealand test match today?")
+
+    assert turn.search.call_count == 2
+    assert "no current information" in result
+    assert "repeated without a new result" not in result
+    assert any(item.get("name") == "live_fact_guard" for item in turn.history)
+
+
+def test_framed_draft_survives_the_final_iteration_without_canned_replacement(turn):
+    # The production failure: a good, honestly caveated model reply on the last
+    # iteration was replaced by the canned unverified-score text because the
+    # repair/framing retries were exhausted. A framed draft must be delivered.
+    turn.search.return_value = ThinkingResult(
+        "User question: no usable snippets", status="rejected", scope="No sources."
+    )
+    _emissions(
+        turn,
+        {"actions": [_search("Australia test match")]},
+        {"actions": [_search("New Zealand test cricket score")]},
+        {"actions": [_search("Perth test match result")]},
+        {"actions": [_search("Australia vs New Zealand latest")]},
+        {"actions": [_search("test cricket today score")]},
+        {"reply": "I can't confirm the latest score — I have no current information to verify it, "
+                  "but the match was expected to be close."},
+    )
+
+    result = turn.loop.run("What is the score of the Australia vs New Zealand test match today?")
+
+    assert turn.search.call_count == 5
+    # The framed draft is delivered on the final iteration: the model's own
+    # caveat survives, so the reply was not discarded in favour of the canned
+    # unverified-score fallback. The failed-lookup notice may still precede the
+    # answer — that disclosure (and its blocked-step surfacing) predates this
+    # change and stays useful because it points to where to check.
+    assert "the match was expected to be close" in result
+    assert "no current information" in result
+    assert turn.host._generate_with_context_recovery.call_count == al.MAX_AGENT_CALLS_PER_TURN
+
+
+def test_premature_reply_with_only_pending_lookups_drops_the_incomplete_notice(turn):
+    # An optional lookup that never ran must not append an incomplete-work
+    # notice; the grounded findings already answer the question.
+    turn.catch.return_value = {"actions": [
+        _search("Harbour green C timing"), _search("Harbour green C meaning"),
+    ]}
+    turn.host._generate_with_context_recovery.return_value = '{"reply": "Done"}'
+
+    result = turn.loop.run("Search web and cross-check the Harbour green C meaning")
+
+    assert "Grounded findings." in result
+    assert "couldn't finish the remaining steps" not in result
+    assert "Not completed" not in result
+    assert turn.search.call_count == 1
+
+
+def test_sports_retry_explores_a_different_window_after_a_provider_miss(turn):
+    # The user's explicit window governs the first plan; a retry may explore
+    # another window, and a fresh result still verifies a current-ish request.
+    scores = Mock(side_effect=[
+        ThinkingResult("No verified score.", scope="Google Sports match observation.",
+                       status="rejected", evidence={}),
+        ThinkingResult("Jazz 94, Lakers 109.", scope="Google Sports match observation.",
+                       status="evidence", evidence={"window": "latest", "matches": [{"id": "/g/game"}]}),
+    ])
+    al.tool_registry.register_tool(lambda query, when: scores(query, when), name="get_sports_scores")
+    _emissions(
+        turn,
+        {"actions": [{"intent": "get_sports_scores", "args": ["Lakers", "today"]}]},
+        {"actions": [{"intent": "get_sports_scores", "args": ["Lakers", "latest"]}]},
+        {"reply": "The Lakers won 109 to 94."},
+    )
+
+    reply = turn.loop.run("What is the score of the Lakers game today?")
+
+    assert scores.call_args_list == [call("Lakers", "today"), call("Lakers", "latest")]
+    assert "109 to 94" in reply
+
+
+def test_sports_provider_miss_can_escape_to_web_search_on_retry(turn):
+    # A lone web-search retry must not be rewritten back into the provider
+    # that just failed; a successful web lookup verifies the score too.
+    scores = Mock(return_value=ThinkingResult(
+        "No verified score.", scope="Google Sports match observation.",
+        status="rejected", evidence={},
+    ))
+    al.tool_registry.register_tool(lambda query, when: scores(query, when), name="get_sports_scores")
+    turn.host._summarise_search_result.return_value = "Latest reports say the Lakers won 109 to 94."
+    _emissions(
+        turn,
+        {"actions": [{"intent": "get_sports_scores", "args": ["Lakers", "today"]}]},
+        {"actions": [_search("Lakers game result")]},
+        {"reply": "The Lakers won 109 to 94."},
+    )
+
+    reply = turn.loop.run("What is the score of the Lakers game today?")
+
+    scores.assert_called_once_with("Lakers", "today")
+    turn.search.assert_called_once_with("Lakers game result")
+    assert "109 to 94" in reply
+
+
+def test_search_stall_precedes_dispatch_and_answered_summary_delivers_directly(turn):
     turn.catch.return_value = {"actions": [_search()]}
 
     def search(query):
@@ -206,23 +345,81 @@ def test_search_stall_precedes_dispatch_and_summary_is_in_history_before_replan(
         turn.events.append("summary")
         return "Grounded findings."
 
-    def generate(**kwargs):
-        assert turn.active_watchdogs == [(turn.host.replan_stall_cache, 0)]
-        assert {"role": "tool", "name": "external_information", "content": "Grounded findings."} in kwargs["history"]
-        assert "raw search snippets" not in json.dumps(kwargs["history"])
-        turn.events.append("replan")
-        return '{"reply": "Ungrounded replacement."}'
-
     turn.search.side_effect = search
     turn.host._summarise_search_result.side_effect = summarise
-    turn.host._generate_with_context_recovery.side_effect = generate
 
     assert turn.loop.run("Find the latest news") == "Grounded findings."
-    assert turn.events == ["play", "search", "summary", "replan"]
-    assert turn.history[-1] == {"role": "assistant", "content": '{"reply": "Grounded findings."}'}
+    assert turn.events == ["play", "search", "summary"]
     turn.catch.assert_called_once_with("Find the latest news")
     turn.search.assert_called_once_with("latest news")
     assert turn.stats.tool_dispatches == 1
+    # Phase 6: a lone answered lookup delivers its summary directly instead of
+    # spending a replan generation paraphrasing it. The summarised answer is
+    # the history entry; the raw snippets never reach the model view.
+    turn.host._generate_with_context_recovery.assert_not_called()
+    turn.host._record_spoken.assert_called_once_with("Grounded findings.")
+    assert {"role": "tool", "name": "external_information", "content": "Grounded findings."} in turn.history
+    assert "raw search snippets" not in json.dumps(turn.history)
+
+
+def test_conflicting_summary_keeps_the_replan_generation(turn):
+    """Phase 6: contradictory sources still hand control back to the agent."""
+    turn.catch.return_value = {"actions": [_search()]}
+    turn.host._summarise_search_result.return_value = (
+        '{"status": "conflicting", "answer": "The sources disagree on this."}'
+    )
+    _emissions(turn, {"reply": "The sources disagree, so I can't confirm either."})
+
+    assert turn.loop.run("Find the latest news") == "The sources disagree, so I can't confirm either."
+    turn.host._generate_with_context_recovery.assert_called_once()
+    # The conflicting answer still reaches the model view; it is never cached.
+    assert {"role": "tool", "name": "external_information", "content": "The sources disagree on this."} in turn.history
+
+
+def _record_events(monkeypatch):
+    events = []
+    monkeypatch.setattr(al, "telemetry_event", lambda kind, **fields: events.append((kind, fields)))
+    return events
+
+
+def test_search_summary_event_records_status_chars_and_cache_reuse(turn, monkeypatch):
+    events = _record_events(monkeypatch)
+    _emissions(
+        turn,
+        {"actions": [_search("latest news"), {"intent": "append_to_today", "args": ["summary"]}]},
+        {"actions": [_search("latest news")]},
+        {"reply": "Done."},
+    )
+    turn.loop.run("Find the news and save it")
+
+    summaries = [fields for kind, fields in events if kind == "search_summary"]
+    assert len(summaries) == 2
+    fresh, cached = summaries
+    # Fresh lookup: contract status and the delivered answer length.
+    assert fresh["cache"] is False
+    assert fresh["status"] == "answered"
+    assert fresh["chars"] == len("Grounded findings.")
+    # The repeated query is served from the turn cache: no second search or
+    # summarise call, and the event flags the reuse.
+    assert cached["cache"] is True
+    assert cached["status"] == "answered"
+    assert cached["chars"] == fresh["chars"]
+    assert turn.search.call_count == 1
+    assert turn.host._summarise_search_result.call_count == 1
+
+
+def test_reply_finalized_event_carries_work_counters(turn, monkeypatch):
+    events = _record_events(monkeypatch)
+    _emissions(turn, {"actions": [_search("BBC latest news")]}, {"reply": "Fresh findings."})
+    # Not a research-routed prompt: the model-authored plan dispatches in the
+    # foreground loop (a lone answered lookup then delivers directly).
+    turn.loop.run("What is the latest news from the BBC?")
+
+    finalized = next(fields for kind, fields in events if kind == "reply_finalized")
+    # One event now answers "how much work did this turn take?" without
+    # joining llm_start/tool_dispatch events.
+    assert {"llm_calls", "dispatches", "prompt_profile"} <= set(finalized)
+    assert finalized["dispatches"] == 1
 
 
 def test_translated_current_news_requires_search_before_answering(turn):
@@ -293,7 +490,9 @@ def test_unchanged_search_plan_stops_after_one_no_progress_correction(turn):
     repeated = {"actions": [_search("Harbour green C Example Cars timing") ]}
     _emissions(turn, *([repeated] * 8))
 
-    result = turn.loop.run("Search web and cross-check the Harbour green C meaning")
+    # "save it" keeps the request on the replan path (a lone answered lookup
+    # would now deliver directly), so the repeated-plan guard stays exercised.
+    result = turn.loop.run("Search web and cross-check the Harbour green C meaning and save it")
 
     assert turn.search.call_count == 1
     assert turn.host._generate_with_context_recovery.call_count < 6
@@ -338,8 +537,12 @@ def test_search_preserves_bundled_goals_but_never_executes_stale_arguments(turn)
     assert "Grounded findings." in answer
     assert "Not completed: append to today." in answer
     turn.save.assert_not_called()
-    assert turn.host._generate_with_context_recovery.call_count == al.MAX_AGENT_CALLS_PER_TURN - 1
+    # The premature reply earns one targeted correction (via plan_progress
+    # guidance); a second unchanged "Done" finalizes instead of burning the
+    # whole call budget re-asking with unchanged evidence.
+    assert turn.host._generate_with_context_recovery.call_count == 2
     assert '"needs_revision": true' in turn.host._generate_with_context_recovery.call_args.kwargs["history"][-1]["content"]
+    assert "guidance" in turn.host._generate_with_context_recovery.call_args.kwargs["history"][-1]["content"]
 
 
 @pytest.mark.parametrize("query,dispatches", [(" Latest  NEWS! ", 1), ("weather tomorrow", 2)])
@@ -348,7 +551,9 @@ def test_search_cache_reuses_only_equivalent_queries(turn, query, dispatches):
     turn.loop.on_slm_start = Mock()
     _emissions(turn, {"actions": [_search(query)]}, {"reply": "Done"})
 
-    assert turn.loop.run("Find the news") == "Grounded findings."
+    # "save it" keeps the request on the replan path, so the second emission
+    # reaches the cache (a lone answered lookup would now deliver directly).
+    assert turn.loop.run("Find the news and save it") == "Grounded findings."
     assert turn.search.call_args_list == [call("latest news")] + (
         [call(query)] if dispatches == 2 else []
     )
@@ -447,7 +652,9 @@ def test_search_call_cap_preserves_all_distinct_findings(turn):
         for _ in range(al.MAX_AGENT_CALLS_PER_TURN - 1)
     ])
 
-    result = turn.loop.run("Research the news")
+    # "save it" keeps the request on the replan path so the call cap and the
+    # accumulation of distinct findings stay exercised.
+    result = turn.loop.run("Research the news and save it")
     assert result.startswith("First findings. Latest findings.")
     assert "repeated without a new result" in result
     assert turn.search.call_count == 2
@@ -525,6 +732,123 @@ def test_unknown_tool_blocks_entire_batch_before_side_effects(turn, unknown_firs
 ])
 def test_normalise_search_query(args, expected):
     assert normalise_search_query(args) == expected
+
+
+@pytest.mark.parametrize("args, expected", [
+    (["  Lakers score  "], "lakers score\x1fconversation\x1fauto\x1f\x1f1"),
+    (["Lakers score", "research"], "lakers score\x1fresearch\x1fauto\x1f\x1f1"),
+    (["Lakers score", "conversation", "news"], "lakers score\x1fconversation\x1fnews\x1f\x1f1"),
+    (["Lakers score", "conversation", "auto", "week"], "lakers score\x1fconversation\x1fauto\x1fweek\x1f1"),
+    (["Lakers score", "conversation", "auto", "", 2], "lakers score\x1fconversation\x1fauto\x1f\x1f2"),
+    # Missing optional arguments share the tool's defaults.
+    (["Lakers score", "conversation", "auto", "", 1], "lakers score\x1fconversation\x1fauto\x1f\x1f1"),
+    # Dict-style arguments resolve by name, not position.
+    ({"query": "Lakers score", "profile": "research"}, "lakers score\x1fresearch\x1fauto\x1f\x1f1"),
+    ({"profile": "research", "query": "Lakers score"}, "lakers score\x1fresearch\x1fauto\x1f\x1f1"),
+    ([], "__default__\x1fconversation\x1fauto\x1f\x1f1"),
+])
+def test_search_cache_key_covers_every_retrieval_argument(args, expected):
+    assert search_cache_key(args) == expected
+
+
+def test_search_cache_key_differs_per_argument_and_rejects_bad_queries():
+    base = search_cache_key(["Lakers score"])
+    assert search_cache_key(["Lakers score", "research"]) != base
+    assert search_cache_key(["Lakers score", "conversation", "news"]) != base
+    assert search_cache_key(["Lakers score", "conversation", "auto", "day"]) != base
+    assert search_cache_key(["Lakers score", "conversation", "auto", "", 2]) != base
+    # A non-string query cannot be deduplicated; never cache it.
+    assert search_cache_key([123]) is None
+
+
+@pytest.mark.parametrize("summary, expected", [
+    ('{"status": "answered", "answer": "The Lakers won."}', ("answered", "The Lakers won.")),
+    ('{"status": "INSUFFICIENT", "answer": "No snippet covers this."}', ("insufficient", "No snippet covers this.")),
+    ('{"status": "conflicting", "answer": "The sources disagree on this."}', ("conflicting", "The sources disagree on this.")),
+    # Unknown status degrades to answered; the answer still delivers.
+    ('{"status": "weird", "answer": "The Lakers won."}', ("answered", "The Lakers won.")),
+    # Missing status also degrades to answered.
+    ('{"answer": "The Lakers won."}', ("answered", "The Lakers won.")),
+    # Fenced JSON is still the contract.
+    ('```json\n{"status": "answered", "answer": "The Lakers won."}\n```', ("answered", "The Lakers won.")),
+    # Prose that ignores the contract stays an answered summary.
+    ("The Lakers lead 109 to 94.", ("answered", "The Lakers lead 109 to 94.")),
+    # JSON-shaped output without a usable answer is a failure, not an answer.
+    ('{"status": "answered"}', ("insufficient", '{"status": "answered"}')),
+    ('{"status": "answered", "answer": ""}', ("insufficient", '{"status": "answered", "answer": ""}')),
+    # Truncated JSON generation must not become the spoken answer.
+    ('{"status": "answered", "answer": "The L', ("insufficient", '{"status": "answered", "answer": "The L')),
+])
+def test_parse_summary_contract(summary, expected):
+    assert parse_summary_contract(summary) == expected
+
+
+def _score_step(excerpts):
+    from utils.intents import StepKind, StepResult
+    return StepResult(
+        StepKind.NORMAL,
+        "User question: Lakers score\n\n" + "\n\n".join(excerpts), in_output=False,
+        outcome={"status": "evidence", "evidence": {"sources": [{"evidence": text} for text in excerpts]}},
+    )
+
+
+def test_dated_score_search_current_window_falls_back_with_date_note():
+    step = _score_step(["2026-12-10: Jazz 94, Lakers 109."])
+    result = dated_score_search(step, "Lakers score today", "today", date(2026, 12, 11))
+    assert "Requested match date: 2026-12-11." in result.text
+    assert "No snippet covers 2026-12-11" in result.text
+    assert "report the most recent result supplied and state its match date" in result.text
+    assert "2026-12-10: Jazz 94, Lakers 109." in result.text
+
+
+def test_dated_score_search_pinned_date_stays_strict():
+    step = _score_step(["2026-03-02: Jazz 94, Lakers 109."])
+    result = dated_score_search(step, "Lakers score on 2026-03-01", "2026-03-01", date(2026, 12, 11))
+    assert result.text == ""
+    assert result.outcome["status"] == "rejected"
+
+
+def test_dated_score_search_prefers_requested_day_over_older_results():
+    step = _score_step(["2026-12-10: Jazz 94, Lakers 109.", "2026-12-11: Jazz 88, Lakers 101."])
+    result = dated_score_search(step, "Lakers score today", "today", date(2026, 12, 11))
+    assert "2026-12-11: Jazz 88, Lakers 101." in result.text
+    assert "2026-12-10" not in result.text
+    assert "No snippet covers" not in result.text
+
+
+def test_turn_search_accept_conflicting_delivers_without_caching():
+    search = TurnSearch()
+    step = _score_step(["snippet"])
+    accepted = search.accept("q", '{"status": "conflicting", "answer": "The sources disagree on this."}', step)
+    assert accepted.text == "The sources disagree on this."
+    assert search.last_status == "conflicting"
+    assert search.summaries == []
+    assert search.cached("q") is None
+
+
+def test_turn_search_accept_insufficient_rejects_and_backstop_applies_to_prose():
+    search = TurnSearch()
+    step = _score_step(["snippet"])
+    accepted = search.accept("q", '{"status": "insufficient", "answer": "Nothing covers this."}', step)
+    assert accepted.outcome["status"] == "rejected"
+    assert search.last_status == "insufficient"
+    assert search.cached("q") is None
+
+    prose = TurnSearch()
+    backstopped = prose.accept("q", "I'm unable to answer this.", step)
+    assert backstopped.outcome["status"] == "rejected"
+    assert prose.last_status == "insufficient"
+    assert prose.summaries == []
+
+
+def test_turn_search_accept_json_answer_replaces_the_contract():
+    search = TurnSearch()
+    step = _score_step(["snippet"])
+    accepted = search.accept("q", '{"status": "answered", "answer": "The Lakers won."}', step)
+    assert accepted.text == "The Lakers won."
+    assert search.latest == "The Lakers won."
+    assert search.summaries == ["The Lakers won."]
+    assert search.cached("q") is accepted
 
 
 def test_search_and_unavailable_phrase_caches_have_dedicated_pools():

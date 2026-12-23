@@ -47,13 +47,158 @@ class TestAgentPromptFactsInjection:
         assert "Known facts" not in prompt
 
 
+class TestCapabilitySectionSelection:
+    """Phase 4: conservative capability-section trimming for single-domain turns."""
+
+    @pytest.fixture
+    def all_tools(self, monkeypatch):
+        # Section presence in the full prompt depends on installation
+        # availability; force every capability on to test the trim itself.
+        monkeypatch.setattr(prompts, "_has_tool", lambda name: True)
+
+    def test_single_domain_prompt_selects_only_matching_sections(self, notes_dir):
+        assert prompts.select_capability_sections("Turn on the kitchen light") == frozenset({"home_control"})
+
+    def test_same_group_mixed_sections_keep_both(self, notes_dir):
+        # home_control + home_readings are one tool group: still single-domain,
+        # so both sections survive the narrowing.
+        assert prompts.select_capability_sections(
+            "Dim the lights and check the kitchen temperature"
+        ) == frozenset({"home_control", "home_readings"})
+
+    def test_cross_group_mixed_prompt_falls_back_to_full_guidance(self, notes_dir):
+        # Two tool groups matched: the turn is ambiguous about what it needs
+        # ("play music and turn on the lights" may still need notes, live or
+        # finance tools to bridge), so keep everything rather than guess.
+        assert prompts.select_capability_sections(
+            "Play some music and turn on the lights"
+        ) is None
+
+    def test_unmatched_prompt_and_plan_state_fall_back_to_full_guidance(self, notes_dir):
+        # Unknown territory keeps every section rather than guessing.
+        assert prompts.select_capability_sections("What's the best way to fix a leaky faucet?") is None
+        assert prompts.select_capability_sections("Turn on the light", plan_active=True) is None
+        assert prompts.select_capability_sections("Turn on the light", iteration=1) is None
+        assert prompts.select_capability_sections("") is None
+
+    def test_selected_sections_trim_guidance_and_owned_tools(self, notes_dir, all_tools):
+        prompt = prompts.get_agent_system_prompt(sections=frozenset({"home_control"}))
+        assert "Home control:" in prompt
+        assert "Live information:" not in prompt
+        assert "Finance:" not in prompt
+        assert "Notes:" not in prompt
+        # The catalogue narrows with the same selection: tools owned by
+        # unmatched groups disappear; core utilities, deep_think and
+        # core routing rules are never gated.
+        assert "Available tools:" in prompt
+        assert "external_information" not in prompt
+        assert "search_notes" not in prompt
+        assert "get_current_time" in prompt
+        assert "deep_think" in prompt
+        assert "Return exactly one JSON object" in prompt
+
+    def test_no_sections_keeps_everything(self, notes_dir, all_tools):
+        default = prompts.get_agent_system_prompt()
+        explicit = prompts.get_agent_system_prompt(sections=None)
+        assert default == explicit
+        assert "Home control:" in default and "Live information:" in default and "Finance:" in default
+
+    def test_unknown_section_name_is_rejected(self, notes_dir):
+        with pytest.raises(ValueError, match="Unknown capability sections"):
+            prompts.get_agent_system_prompt(sections=frozenset({"telepathy"}))
+
+    def test_narrow_profiles_ignore_sections(self, notes_dir, all_tools):
+        prompt = prompts.get_agent_system_prompt(
+            profile="conversation", sections=frozenset({"home_control"})
+        )
+        assert "Home control:" not in prompt
+
+
+class TestContextBudget:
+    """Phase 7: context_budget() owns the allowance formula for all callers."""
+
+    def test_default_formula(self):
+        # context − min(1024, context//4) − max(256, 8% of context)
+        assert prompts.context_budget(12288) == 12288 - 1024 - 983
+        assert prompts.context_budget(2048) == 2048 - 512 - 256
+        assert prompts.context_budget(4096) == 4096 - 1024 - 327
+
+    def test_explicit_reserve_and_margin_win(self):
+        assert prompts.context_budget(4096, output_reserve=512, margin=256) == 4096 - 512 - 256
+
+    def test_reserve_is_capped_at_1024(self):
+        assert (prompts.context_budget(4096, output_reserve=9000)
+                == prompts.context_budget(4096, output_reserve=1024))
+
+
+class TestPlanStageProfiles:
+    """Phase 5: continuation (mid-plan) and compose (final answer) profiles."""
+
+    @pytest.fixture
+    def all_tools(self, monkeypatch):
+        monkeypatch.setattr(prompts, "_has_tool", lambda name: True)
+
+    def test_continuation_keeps_signatures_and_plan_rules_but_drops_extras(self, notes_dir, all_tools):
+        notes.remember_fact("The boiler is a Vaillant ecoTEC")
+        prompt = prompts.get_agent_system_prompt(profile="continuation")
+        assert "Available tools:" in prompt
+        assert "plan_progress" in prompt
+        assert "depends_on" in prompt
+        # Capability guidance, examples and user facts are dropped mid-plan.
+        assert "Live information:" not in prompt
+        assert "Home control:" not in prompt
+        assert "Examples:" not in prompt
+        assert "Known facts" not in prompt
+
+    def test_compose_answers_from_observations_and_keeps_signatures(self, notes_dir, all_tools):
+        notes.remember_fact("The boiler is a Vaillant ecoTEC")
+        prompt = prompts.get_agent_system_prompt(profile="compose")
+        assert "Available tools:" in prompt
+        assert "answer from the actual tool observations" in prompt
+        assert "dispatch it with" in prompt  # follow-up actions stay possible
+        assert "Examples:" not in prompt
+        assert "Live information:" not in prompt
+        # Composition needs grounding, so saved facts survive here.
+        assert "Vaillant ecoTEC" in prompt
+
+    def test_plan_stage_profiles_keep_dynamic_tail(self, notes_dir):
+        from datetime import datetime
+
+        for profile in ("continuation", "compose"):
+            prompt = prompts.get_agent_system_prompt(
+                profile=profile, checked_time=datetime(2026, 12, 21, 9, 30)
+            )
+            assert "Today is Monday, 21 December 2026" in prompt
+            assert "one or two short sentences" in prompt
+
+
 class TestAgentPromptShape:
     @pytest.mark.parametrize("profile", ["full", "conversation", "research"])
     def test_accuracy_guidance_is_present_in_each_profile(self, notes_dir, profile):
         prompt = prompts.get_agent_system_prompt(profile=profile, conversation_mode=True)
         assert "Do not invent facts, quotations or sources." in prompt
         assert "offer an original thought instead of an uncertain quote" in prompt
-        assert "use the date and weekday above or a newer clock result" in prompt
+        assert "Ground any weekday, date or clock time you mention in the verified date/clock line below" in prompt
+
+    @pytest.mark.parametrize("profile, ceiling_chars", [
+        ("conversation", 2300),
+        ("research", 3700),
+        ("full", 12200),
+    ])
+    def test_profile_prompt_stays_within_budget(self, notes_dir, profile, ceiling_chars):
+        """Phase 2 baselines — guard the hot paths against structural bloat.
+
+        Recorded 2026-12-21: conversation 2,010 chars (~670 tokens),
+        research 3,233 (~1,077), full 10,607 (~3,541) using the runtime
+        fitter's bytes//3 estimate. Ceilings carry ~15% headroom for small
+        rewrites; raising one is a deliberate prompt-size decision and must
+        update docs/prompt-optimization-plan.md.
+        """
+        prompt = prompts.get_agent_system_prompt(profile=profile, conversation_mode=True)
+        assert len(prompt) <= ceiling_chars, (
+            f"{profile} prompt grew to {len(prompt)} chars (ceiling {ceiling_chars}); "
+            "trim guidance or update the Phase 2 baseline deliberately"
+        )
 
     def test_conversation_prompt_keeps_examples_without_tool_schema_or_facts(self, notes_dir):
         notes.remember_fact("The boiler is a Vaillant ecoTEC")
@@ -72,7 +217,10 @@ class TestAgentPromptShape:
         full = prompts.get_agent_system_prompt()
 
         assert len(compact) < len(full) / 3
-        assert "deep_think" in compact and "external_information" in compact
+        # The research handoff dispatches deep_think alone; web search was
+        # listed here but forbidden — a contradiction. deep_think only.
+        assert "deep_think" in compact
+        assert "external_information" not in compact
         assert "Example:" in compact
         assert "Do not claim research is complete" in compact
         assert "emit a deep_think action now" in compact
@@ -156,6 +304,28 @@ class TestAgentPromptShape:
         prompt = prompts.get_agent_system_prompt()
         assert "Never claim you cannot whisper" in prompt
 
+    def test_text_turns_omit_speech_system_guidance(self, notes_dir):
+        full = prompts.get_agent_system_prompt(voice_output=False)
+        assert "cannot whisper" not in full
+        compact = prompts.get_agent_system_prompt(profile="conversation", voice_output=False)
+        assert "cannot whisper" not in compact
+
+    def test_today_line_sits_after_static_rules_for_cache_stable_prefix(self, notes_dir):
+        prompt = prompts.get_agent_system_prompt(checked_time=datetime(2026, 12, 21, 9, 30))
+        # Everything rule-shaped precedes the dynamic date/clock tail, so the
+        # KV-cache prime and every same-day turn share the static prefix.
+        assert prompt.rindex("Today is") > prompt.index("Keep conversational replies short.")
+        assert prompt.rindex("Today is") < prompt.index("Clock reading from get_current_time")
+
+    def test_single_confidence_based_retrieval_rule(self, notes_dir):
+        prompt = prompts.get_agent_system_prompt()
+        assert "Answer stable knowledge, casual chat and device commands directly." in prompt
+        assert "a wrong confident answer is worse than a short check" in prompt
+        # The three overlapping pre-Phase-3 retrieval sentences are gone.
+        assert "never need a search" not in prompt
+        assert "Refine insufficient results once." not in prompt
+        assert "Refine an insufficient or failed lookup once" in prompt
+
     def test_prompt_keeps_recent_weather_forecasts_when_weather_tool_is_available(
         self, notes_dir, monkeypatch
     ):
@@ -201,6 +371,16 @@ class TestAgentPromptShape:
         assert "this exact text selected" in prompt
         assert "'draft'" in prompt
         assert "replace_selected_obsidian_text" in prompt
+
+    def test_long_vault_selection_is_capped(self, notes_dir):
+        selection = "sentence. " * 200
+        prompt = prompts.get_agent_system_prompt(
+            vault_context={"name": "Untitled", "path": "Untitled.md", "selection": selection}
+        )
+        assert "this exact text selected" in prompt
+        assert "sentence. sentence." in prompt  # the head survives
+        assert selection.strip() not in prompt  # the full bulk never ships
+        assert "…" in prompt  # truncation is visible to the model
 
     def test_examples_use_current_dates_and_hide_unavailable_tools(self, notes_dir, monkeypatch):
         monkeypatch.setattr(
@@ -374,7 +554,7 @@ def test_prompt_omits_unavailable_save_tools_and_old_temperature_example(notes_d
 
 def test_prompt_distinguishes_stable_knowledge_from_live_lookup(notes_dir):
     prompt = prompts.get_agent_system_prompt()
-    assert "answer stable general knowledge directly" in prompt
+    assert "Answer stable knowledge, casual chat and device commands directly." in prompt
     assert "Whenever an available tool can establish the requested fact" not in prompt
 
 

@@ -2,6 +2,7 @@
 
 import json
 import threading
+import time
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -373,6 +374,36 @@ def test_report_scales_output_to_context_and_retries_truncated_review(
     assert report.startswith("# Solar options")
     assert reviews == [(tokens, pytest.approx(timeout)) for tokens, timeout in review_requests]
     assert writing == [(writing_request[0], pytest.approx(writing_request[1]))]
+
+
+def test_reporter_attributes_generation_seconds_per_stage(monkeypatch):
+    monkeypatch.setattr(capabilities, "native_capabilities", lambda _names: {
+        "external_information": SimpleNamespace(access_class="read", invoke=lambda *_: web_result("solar")),
+    })
+
+    def generate(*, response_schema, user_prompt, **_kwargs):
+        time.sleep(0.005)
+        match response_schema and response_schema["title"]:
+            case "RetrievalPlan":
+                return '{"search_terms":["solar"],"tool_calls":[]}'
+            case "Grouping":
+                return '{"clusters":[{"title":"Evidence","source_ids":["S1"]}]}'
+            case "Review":
+                return '{"findings":[],"gaps":[],"follow_up":{"search_terms":[],"tool_calls":[]}}'
+            case _ if "passage" in user_prompt:
+                return "Solar evidence retained."
+            case _:
+                return "# Solar options\n\nThe source describes solar options [S1]."
+
+    model = SimpleNamespace(
+        context_tokens=8192, count_research_tokens=lambda *_: 500, generate=generate,
+    )
+    reporter = Reporter(model)
+    assert reporter.run_retrieval_loop("Compare solar options").startswith("# Solar options")
+    # Every model-calling stage is attributed, and each entry covers real
+    # generation wall time — not zero-cost bookkeeping.
+    assert {"Planning", "Review", "Writing the report"} <= set(reporter.stage_seconds)
+    assert all(seconds >= 0.004 for seconds in reporter.stage_seconds.values())
 
 
 @pytest.mark.parametrize("failure_stage", ["Review", "Synthesis"])

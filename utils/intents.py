@@ -201,19 +201,24 @@ MAX_AGENT_CALLS_PER_TURN = 6
 WEB_SEARCH_TOOL = "external_information"
 NOTE_WRITE_TOOLS = frozenset({"write_note", "append_to_note", "append_to_today", "remember_fact"})
 
-# Raw-record tools need one composing replan before their results are spoken.
-LOOKUP_TOOLS = frozenset(
+# These providers render their verified records as plain text that can also
+# serve as a fallback if the model never completes the rest of a plan.
+LOOKUP_EVIDENCE_KEYS = {
+    "get_sports_scores": "matches",
+    "lookup_place_hours": "sources",
+    "find_public_events": "sources",
+    "find_product_prices": "sources",
+    "search_hotels": "offers",
+}
+
+# Lookup tools need one composing replan before their results are spoken.
+LOOKUP_TOOLS = frozenset(LOOKUP_EVIDENCE_KEYS) | frozenset(
     {
         "get_entity_history",
         "get_area_measurement_history",
         "get_area_measurements",
         "get_area_capability_states",
         "get_conversation_history",
-        "get_sports_scores",
-        "lookup_place_hours",
-        "find_public_events",
-        "find_product_prices",
-        "search_hotels",
         "read_note",
         "search_notes",
     }

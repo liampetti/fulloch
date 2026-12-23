@@ -10,7 +10,21 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 
 from tools.tool_registry import OperationOutcome
-from utils.intents import LOOKUP_TOOLS, StepKind, coerce_args, reactive_to_speech
+from utils.intents import (
+    LOOKUP_EVIDENCE_KEYS,
+    LOOKUP_TOOLS,
+    WEB_SEARCH_TOOL,
+    StepKind,
+    coerce_args,
+    reactive_to_speech,
+)
+
+from .agent_search import normalise_search_query
+
+# An identical action earns one correction retry. A third emission of the same
+# key means the plan is repeating instead of exploring, so the no-progress
+# guard stops it before another provider call.
+_MAX_REDUNDANT_DISPATCHES = 2
 
 
 def action_key(action, registry) -> str:
@@ -23,6 +37,9 @@ def action_key(action, registry) -> str:
         values.update({param.name: value for param, value in zip(schema.params, args, strict=False)})
         values.update(kwargs)
         if len(args) <= len(schema.params):
+            if name == WEB_SEARCH_TOOL and isinstance(values.get("query"), str):
+                # Match TurnSearch's query equivalence while keeping filters distinct.
+                values["query"] = normalise_search_query(values["query"])
             return json.dumps([name, values], sort_keys=True, default=str)
     return json.dumps([name, args, kwargs], sort_keys=True, default=str)
 
@@ -53,6 +70,15 @@ class TurnPlan:
         self._last_emission_fingerprint: str | None = None
         self._last_emission_observation_count = 0
         self._unchanged_emissions = 0
+        self._dispatch_counts: dict[str, int] = {}
+        self._reply_repair_at: int | None = None
+
+    def request_reply_repair(self) -> bool:
+        """Give a premature reply one correction until a new tool observation arrives."""
+        if self._reply_repair_at == len(self.observations):
+            return False
+        self._reply_repair_at = len(self.observations)
+        return True
 
     def repeated_without_progress(self, actions) -> bool:
         """Stop repeated equivalent action plans after one correction attempt."""
@@ -70,10 +96,46 @@ class TurnPlan:
             self._unchanged_emissions = 0
         self._last_emission_fingerprint = fingerprint
         self._last_emission_observation_count = observation_count
-        return self._unchanged_emissions >= 2
+        if self._unchanged_emissions >= 2:
+            return True
+        # Comparing observations alone can never fire while the loop keeps
+        # dispatching: every failed read appends a new observation, so the
+        # plan always looks like progress. Count real dispatches per action
+        # key instead — the same call that already failed twice cannot
+        # produce new evidence by being sent a third time.
+        return any(
+            self._dispatch_counts.get(action_key(action, self.registry), 0) >= _MAX_REDUNDANT_DISPATCHES
+            for action in actions
+        )
 
     def name(self, action):
         return self.registry.canonical_name(action.get("intent", "")) or action.get("intent", "")
+
+    def coalesce_reads(self, actions):
+        """Merge equivalent initial reads and preserve references to their results."""
+        if len(actions) < 2 or any("step_id" in action for action in actions):
+            return actions
+        kept, indices, reads = [], {}, {}
+        for index, action in enumerate(actions):
+            dependencies = action.get("depends_on")
+            if dependencies is not None:
+                if not isinstance(dependencies, list) or any(
+                    type(i) is not int or i not in indices for i in dependencies
+                ):
+                    return actions  # Leave malformed dependencies for stage() to reject.
+                action = {**action, "depends_on": list(dict.fromkeys(indices[i] for i in dependencies))}
+            if self.access_class(self.name(action)) != "read":
+                # A write can change the answer to a subsequent identical read.
+                reads.clear()
+            elif not dependencies:
+                key = action_key(action, self.registry)
+                if key in reads:
+                    indices[index] = reads[key]
+                    continue
+                reads[key] = len(kept)
+            indices[index] = len(kept)
+            kept.append(action)
+        return kept
 
     def stage(self, actions) -> list[PlannedStep]:
         self._generation += 1
@@ -151,6 +213,7 @@ class TurnPlan:
             self._result_origins[step.key] = step
         if reused:
             return
+        self._dispatch_counts[step.key] = self._dispatch_counts.get(step.key, 0) + 1
         name = self.name(step.action)
         outcome = result.outcome or {
             "status": "failed" if failed else "needs_input" if result.kind is StepKind.REACTIVE else "evidence",
@@ -195,7 +258,7 @@ class TurnPlan:
         return [step for step in self.steps if step.status == "pending"]
 
     def progress(self):
-        return {
+        progress = {
             "steps": [{
             "id": step.id, "action": step.action, "status": step.status,
             "depends_on": step.dependencies, "needs_revision": step.needs_revision,
@@ -206,8 +269,14 @@ class TurnPlan:
                 "status": observation.get("status"), "scope": observation.get("scope"),
             } for index, observation in enumerate(self.observations, 1)],
         }
+        if self._reply_repair_at == len(self.observations) and self.pending():
+            progress["guidance"] = (
+                "The reply was withheld because work is pending. Return actions with the pending "
+                "step_id and arguments based on the observations. Do not repeat completed steps."
+            )
+        return progress
 
-    def output(self, *, include_lookups=False):
+    def output(self, *, include_lookups=False, include_findings=False):
         parts = []
         for step in self.steps:
             result = step.result
@@ -216,7 +285,12 @@ class TurnPlan:
             name = self.name(step.action)
             # Raw lookup records are composed by the model, not spoken verbatim.
             if name in LOOKUP_TOOLS and not include_lookups:
-                continue
+                # Keep verified, preformatted findings when composition stalls.
+                # Notes, transcripts and raw state dumps still require composition.
+                key = LOOKUP_EVIDENCE_KEYS.get(name)
+                if not (include_findings and key and step.status == "completed" and result.kind is StepKind.NORMAL
+                        and (result.outcome or {}).get("evidence", {}).get(key)):
+                    continue
             if result.kind is StepKind.REACTIVE and self.access_class(name) == "read":
                 continue
             text = reactive_to_speech(result.text) if result.kind is StepKind.REACTIVE else result.text.strip()
@@ -248,14 +322,18 @@ class TurnPlan:
 
         return response("agent_not_completed", tasks=", ".join(labels))
 
-    def finish(self, text="", *, include_results=False):
-        parts = self.output() if include_results else []
+    def finish(self, text="", *, include_results=False, composed=False, report_unfinished=True):
+        parts = self.output(include_findings=not composed) if include_results else []
         for step in self.steps:
             if step.status == "blocked" and step.result is not None and step.result.in_output:
                 failure = reactive_to_speech(step.result.text) if step.result.kind is StepKind.REACTIVE else step.result.text.strip()
                 if failure and failure not in " ".join([*parts, text]):
                     parts.append(failure)
-        for part in (text.strip(), self.unfinished()):
+        # The unfinished-work suffix is only key to the answer when an
+        # operation the user requested never happened. Callers that already
+        # speak the grounded findings can suppress it for optional lookups.
+        suffix = self.unfinished() if report_unfinished else ""
+        for part in (text.strip(), suffix):
             if part and part not in parts:
                 parts.append(part)
         return " ".join(parts)

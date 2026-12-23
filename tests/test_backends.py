@@ -59,6 +59,28 @@ def test_model_override_and_opts_passthrough():
     assert r["asr"]["opts"] == {"foo": 1}
 
 
+def test_llm_capability_label_is_declared_not_inferred():
+    resolved = b.resolve_models(
+        {"llm": {"backend": "local", "local_model": "qwen", "capability": "capable"}}
+    )["llm"]
+    assert resolved["capability"] == "capable"
+    # The label is prompt-side metadata: it must never reach the loader.
+    assert "capability" not in resolved["opts"]
+    assert b.resolve_models({"llm": {"backend": "none"}})["llm"]["capability"] == "compact"
+
+    priority = b.resolve_models({"llm": {"priority": [
+        {"id": "a", "backend": "external", "base_url": "http://llm/v1", "capability": "capable"},
+    ]}})["llm"]
+    assert priority["priority"][0]["capability"] == "capable"
+
+    with pytest.raises(ValueError):
+        b.resolve_models({"llm": {"backend": "local", "local_model": "qwen", "capability": "huge"}})
+    with pytest.raises(ValueError):
+        b.resolve_models({"llm": {"priority": [
+            {"id": "a", "backend": "external", "base_url": "http://llm/v1", "capability": "huge"},
+        ]}})
+
+
 def test_unknown_backend_raises():
     with pytest.raises(ValueError):
         b.get_spec("asr", "does-not-exist")

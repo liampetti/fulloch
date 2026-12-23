@@ -9,6 +9,8 @@ non-reentrant turn lock themselves.
 import json
 import logging
 
+from utils.prompts import context_budget
+
 from .slm import ContextExhaustedError
 
 logger = logging.getLogger(__name__)
@@ -98,7 +100,7 @@ def compact(history: list, trace_limit: int) -> None:
 
 def fit_prompt_history(
     history: list, *, system_prompt: str, user_prompt: str | None,
-    context_tokens: int, output_reserve: int, margin: int,
+    context_tokens: int, output_reserve: int, margin: int | None = None,
     allow_estimated_overflow: bool = False,
 ) -> int:
     """Deterministically shrink prior context before sending an overfull prompt."""
@@ -110,7 +112,9 @@ def fit_prompt_history(
             estimate(str(message.get("content") or "")) + 8 for message in history
         ) + (estimate(user_prompt) + 8 if user_prompt else 0) + 32
 
-    allowance = context_tokens - output_reserve - margin
+    # The allowance formula belongs to utils.prompts.context_budget; this
+    # function only decides which history entries to shed to fit it.
+    allowance = context_budget(context_tokens, output_reserve=output_reserve, margin=margin)
     if input_size() <= allowance:
         return input_size()
 
@@ -154,18 +158,21 @@ def fit_prompt_history(
         )
     size = input_size()
     if size > allowance:
+        # Reserve + margin the allowance was carved out for; used only to
+        # report what a fixed prompt would need beyond the history.
+        reserve_and_margin = context_tokens - allowance
         if allow_estimated_overflow:
             # Byte-based estimates are useful for shedding old context, but
             # are not the model's tokenizer. A fixed prompt must not be refused
             # solely on this heuristic; let the server decide actual fit.
             logger.warning(
-                "Estimated prompt budget exceeded: input=%d output=%d margin=%d capacity=%d; "
+                "Estimated prompt budget exceeded: input=%d output=%d capacity=%d allowance=%d; "
                 "deferring fixed-prompt admission to model tokenizer",
-                size, output_reserve, margin, context_tokens,
+                size, output_reserve, context_tokens, allowance,
             )
             return size
         raise ContextExhaustedError(
-            f"Fixed prompt requires approximately {size + output_reserve + margin} tokens; "
+            f"Fixed prompt requires approximately {size + reserve_and_margin} tokens; "
             f"context capacity is {context_tokens}."
         )
     return size

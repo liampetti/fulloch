@@ -45,6 +45,18 @@ _GENERIC_REPORT_TITLE = re.compile(
     r"(?:report|analysis|briefing|investigation|summary)[.!?]*", re.I,
 )
 RESEARCH_HISTORY_MESSAGES = 24
+
+
+def history_budget(*, contextual_request: bool, research_approved: bool) -> int:
+    """The single owner of how much prior conversation a turn's model sees.
+
+    Research follow-ups get a deeper window than ordinary foreground turns;
+    every other history-budget decision (visible-chat extraction, model
+    history assembly) derives its limit from this one place.
+    """
+    from utils.prompts import FOREGROUND_HISTORY_MESSAGES
+
+    return RESEARCH_HISTORY_MESSAGES if (contextual_request or research_approved) else FOREGROUND_HISTORY_MESSAGES
 RESEARCH_CONTEXT_CHARS = 6500
 _TASK_FAILURE_QUESTION_RE = re.compile(r"\s*(?:why not|why didn't you|why did it fail)\s*[?.!]*\s*\Z", re.I)
 _WORD_RE = re.compile(r"[a-z0-9]{3,}", re.I)

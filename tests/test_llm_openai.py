@@ -900,3 +900,54 @@ def test_server_gpu_memory_metrics_relay_only_the_bounded_counters(monkeypatch):
 
     monkeypatch.setattr(llm_openai.subprocess, "run", unavailable)
     assert c.server_gpu_memory_metrics() == {}
+
+
+def test_tool_call_markup_converted_without_repair_roundtrip():
+    # Qwen4-class drift: raw XML tool-call markup instead of JSON (observed
+    # 2026-12-23 on the WhiteBox Qwen4 endpoint). The local converter
+    # salvages it for free — one streaming call, no repair round-trip.
+    calls = []
+    leaked = chr(10).join([
+        "<tool_call>",
+        "<function=external_information>",
+        "<parameter=query>",
+        "watch Gosford Park streaming Australia 2026",
+        "</parameter>",
+        "</function>",
+        "</tool_call>",
+    ])
+
+    def behavior(kwargs):
+        calls.append(kwargs)
+        return iter([_chunk(leaked)])
+
+    c, _ = _make_client(behavior)
+    out = c.generate(user_prompt="hi", grammar=llm_openai.AGENT_JSON_SENTINEL)
+    assert json.loads(out) == {
+        "actions": [
+            {
+                "intent": "external_information",
+                "args": ["watch Gosford Park streaming Australia 2026"],
+            }
+        ]
+    }
+    assert len(calls) == 1  # converted locally, no repair call
+
+
+def test_unconvertible_markup_attempts_repair():
+    # Markup the converter can't salvage (truncated block) still earns the
+    # repair round-trip — the model can see its own markup and re-issue JSON.
+    calls = []
+
+    def behavior(kwargs):
+        calls.append(kwargs)
+        if len(calls) == 1:
+            return iter([_chunk("<tool_call><function=foo")])
+        return types.SimpleNamespace(
+            choices=[types.SimpleNamespace(message=types.SimpleNamespace(content='{"actions":[]}'))]
+        )
+
+    c, _ = _make_client(behavior)
+    out = c.generate(user_prompt="hi", grammar=llm_openai.AGENT_JSON_SENTINEL)
+    assert json.loads(out) == {"actions": []}
+    assert len(calls) == 2  # one repair round-trip

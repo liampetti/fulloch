@@ -8,6 +8,11 @@ from dataclasses import dataclass
 from tools.sports import SCORES_TOOL
 
 from .agent_search import normalise_search_query
+from .tool_call_markup import (
+    convert_tool_call_markup,
+    has_tool_call_markup,
+    strip_tool_call_markup,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -209,8 +214,31 @@ def parse_model_emission(text, *, parse):
         if not prose or prose[:1] in ("{", "["):
             logger.error("Failed to parse agent emission: %r (%s)", text, exc)
             raise ValueError("Unusable agent emission") from exc
-        logger.warning("Agent emission was prose, not JSON; treating as a reply (%s)", exc)
-        emission = {"reply": prose}
+        if has_tool_call_markup(prose):
+            # Last line of defence: the OpenAI transport converts tool-call
+            # markup itself, but the local backend or a future caller may not.
+            # Never read raw markup aloud — convert it, or strip it and keep
+            # any surrounding prose.
+            converted = convert_tool_call_markup(prose)
+            if converted is not None:
+                logger.info(
+                    "Agent emission was tool-call markup; converted locally to %d action(s)",
+                    len(converted["actions"]),
+                )
+                emission = converted
+            else:
+                cleaned = strip_tool_call_markup(prose)
+                if not cleaned:
+                    logger.warning(
+                        "Agent emission was unconvertible tool-call markup; treating as unusable (%s)",
+                        exc,
+                    )
+                    raise ValueError("Unusable agent emission") from exc
+                logger.warning("Agent emission was prose with tool-call markup stripped (%s)", exc)
+                emission = {"reply": cleaned}
+        else:
+            logger.warning("Agent emission was prose, not JSON; treating as a reply (%s)", exc)
+            emission = {"reply": prose}
     if not isinstance(emission, dict):
         raise ValueError("Agent emission must be an object")
     if "actions" in emission and (not isinstance(emission["actions"], list) or any(

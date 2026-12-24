@@ -14,6 +14,7 @@ from utils.prompts import JSON_REPAIR_USER_PROMPT, LLM_CONNECTION_USER_PROMPT
 
 from .bootstrap import agent_grammar_path
 from .slm import ContextExhaustedError, RemoteUnreachable
+from .tool_call_markup import convert_tool_call_markup, has_tool_call_markup
 from .url_utils import normalize_url
 
 logger = logging.getLogger(__name__)
@@ -670,12 +671,30 @@ class OpenAIClient:
         if closed is not None:
             logger.debug("Remote JSON was truncated; closed locally")
             return closed
+        # Tool-call markup drift: models trained on XML function calling can
+        # emit their native syntax (<tool_call><function=name>…) instead of the
+        # JSON action object. Markup-only emissions have no '{', so they would
+        # hit the prose skip below and be spoken verbatim. Salvage locally —
+        # free and instant; anything unconvertible still earns a repair
+        # round-trip (the model can see its own markup and re-issue JSON).
+        markup = has_tool_call_markup(text)
+        if markup:
+            converted = convert_tool_call_markup(text)
+            if converted is not None:
+                logger.info(
+                    "Remote output was tool-call markup; converted locally to %d action(s)",
+                    len(converted["actions"]),
+                )
+                return json.dumps(converted)
+            logger.warning(
+                "Remote output contains unconvertible tool-call markup; attempting JSON repair"
+            )
         # Only *malformed JSON* (an object that's wrapped or truncated) is worth a
         # repair round-trip. Plain prose with no object delimiter isn't an attempt
         # at JSON — the repair just returns prose again (a wasted ~seconds-long
         # call), and the agent loop recovers prose as a spoken reply anyway. So
-        # skip the repair unless there's a `{` to fix.
-        if "{" not in text:
+        # skip the repair unless there's a `{` to fix or markup to re-issue.
+        if "{" not in text and not markup:
             logger.debug("Remote output is prose, not JSON; skipping repair round-trip")
             return text
         if cancel_check is not None and cancel_check():

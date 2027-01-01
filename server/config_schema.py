@@ -787,11 +787,11 @@ TIER_PRESETS: tuple = (
     TierPreset(
         "premium",
         "Premium — 12 GB VRAM",
-        "The balanced GPU stack: Ornith 1.5 9B on the GPU, with Orukeet ASR and "
+        "The balanced GPU stack: Ornith 1.5 9B on the GPU, with Cohere Transcribe 2 ASR and "
         "Pocket TTS PyTorch on the GPU. Good quality at 12 GB VRAM (RTX 3060 or "
         "equivalent).",
         {
-            "asr": {"backend": "orukeet"},
+            "asr": {"backend": "cohere"},
             "tts": {"backend": "pocket-tts-pytorch"},
             "llm": {"backend": "local", "local_model": "ornith", "mtp": True},
         },

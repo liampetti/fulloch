@@ -184,6 +184,39 @@ class ConversationStore:
                            (json.dumps(context),))
             return self._record_active_query(db, _last_query_at((event,), time.time()))
 
+    def replace_active(self, events, context):
+        """Replace the live transcript and working context in one transaction.
+
+        The undo endpoint trims the newest exchange from the transcript mirror
+        and rebuilds the model's working context, then persists both here so a
+        reload cannot resurrect the removed events. The active chat's snapshot
+        copy and search index are rewritten to match. When nothing of substance
+        remains, the draft snapshot is dropped and the active chat reset
+        instead; the returned ``reset`` flag tells the caller to restart the
+        session.
+        """
+        with self._lock, self._connect() as db:
+            db.execute("DELETE FROM active_events")
+            db.executemany("INSERT INTO active_events(event) VALUES (?)",
+                           [(json.dumps(event),) for event in events])
+            db.execute("INSERT OR REPLACE INTO active_context(id, context) VALUES (1, ?)",
+                       (json.dumps(context),))
+            identifier = self._chat_id(db)
+            if not any(event.get("role") in {"user", "thinking"} for event in events):
+                db.execute("DELETE FROM snapshots WHERE id = ?", (identifier,))
+                self._clear_active(db)
+                return {"reset": True}
+            encoded = json.dumps(events)
+            previous = db.execute("SELECT created FROM snapshots WHERE id = ?", (identifier,)).fetchone()
+            if previous is None:
+                db.execute("INSERT INTO snapshots (id, created, events, context, title) VALUES (?, ?, ?, ?, ?)",
+                           (identifier, time.time(), encoded, json.dumps(context), NEW_CHAT_TITLE))
+            else:
+                db.execute("UPDATE snapshots SET events = ?, context = ? WHERE id = ?",
+                           (encoded, json.dumps(context), identifier))
+            self._index(db, identifier, events)
+            return {"reset": False}
+
     @staticmethod
     def _record_saved_query(db, chat_id, stamp):
         return db.execute(

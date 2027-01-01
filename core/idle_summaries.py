@@ -1,6 +1,9 @@
 """Validated, versioned idle summaries that never replace source evidence."""
 
+import logging
 import threading
+
+logger = logging.getLogger(__name__)
 
 MAX_SUMMARY_CHARS = 1_600
 MAX_SUMMARY_ITEMS = 12
@@ -62,6 +65,8 @@ class IdleSummaryQueue:
                 if not is_idle() or current_version() != version:
                     return
                 result = validate_summary(summarize(), valid_source_refs)
+                if result is None:
+                    logger.debug("Idle summary rejected for %r; keeping current state", key)
                 if result is None or not is_idle() or current_version() != version:
                     return
                 apply(result)

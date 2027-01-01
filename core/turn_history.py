@@ -99,6 +99,21 @@ def compact(history: list, trace_limit: int) -> None:
     history[:] = kept
 
 
+def _recent_turn_floor(history: list) -> int:
+    """Index of the first user message of the two most recent turns.
+
+    The two most recent user turns are the conversation the model is
+    answering: shedding the previous Q&A while a protected tool scaffold
+    survived left the model answering "no topic" to the prompt it was
+    actually given (the docker-vm context-loss incident). Everything older
+    stays sheddable or compressible.
+    """
+    users = [index for index, message in enumerate(history) if message.get("role") == "user"]
+    if not users:
+        return -1
+    return users[-2] if len(users) >= 2 else users[-1]
+
+
 def fit_prompt_history(
     history: list, *, system_prompt: str, user_prompt: str | None,
     context_tokens: int, output_reserve: int, margin: int | None = None,
@@ -107,10 +122,12 @@ def fit_prompt_history(
 ) -> int:
     """Deterministically shrink prior context before sending an overfull prompt.
 
-    ``compress`` is an optional summariser for the block that shedding would
-    drop: it receives the sheddable messages and returns replacement context
-    (or None to fall back to plain shedding). Tool traces are already
-    compacted and stay protected, so only prose turns can be compressed.
+    The two most recent user turns are never shed or compressed (see
+    :func:`_recent_turn_floor`). ``compress`` is an optional summariser for
+    the block that shedding would drop: it receives the sheddable messages
+    and returns replacement context (or None to fall back to plain shedding).
+    Tool traces are already compacted and stay protected, so only prose turns
+    can be compressed.
     """
     def estimate(text: str) -> int:
         return max(1, (len(text.encode("utf-8")) + 2) // 3)
@@ -139,13 +156,10 @@ def fit_prompt_history(
             seen_tools.add(key)
         kept.append(message)
     history[:] = reversed(kept)
-    latest_user = max(
-        (index for index, message in enumerate(history) if message.get("role") == "user"),
-        default=-1,
-    )
+    recent_floor = _recent_turn_floor(history)
     protected = {
         id(message) for index, message in enumerate(history)
-        if index >= latest_user
+        if index >= recent_floor
         or message.get("role") == "tool"
         or message.get("name") == "plan_progress"
         or any(term in str(message.get("content") or "").casefold()
@@ -159,7 +173,7 @@ def fit_prompt_history(
     if compress is not None:
         sheddable = {
             index for index, message in enumerate(history)
-            if id(message) not in protected and index < latest_user
+            if id(message) not in protected and index < recent_floor
         }
         if sheddable:
             block = [message for index, message in enumerate(history) if index in sheddable]
@@ -175,23 +189,17 @@ def fit_prompt_history(
                     summary_message,
                     *(message for index, message in enumerate(history) if index not in sheddable),
                 ]
-                latest_user = max(
-                    (index for index, message in enumerate(history) if message.get("role") == "user"),
-                    default=-1,
-                )
+                recent_floor = _recent_turn_floor(history)
     while input_size() > allowance:
         removable = next(
             (index for index, message in enumerate(history)
-             if id(message) not in protected and index < latest_user),
+             if id(message) not in protected and index < recent_floor),
             None,
         )
         if removable is None:
             break
         del history[removable]
-        latest_user = max(
-            (index for index, message in enumerate(history) if message.get("role") == "user"),
-            default=-1,
-        )
+        recent_floor = _recent_turn_floor(history)
     size = input_size()
     if size > allowance:
         # Reserve + margin the allowance was carved out for; used only to

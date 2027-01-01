@@ -111,7 +111,11 @@ def test_repeated_empty_plan_fails_after_one_retry_without_dispatch(monkeypatch)
 
     assert al.AgentLoop(host, source="text").run("Can you elaborate?") == response("agent_plan_failed")
     assert generate.call_count == 2
-    assert sum(entry.get("name") == "plan_guard" for entry in history) == 1
+    # The repair scaffold is per-call context: the retry sees it, the live
+    # history never does (it must not outlive the turn that needed it).
+    retry_history = generate.call_args_list[-1].kwargs["history"]
+    assert sum(entry.get("name") == "plan_guard" for entry in retry_history) == 1
+    assert all(entry.get("name") != "plan_guard" for entry in history)
     dispatch.assert_not_called()
 
 
@@ -235,7 +239,11 @@ def test_guessed_translated_time_must_use_clock_and_cannot_change_its_value(monk
     assert result == "Il est 18:43."
     assert generate.call_count == 3
     dispatch.assert_called_once_with({"intent": "get_current_time", "args": []})
-    assert any(item.get("name") == "live_fact_guard" for item in history)
+    # The guard scaffolding reaches the retry's per-call context, not the
+    # live history; the withheld guess never lands in either.
+    calls = [call.kwargs["history"] for call in generate.call_args_list]
+    assert any(any(item.get("name") == "live_fact_guard" for item in call) for call in calls)
+    assert all(item.get("name") != "live_fact_guard" for item in history)
     assert all("14:41" not in str(item.get("content", "")) for item in history)
     assert any(kind == "step" and payload["intent"] == "get_current_time" for kind, payload in events)
     if source == "voice":
@@ -282,7 +290,9 @@ def test_guessed_calculation_gets_a_tool_replan_before_translation(monkeypatch):
 
     assert al.AgentLoop(host, source="text").run("what is 2 plus 2 in French?") == "Cela fait quatre."
     dispatch.assert_called_once_with({"intent": "calculate", "args": ["2+2"]})
-    assert any(item.get("name") == "live_fact_guard" for item in history)
+    calls = [call.kwargs["history"] for call in generate.call_args_list]
+    assert any(any(item.get("name") == "live_fact_guard" for item in call) for call in calls)
+    assert all(item.get("name") != "live_fact_guard" for item in history)
     assert not any("Cela fait cinq" in str(item.get("content", "")) for item in history)
 
 

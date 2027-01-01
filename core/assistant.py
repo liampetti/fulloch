@@ -85,6 +85,11 @@ logger = logging.getLogger(__name__)
 
 CONVERSATION_TITLE_TIMEOUT_S = 15.0
 RECENT_RESEARCH_SECONDS = 30 * 60
+# Ceiling for an auto-detected remote context window. A server configured
+# for a huge training context (e.g. 262144) would otherwise give every
+# install a ~240K-token history budget; larger windows are only used when
+# pinned explicitly via n_context.
+MAX_AUTO_DETECTED_CONTEXT_TOKENS = 32768
 
 
 def _active_conversation_history(assistant) -> list:
@@ -1113,7 +1118,36 @@ class Assistant:
                     )
 
                     grammar, remote = load_openai(model=cfg["model"], endpoint_id=cfg.get("id"), **cfg["opts"])
-                    remote.context_tokens = int(cfg.get("n_context") or 12288)
+                    if cfg.get("n_context"):
+                        remote.context_tokens = int(cfg["n_context"])
+                    else:
+                        # No pinned window: ask the server itself before
+                        # assuming. A 12288 default under-served a
+                        # 262144-token remote tier by more than 20x (the
+                        # docker-vm context-loss incident).
+                        probe = getattr(remote, "probe_context_tokens", None)
+                        detected = probe() if callable(probe) else None
+                        if isinstance(detected, int) and detected > 0:
+                            capped = min(detected, MAX_AUTO_DETECTED_CONTEXT_TOKENS)
+                            remote.context_tokens = capped
+                            if capped < detected:
+                                logger.info(
+                                    "Tier %s: server reports a %d-token context window; "
+                                    "capping the auto-detected window at %d tokens "
+                                    "(pin n_context to override)",
+                                    cfg.get("id"), detected, capped,
+                                )
+                            else:
+                                logger.info(
+                                    "Tier %s: auto-detected context window of %d tokens from the server",
+                                    cfg.get("id"), capped,
+                                )
+                        else:
+                            remote.context_tokens = 12288
+                            logger.warning(
+                                "Tier %s: context window unknown; assuming 12288 tokens "
+                                "(set n_context to pin it)", cfg.get("id"),
+                            )
                     if tier.capability == "capable":
                         # A capable tier fronts a larger model that thinks
                         # longer than the compact defaults assume. Config-pinned
@@ -1779,9 +1813,11 @@ class Assistant:
         try:
             summary = json.loads(response)
         except (TypeError, ValueError):
+            logger.debug("History compression rejected: summary was not valid JSON; shedding instead")
             return None
         validated = validate_summary(summary, set())
         if validated is None:
+            logger.debug("History compression rejected: summary failed validation; shedding instead")
             return None
         return get_conversation_summary_context(validated)
 
@@ -3715,13 +3751,17 @@ class Assistant:
             self.audio_capture.clear_follow_up(sat)
             sat.turn_session = sat.active_session = session
             sat.turn_active = True
-            sat.turn_thread = threading.Thread(
+            thread = threading.Thread(
                 target=self._run_turn,
                 args=(user_prompt, session, satellite_id, stt_seconds, endpoint_wait_seconds, endpoint_kind),
                 kwargs={"speaker_pcm": speaker_pcm},
                 daemon=True,
             )
-            sat.turn_thread.start()
+            # Publish only after start: every reader of sat.turn_thread joins
+            # it (barge-in cancel, redirect, tests), and joining an
+            # assigned-but-unstarted thread raises RuntimeError.
+            thread.start()
+            sat.turn_thread = thread
             started = True
         finally:
             if not started:

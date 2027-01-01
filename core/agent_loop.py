@@ -984,6 +984,13 @@ class AgentLoop:
         empty_emission_repair_attempted = False
         date_time_repair_attempted = False
         save_claim_repair_attempted = False
+        # Repair scaffolds are per-call context, not conversation: leaking
+        # them into the live history let fit_prompt_history shed the real Q&A
+        # while a protected guard note survived, so the model answered "no
+        # topic" to the prompt it was actually given (docker-vm incident).
+        # Queue them here; each model-history assembly drains this list, and
+        # it dies with the turn.
+        pending_repairs = []
         checked_time = None
 
         def request_memory_framing(iteration):
@@ -993,8 +1000,8 @@ class AgentLoop:
                     or iteration >= MAX_AGENT_CALLS_PER_TURN - 1):
                 return False
             memory_framing_attempted = True
-            history.append({"role": "tool", "name": "live_fact_guard",
-                            "content": MEMORY_FRAMING_GUIDANCE})
+            pending_repairs.append({"role": "tool", "name": "live_fact_guard",
+                                    "content": MEMORY_FRAMING_GUIDANCE})
             host._emit_agent_event("observation", {
                 "intent": "live_fact_guard",
                 "result": "No verified live fact; a memory-framed answer may follow.",
@@ -1008,7 +1015,7 @@ class AgentLoop:
                     or iteration >= MAX_AGENT_CALLS_PER_TURN - 1):
                 return False
             live_fact_repair_attempted = True
-            history.append({
+            pending_repairs.append({
                 "role": "tool", "name": "live_fact_guard",
                 "content": ("The prior draft was not shown because it lacked a successful tool result. "
                             + required_live_fact.guidance + " Do not guess; keep answering the original request."),
@@ -1104,6 +1111,11 @@ class AgentLoop:
                             turn_history, visible_history, user_prompt, prompt_profile, disputed, limit=history_limit,
                             contextual_research=contextual_request,
                         )
+                        if pending_repairs:
+                            # Per-call repair scaffolds join this call's
+                            # context here — never the live history.
+                            model_history.extend(pending_repairs)
+                            pending_repairs.clear()
                         if stats is not None:
                             stats.prompt_profile = prompt_profile
                         telemetry_event(
@@ -1241,7 +1253,7 @@ class AgentLoop:
                         if not parse_repair_attempted and iteration < MAX_AGENT_CALLS_PER_TURN - 1:
                             parse_repair_attempted = True
                             logger.info("Malformed emission; requesting one JSON repair")
-                            history.append({
+                            pending_repairs.append({
                                 "role": "tool", "name": "plan_guard",
                                 "content": JSON_REPAIR_USER_PROMPT + (
                                     ' Valid shapes: {"reply":"..."} to answer, or '
@@ -1296,7 +1308,7 @@ class AgentLoop:
                     return response("agent_translation_unavailable")
                 if not empty_emission_repair_attempted and iteration < MAX_AGENT_CALLS_PER_TURN - 1:
                     empty_emission_repair_attempted = True
-                    history.append({
+                    pending_repairs.append({
                         "role": "tool", "name": "plan_guard",
                         "content": EMPTY_EMISSION_REPAIR,
                     })
@@ -1342,7 +1354,7 @@ class AgentLoop:
                 if not tool_registry.is_available("deep_think"):
                     return plan.finish(response("agent_research_unavailable"), include_results=False)
                 if iteration == 0:
-                    history.append({
+                    pending_repairs.append({
                         "role": "tool", "name": "plan_guard",
                         "content": "No report has been queued. Resolve the topic from the conversation and emit "
                                    "deep_think with its question and title, or ask one focused question.",
@@ -1369,7 +1381,7 @@ class AgentLoop:
                     if (not social and not plan_rejected_retry
                             and iteration < MAX_AGENT_CALLS_PER_TURN - 1):
                         plan_rejected_retry = True
-                        history.append({
+                        pending_repairs.append({
                             "role": "tool", "name": "plan_guard",
                             "content": PLAN_WITHHELD_REPAIR,
                         })
@@ -1400,7 +1412,7 @@ class AgentLoop:
                             "search_topic_exhausted", turn_id=self.turn_id,
                             steered=True, iteration=iteration,
                         )
-                        history.append({
+                        pending_repairs.append({
                             "role": "tool", "name": "search_topic_guard",
                             "content": SEARCH_TOPIC_EXHAUSTED_REPAIR,
                         })
@@ -1512,7 +1524,7 @@ class AgentLoop:
                 logger.warning("Withheld an inconsistent date or time in the agent reply: %s", conflict)
                 if not date_time_repair_attempted and iteration < MAX_AGENT_CALLS_PER_TURN - 1:
                     date_time_repair_attempted = True
-                    history.append({
+                    pending_repairs.append({
                         "role": "tool", "name": "date_time_guard",
                         "content": DATE_TIME_REPLY_REPAIR.format(conflict=conflict),
                     })
@@ -1654,7 +1666,9 @@ class AgentLoop:
                         reply = evidence.research_response()
                     elif evidence.repairs == 0 and iteration < MAX_AGENT_CALLS_PER_TURN - 1:
                         evidence.repairs += 1
-                        turn_history.append({"role": "tool", "name": "reply_guard", "content": REPAIR})
+                        pending_repairs.append({
+                            "role": "tool", "name": "reply_guard", "content": REPAIR,
+                        })
                         host._emit_agent_event("observation", {"intent": "reply_guard", "result": REPAIR}, source=source)
                         continue
                     else:
@@ -1690,7 +1704,9 @@ class AgentLoop:
                         host._emit_agent_event(
                             "observation", {"intent": "reply_guard", "result": MEMORY_SAVE_CLAIM_REPAIR}, source=source,
                         )
-                        history.append({"role": "tool", "name": "reply_guard", "content": MEMORY_SAVE_CLAIM_REPAIR})
+                        pending_repairs.append({
+                            "role": "tool", "name": "reply_guard", "content": MEMORY_SAVE_CLAIM_REPAIR,
+                        })
                         continue
                 # The model composed this answer from its observations. Failed
                 # steps are diagnostic detail for the log and turn trace, not

@@ -1651,6 +1651,30 @@ article.satellite-card { align-self: start; }
 .msg-play:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .msg-play:disabled { opacity: 0.45; cursor: wait; }
 
+/* Undo pill on the newest sent message — same visual language as the
+   read-aloud control on assistant bubbles. */
+.msg-undo {
+  min-width: 24px;
+  height: 20px;
+  padding: 0 7px;
+  border: 1px solid color-mix(in srgb, var(--primary) 55%, transparent);
+  border-radius: 999px;
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 10%, transparent);
+  cursor: pointer;
+  display: inline-grid;
+  place-items: center;
+  line-height: 0;
+}
+.msg-undo svg { width: 11px; height: 11px; fill: currentColor; }
+.msg-undo:hover {
+  color: #fff;
+  border-color: var(--primary);
+  background: var(--primary);
+}
+.msg-undo:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.msg-undo:disabled { opacity: 0.45; cursor: wait; }
+
 .artifact {
   width: 100%;
   min-width: 0;

@@ -1025,6 +1025,58 @@ def register_chat_routes(
             conversation_changed(s, "reset")
         return {"ok": True}
 
+    @app.post("/undo")
+    def undo_last_turn(request: Request) -> dict:
+        """Roll back the newest sent message together with the answer to it.
+
+        Trims the last user turn and everything after it from the live
+        transcript mirror, rebuilds the model's working context from what
+        remains and persists both, so the re-ask starts clean. The undone
+        message's text is returned so the client can load it back into the
+        composer for editing. Device-side effects of any tool actions the
+        undone turn ran are *not* reversed.
+        """
+        require_ready()
+        s = current_session()
+        with manage_conversation(), s.history_lock:
+            guard_chat(request)
+            if s.active_is_learning:
+                raise HTTPException(status_code=409, detail="Stop the lesson before undoing a turn.")
+            if not s.conversation_storage_healthy:
+                raise HTTPException(status_code=503, detail="Conversation storage is unavailable; undo is disabled.")
+            cut = next((index for index in range(len(s.history_log) - 1, -1, -1)
+                        if s.history_log[index].get("role") == "user"), None)
+            if cut is None:
+                raise HTTPException(status_code=404, detail="There is nothing to undo.")
+            content = s.history_log[cut].get("content")
+            undone_text = content if isinstance(content, str) else ""
+            # The working context is rebuilt from the trimmed transcript first
+            # (the persisted copy mirrors it); a storage failure rolls the
+            # in-memory trim back so nothing diverges half-done.
+            kept = [event for event in s.history_log[:cut] if event.get("role") != "reset"]
+            apply_context(kept, {})
+            saved = assistant_context(s)
+            try:
+                result = s.store.replace_active(kept, saved)
+            except Exception:
+                logger.exception("Could not roll back the last turn")
+                apply_context(s.history_log, {})
+                s.conversation_storage_healthy = False
+                raise HTTPException(status_code=503, detail="Could not roll back the last turn.") from None
+            del s.history_log[cut:]
+            s.pending_titles.pop(s.active_chat_id, None)
+            if result["reset"]:
+                # The undone turn was all this chat had: start a fresh one,
+                # exactly like /reset.
+                clear_chat(s)
+                change = conversation_changed(s, "reset")
+            else:
+                change = conversation_changed(s, "conversation_loaded")
+            # Hand the message back so the client can load it into the composer
+            # for editing and re-sent.
+            change["text"] = undone_text
+            return change
+
     @app.post("/conversations/new")
     def new_conversation(request: Request) -> dict:
         require_ready()

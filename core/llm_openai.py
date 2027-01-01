@@ -220,6 +220,37 @@ class OpenAIClient:
                 return self.ping()
             return False, type(exc).__name__
 
+    def probe_context_tokens(self) -> int | None:
+        """Best-effort context window from the server's own ``/props`` endpoint.
+
+        llama.cpp serves ``default_generation_settings.n_ctx`` at ``/props``
+        (outside the OpenAI ``/v1`` prefix), authenticated with the same key
+        as completions — an endpoint that 401s on every route needs the key
+        here too. Any failure (unreachable server, no /props, unexpected
+        shape) returns None so the caller falls back to its conservative
+        default. Called once per remote tier at startup, off the hot path.
+        """
+        try:
+            root = self.base_url.rstrip("/").removesuffix("/v1")
+            api_key = getattr(self._client, "api_key", None)
+            headers = (
+                {"Authorization": f"Bearer {api_key}"}
+                if api_key and api_key != "not-needed" else {}
+            )
+            response = httpx.get(
+                f"{root}/props", headers=headers,
+                timeout=httpx.Timeout(5, connect=min(2, self._connect_timeout)),
+            )
+            response.raise_for_status()
+            n_ctx = (response.json().get("default_generation_settings") or {}).get("n_ctx")
+            if isinstance(n_ctx, bool):
+                return None
+            n_ctx = int(n_ctx)
+            return n_ctx if n_ctx > 0 else None
+        except Exception as exc:  # noqa: BLE001 - detection must never block tier loading
+            logger.debug("Context-window probe failed for %s: %s", self.base_url, exc)
+            return None
+
     def _messages(self, system_prompt, history, user_prompt):
         messages = [{"role": "system", "content": system_prompt}]
         if history:

@@ -2696,7 +2696,7 @@ class BrowserModules(unittest.TestCase):
         self.page.locator('details.settings-card').evaluate_all('nodes => nodes.forEach(n => n.open = true)')
         self.page.locator('.preset-pill[data-tier="premium"]').click()
         self.page.wait_for_function("!document.querySelector('#save-cfg').disabled")
-        self.assertEqual(self.page.locator('#sm-asr').input_value(), 'orukeet')
+        self.assertEqual(self.page.locator('#sm-asr').input_value(), 'cohere')
         self.assertEqual(self.page.locator('#sm-tts').input_value(), 'pocket-tts-pytorch')
         self.page.locator('[data-action="edit"]').click()
         self.assertEqual(self.page.locator('#ai-local').input_value(), 'ornith')

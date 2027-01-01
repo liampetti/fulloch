@@ -237,7 +237,11 @@ def test_stuck_failing_lookup_offers_a_framed_answer_instead_of_a_blocker(turn):
     assert turn.search.call_count == 2
     assert "no current information" in result
     assert "repeated without a new result" not in result
-    assert any(item.get("name") == "live_fact_guard" for item in turn.history)
+    # The framing guard is per-call repair context: the retry sees it, the
+    # live history does not.
+    calls = [call.kwargs["history"] for call in turn.host._generate_with_context_recovery.call_args_list]
+    assert any(any(item.get("name") == "live_fact_guard" for item in call) for call in calls)
+    assert all(item.get("name") != "live_fact_guard" for item in turn.history)
 
 
 def test_framed_draft_survives_the_final_iteration_without_canned_replacement(turn):
@@ -467,7 +471,9 @@ def test_translated_current_news_requires_search_before_answering(turn):
     assert turn.loop.run(query) == "Die bestätigten Nachrichten aus Deutschland."
     turn.search.assert_called_once_with("today's news in Germany")
     assert turn.host._generate_with_context_recovery.call_count == 3
-    assert any(item.get("name") == "live_fact_guard" for item in turn.history)
+    calls = [call.kwargs["history"] for call in turn.host._generate_with_context_recovery.call_args_list]
+    assert any(any(item.get("name") == "live_fact_guard" for item in call) for call in calls)
+    assert all(item.get("name") != "live_fact_guard" for item in turn.history)
     assert not any("Erfundene Nachrichten" in str(item.get("content", "")) for item in turn.history)
 
 
@@ -1121,9 +1127,12 @@ def test_rephrased_search_loop_is_capped_and_steered(turn):
         {"reply": "I could not verify Fiji advisories; the sources only had listing pages."},
     )
     reply = turn.loop.run("look up fiji travel advisories")
-    guards = [m for m in turn.history if m.get("name") == "search_topic_guard"]
+    # The steering guard is per-call repair context, never live history.
+    calls = [call.kwargs["history"] for call in turn.host._generate_with_context_recovery.call_args_list]
+    guards = [m for call in calls for m in call if m.get("name") == "search_topic_guard"]
     assert len(guards) == 1
     assert "blocked" in guards[0]["content"]
+    assert not any(m.get("name") == "search_topic_guard" for m in turn.history)
     assert turn.host._generate_with_context_recovery.call_count == 4
     assert "could not verify Fiji advisories" in reply
 
@@ -1138,8 +1147,10 @@ def test_repeated_exhausted_search_after_steering_delivers_findings(turn):
         {"actions": [_search("fiji travel news april 2027")]},    # ignored the steering
     )
     reply = turn.loop.run("look up fiji travel advisories")
-    guards = [m for m in turn.history if m.get("name") == "search_topic_guard"]
+    calls = [call.kwargs["history"] for call in turn.host._generate_with_context_recovery.call_args_list]
+    guards = [m for call in calls for m in call if m.get("name") == "search_topic_guard"]
     assert len(guards) == 1
+    assert not any(m.get("name") == "search_topic_guard" for m in turn.history)
     assert "solid answer" in reply  # agent_search_exhausted template
     assert "Nothing covers this." in reply  # grounded findings, not a bare apology
     turn.host._record_spoken.assert_called_with(reply)

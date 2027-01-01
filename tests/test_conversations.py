@@ -706,3 +706,90 @@ def test_agent_uses_chat_bubbles_and_research_failure_as_context(tmp_path, monke
     request = assistant._generate_with_context_recovery.call_args.kwargs
     assert "Available tools:" not in request["system_prompt"]
     assert any(message["content"] == status_reply for message in request["history"])
+
+
+def test_undo_last_turn_trims_transcript_context_and_snapshot(tmp_path, monkeypatch):
+    monkeypatch.setattr("server.conversations.embed", lambda texts, query=False: np.array(
+        [[1.0, 0.0] if "first" in text.lower() else [0.0, 1.0] for text in texts], dtype=np.float32
+    ))
+    assistant, listeners = _assistant()
+    config = str(tmp_path / "config.yml")
+    client = TestClient(create_app(context=AppContext(
+        lifecycle=Lifecycle(phase=READY), assistant=assistant, config_path=config,
+    )))
+    history_url = "/history?state=true"
+    listeners[0]({"role": "user", "source": "text", "content": "First", "ts": 1})
+    listeners[0]({"role": "assistant", "source": "text", "content": "Hi", "ts": 2})
+    listeners[0]({"role": "user", "source": "text", "content": "Second", "ts": 3})
+    listeners[0]({"role": "assistant", "source": "text", "content": "Oops", "ts": 4})
+    assistant._history[:] = [
+        {"role": "user", "content": "First"}, {"role": "assistant", "content": "Hi"},
+        {"role": "user", "content": "Second"}, {"role": "assistant", "content": "Oops"},
+    ]
+    assert client.get(history_url).json()["events"][-1]["content"] == "Oops"
+
+    undo = client.post("/undo")
+    assert undo.status_code == 200
+    # The reverted message's text goes back to the composer for editing.
+    assert undo.json()["text"] == "Second"
+    state = client.get(history_url).json()
+    assert [event["content"] for event in state["events"]] == ["First", "Hi"]
+    assert state["revision"] == undo.json()["revision"]
+    # The live working context lost the undone exchange...
+    assert assistant._history == [
+        {"role": "user", "content": "First"}, {"role": "assistant", "content": "Hi"},
+    ]
+    # ...and so did the transcript and saved context across a restart.
+    other, _ = _assistant()
+    restart = TestClient(create_app(context=AppContext(
+        lifecycle=Lifecycle(phase=READY), assistant=other, config_path=config,
+    )))
+    assert [event["content"] for event in restart.get(history_url).json()["events"]] == ["First", "Hi"]
+    assert other._history == assistant._history
+    # Search no longer finds the undone exchange.
+    assert client.post("/conversations/search", json={"query": "Oops"}).json()["conversations"] == []
+    matches = client.post("/conversations/search", json={"query": "First"}).json()["conversations"]
+    assert [item["id"] for item in matches] == [state["conversation_id"]]
+
+
+def test_undo_without_a_user_turn_or_during_a_turn_is_rejected(tmp_path):
+    assistant, listeners = _assistant()
+    client = TestClient(create_app(context=AppContext(
+        lifecycle=Lifecycle(phase=READY), assistant=assistant, config_path=str(tmp_path / "config.yml"),
+    )))
+    assert client.post("/undo").status_code == 404
+    listeners[0]({"role": "assistant", "source": "text", "content": "Hello", "ts": 1})
+    assert client.post("/undo").status_code == 404  # no user turn to roll back
+    listeners[0]({"role": "user", "source": "text", "content": "Hi", "ts": 2})
+    assistant._turn_lock.acquire()
+    try:
+        assert client.post("/undo").status_code == 409
+    finally:
+        assistant._turn_lock.release()
+    assert client.post("/undo").status_code == 200
+
+
+def test_undo_of_the_only_exchange_starts_a_fresh_chat(tmp_path):
+    assistant, listeners = _assistant()
+    config = str(tmp_path / "config.yml")
+    client = TestClient(create_app(context=AppContext(
+        lifecycle=Lifecycle(phase=READY), assistant=assistant, config_path=config,
+    )))
+    history_url = "/history?state=true"
+    old_id = client.get(history_url).json()["conversation_id"]
+    listeners[0]({"role": "user", "source": "text", "content": "Hi", "ts": 1})
+    listeners[0]({"role": "assistant", "source": "text", "content": "Hello", "ts": 2})
+    undo = client.post("/undo")
+    assert undo.status_code == 200
+    # Even the reset path hands the text back so the question can be re-asked.
+    assert undo.json()["text"] == "Hi"
+    state = client.get(history_url).json()
+    assert state["events"] == []
+    assert state["active_id"] is None
+    assert state["conversation_id"] != old_id
+    assert client.get("/conversations").json()["conversations"] == []
+    other, _ = _assistant()
+    restart = TestClient(create_app(context=AppContext(
+        lifecycle=Lifecycle(phase=READY), assistant=other, config_path=config,
+    )))
+    assert restart.get(history_url).json()["events"] == []

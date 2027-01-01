@@ -210,3 +210,27 @@ def test_parse_model_emission_strips_markup_fragment_from_prose():
         "Sure! <function=foo", parse=parse_agent_emission
     )
     assert emission == {"reply": "Sure!"}
+
+
+# --- bracket-leading prose vs JSON array attempts ----------------------------
+
+
+def test_bracket_leading_prose_is_a_reply_not_a_parse_failure():
+    # docker-vm context-loss incident: the model prefixed replies with
+    # invented brackets ("[External information] ..."). The parser rejected
+    # every "["-leading emission as malformed JSON while the transport's
+    # _ensure_json already passed such prose through — the two disagreed.
+    prose = "[External information] The Premier League table has Liverpool top."
+    assert parse_model_emission(prose, parse=parse_agent_emission) == {"reply": prose}
+    assert parse_model_emission("[Note] the lights are on", parse=parse_agent_emission) == {
+        "reply": "[Note] the lights are on",
+    }
+
+
+@pytest.mark.parametrize("bad", ['["a"]', "[1, 2]", "[]", "["])
+def test_json_array_attempts_stay_unusable(bad):
+    # A bare [...] emission can never be spoken: genuine array attempts —
+    # including the empty one, rejected before prose brackets were tolerated
+    # — keep failing so the loop retries instead of reading "[]" aloud.
+    with pytest.raises(ValueError, match="Unusable"):
+        parse_model_emission(bad, parse=parse_agent_emission)

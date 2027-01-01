@@ -389,7 +389,11 @@ def test_fabricated_noted_claim_repairs_into_a_real_save(monkeypatch):
     assert dispatch.call_count == 1
     assert generate.call_count == 2
     assert not any("Going forward" in str(entry.get("content", "")) for entry in history)
-    assert any(entry.get("content") == MEMORY_SAVE_CLAIM_REPAIR for entry in history)
+    # The repair scaffold is per-call context: the retry sees it, the live
+    # history never does.
+    retry_history = generate.call_args_list[-1].kwargs["history"]
+    assert any(entry.get("content") == MEMORY_SAVE_CLAIM_REPAIR for entry in retry_history)
+    assert not any(entry.get("name") == "reply_guard" for entry in history)
 
 
 def test_note_request_with_false_done_claim_still_saves_on_repair(monkeypatch):

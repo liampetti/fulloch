@@ -156,6 +156,7 @@ export function createChatUI({
   let attachment = null;
   let attachmentRevision = null;
   let imageRequest = null;
+  let pendingComposerText = null; // undone message waiting to return to the composer
 
   const clearAttachment = () => {
     if (attachment) URL.revokeObjectURL(attachment.previewUrl);
@@ -169,7 +170,57 @@ export function createChatUI({
   // The send button doubles as a stop button while the agent is working.
   const SEND_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3.4 20.4 22 12 3.4 3.6 3 10l13 2-13 2z"/></svg>';
   const STOP_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="1.5"/></svg>';
+  const UNDO_SVG = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12.5 8c-2.65 0-5.05 1-6.9 2.6L2 7v9h9l-3.62-3.62c1.39-1.16 3.16-1.88 5.12-1.88 3.54 0 6.55 2.31 7.6 5.5l2.37-.78C21.08 11.03 17.15 8 12.5 8z"/></svg>';
   const transcriptReady = () => streamHasOpened && revision !== null && !historySync;
+  // Undo hands the reverted message back to the composer. The transcript
+  // reload that follows the revision bump clears drafts, so the text waits
+  // in pendingComposerText until that reload lands — or, if it already
+  // landed, until now.
+  const restoreComposer = () => {
+    if (pendingComposerText === null) return;
+    const restored = pendingComposerText;
+    pendingComposerText = null;
+    input.value = restored;
+    autosize();
+    if (!input.disabled) input.focus();
+  };
+  // Undo belongs to the newest sent message only, and only while nothing is
+  // in flight — the server rejects rollbacks mid-turn anyway.
+  const syncUndoTarget = () => {
+    for (const btn of messages.querySelectorAll('.msg-undo')) btn.remove();
+    if (!transcriptReady() || waiting || voiceBusy || locked || practice) return;
+    const bubbles = messages.querySelectorAll('.msg.user');
+    const meta = bubbles[bubbles.length - 1]?.querySelector('.meta');
+    if (!meta) return;
+    const undo = document.createElement('button');
+    undo.className = 'msg-undo';
+    undo.type = 'button';
+    undo.setAttribute('aria-label', 'Undo this message and its reply');
+    undo.title = 'Undo this message and its reply';
+    undo.innerHTML = UNDO_SVG;
+    undo.addEventListener('click', async () => {
+      undo.disabled = true;
+      try {
+        const response = await fetch('/undo', { method: 'POST' });
+        if (!response.ok) {
+          const body = await response.json().catch(() => ({}));
+          throw new Error(typeof body.detail === 'string' ? body.detail : 'Could not undo the last message.');
+        }
+        // The revision bump makes every open tab reload the trimmed
+        // transcript; the reverted text goes to the composer for editing.
+        // The reload applies it when it lands, or we apply it here if the
+        // reload already completed.
+        const body = await response.json().catch(() => ({}));
+        pendingComposerText = typeof body.text === 'string' ? body.text : '';
+        if (revision !== null && body.revision === revision) restoreComposer();
+      } catch (err) {
+        showConversationStatus(err.message);
+      } finally {
+        undo.disabled = false;
+      }
+    });
+    meta.append(undo);
+  };
   const syncButton = () => {
     const stop = !practice && (waiting || voiceBusy);
     sendBtn.classList.toggle('stop', stop);
@@ -183,6 +234,7 @@ export function createChatUI({
     attachmentAdd.title = externalImages ? 'Attach an image for the external AI endpoint' : 'Attach an image';
     attachmentRemove.disabled = !!imageRequest || locked;
     attachmentDestination.hidden = !externalImages;
+    syncUndoTarget();
   };
   const doStop = async () => {
     imageRequest?.abort();
@@ -682,6 +734,7 @@ export function createChatUI({
     // The submit handler starts the thinking indicator before the SSE user
     // event arrives; move it after that user bubble rather than above it.
     if (ev.role === 'user' && typingEl) messages.appendChild(typingEl);
+    if (ev.role === 'user') syncUndoTarget();
     if (ev.role === 'assistant' && ev.stats) attachStats(wrap, ev);
     if (animate) typeInto(bubble, text);
     scrollEnd();
@@ -748,8 +801,10 @@ export function createChatUI({
         } while (state.revision < requiredRevision && ++attempts < 3);
         if (state.revision < requiredRevision) throw new Error('Outdated transcript');
         if (revision !== null && state.revision !== revision) {
-          input.value = '';
-          clearAttachment();
+          if (pendingComposerText === null) {
+            input.value = '';
+            clearAttachment();
+          }
           autosize();
         }
         resetUI();
@@ -762,6 +817,9 @@ export function createChatUI({
         }
         syncLearnReplay();
         if (!state.persisted) appendMessage({ role: 'conversation_storage_error' });
+        // An undo may have landed while this reload was in flight; the
+        // transcript is current now, so hand the reverted text to the composer.
+        restoreComposer();
       } catch (error) {
         if (!lifetime.destroyed) {
           console.warn('history failed', error);

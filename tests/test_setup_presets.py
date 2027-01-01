@@ -33,7 +33,7 @@ def test_presets_select_expected_stacks():
     assert tiers["max"].models["llm"] == {"backend": "local", "local_model": "qwen4", "mtp": True}
     for tier in ("pro", "premium", "economy"):
         assert tiers[tier].models["llm"] == {"backend": "local", "local_model": "ornith", "mtp": True}
-    assert tiers["premium"].models["asr"]["backend"] == "orukeet"
+    assert tiers["premium"].models["asr"]["backend"] == "cohere"
     assert tiers["premium"].models["tts"]["backend"] == "pocket-tts-pytorch"
     for tier in ("economy", "lite"):
         assert tiers[tier].models["asr"]["backend"] == "moonshine"
@@ -65,7 +65,7 @@ def test_unreliable_asr_trusts_acoustic_gate_but_not_arbitrary_speech(backend):
     assert verify_asr_wakeword(backend, {"backend": "openwakeword", "verify_asr": True}) is True
 
 
-@pytest.mark.parametrize("backend", ["qwen", "qwen-onnx", "orukeet", "parakeet"])
+@pytest.mark.parametrize("backend", ["qwen", "qwen-onnx", "orukeet", "parakeet", "cohere"])
 def test_reliable_asr_verifies_by_default_and_allows_config_override(backend):
     assert verify_asr_wakeword(backend, {"backend": "openwakeword"}) is True
     assert verify_asr_wakeword(backend, {"backend": "openwakeword", "verify_asr": False}) is False

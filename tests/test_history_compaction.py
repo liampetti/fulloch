@@ -179,12 +179,16 @@ def test_heuristic_overflow_does_not_reject_fresh_foreground_request_or_lose_out
 
 def test_pre_call_shedding_preserves_decisions_open_tasks_and_execution_outcomes():
     a = _import_assistant_module()
+    # Three user turns: the two most recent are protected verbatim (see
+    # _recent_turn_floor), so the sheddable prose has to live in an older turn.
     history = [
         {"role": "user", "content": "old request " * 100},
         {"role": "assistant", "content": "unrelated completed detail " * 100},
         {"role": "assistant", "content": "Decision: choose option A"},
         {"role": "tool", "name": "plan_progress", "content": "Open task: verify timing"},
         {"role": "tool", "name": "lookup", "content": "Execution outcome: source lookup completed"},
+        {"role": "user", "content": "follow-up question"},
+        {"role": "assistant", "content": '{"reply": "answered the follow-up"}'},
         {"role": "user", "content": "current question"},
     ]
 
@@ -199,6 +203,30 @@ def test_pre_call_shedding_preserves_decisions_open_tasks_and_execution_outcomes
     assert "Execution outcome: source lookup completed" in contents
     assert "current question" in contents
     assert "unrelated completed detail " * 100 not in contents
+    assert "old request " * 100 not in contents
+
+
+def test_fit_prompt_history_keeps_the_two_most_recent_user_turns():
+    # docker-vm context-loss incident: shedding removed the previous Q&A
+    # while a protected tool scaffold survived, so the model answered "no
+    # topic" to the prompt it was actually given. The two most recent user
+    # turns are the conversation being answered and must never be shed.
+    history = [
+        {"role": "user", "content": "very old request " * 200},
+        {"role": "assistant", "content": "very old answer " * 200},
+        {"role": "user", "content": "previous question"},
+        {"role": "assistant", "content": '{"reply": "previous answer"}'},
+        {"role": "user", "content": "current question"},
+    ]
+
+    _fit(history)
+
+    contents = [message["content"] for message in history]
+    assert "very old request " * 200 not in contents
+    assert "very old answer " * 200 not in contents
+    assert "previous question" in contents
+    assert '{"reply": "previous answer"}' in contents
+    assert "current question" in contents
 
 
 # ---------------------------------------------------------------------------
@@ -206,12 +234,18 @@ def test_pre_call_shedding_preserves_decisions_open_tasks_and_execution_outcomes
 
 
 def _oversized_history():
-    """Old prose turns, a compacted tool trace, a protected decision, a question."""
+    """Old prose turns, a compacted tool trace, a protected decision, a question.
+
+    The middle turn keeps the old prose below the two-most-recent-turns
+    floor, so shedding and compression still have a sheddable block.
+    """
     return [
         {"role": "user", "content": "old request " * 200},
         {"role": "assistant", "content": "old answer " * 200},
         {"role": "tool", "name": "lookup", "content": "evidence " * 2000},
         {"role": "assistant", "content": "Decision: choose option A"},
+        {"role": "user", "content": "middle question"},
+        {"role": "assistant", "content": '{"reply": "middle answer"}'},
         {"role": "user", "content": "current question"},
     ]
 
@@ -257,6 +291,28 @@ def test_compress_receives_only_the_sheddable_prose_block():
     assert {message.get("role") for message in blocks[0]} == {"user", "assistant"}
     assert all("Decision:" not in message["content"] for message in blocks[0])
     assert all("current question" not in message["content"] for message in blocks[0])
+
+
+def test_compress_block_excludes_the_two_most_recent_user_turns():
+    # The recent-turn floor guards compression too: only prose older than
+    # the second-most-recent user turn may be replaced by a summary.
+    history = [
+        {"role": "user", "content": "old request " * 200},
+        {"role": "assistant", "content": "old answer " * 200},
+        {"role": "user", "content": "previous question"},
+        {"role": "assistant", "content": '{"reply": "previous answer"}'},
+        {"role": "user", "content": "current question"},
+    ]
+    blocks = []
+
+    _fit(history, compress=lambda block: blocks.append(block) or "COMPRESSED")
+
+    assert len(blocks) == 1
+    assert [message["content"] for message in blocks[0]] == ["old request " * 200, "old answer " * 200]
+    assert history[0] == {"role": "system", "content": "COMPRESSED"}
+    contents = [message["content"] for message in history]
+    assert "previous question" in contents
+    assert "current question" in contents
 
 
 def test_compress_none_falls_back_to_plain_shedding():

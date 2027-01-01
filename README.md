@@ -125,7 +125,7 @@ for custom models, config-file options, and credentials.
 | -- | -- | -- | -- | -- |
 | Max | 32 GB | Qwen4 35B-A3B | Qwen 1.7B GPU | Qwen 1.7B GPU |
 | Pro | 16 GB | Ornith 9B | Qwen 1.7B GPU | Qwen 1.7B GPU |
-| Premium | 12 GB | Ornith 9B | Orukeet GPU | Pocket PyTorch GPU |
+| Premium | 12 GB | Ornith 9B | Cohere Transcribe 2 GPU | Pocket PyTorch GPU |
 | Economy | 8 GB | Ornith 9B | Moonshine Base CPU | Kokoro CPU |
 | Lite | No GPU required | Laya + regex | Moonshine Base CPU | Kokoro CPU |
 

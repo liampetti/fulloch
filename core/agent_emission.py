@@ -205,13 +205,32 @@ def apply_announcement_fallback(personality, user_prompt, raw_emission, emission
         action_args[1] = f"{proposed.rstrip('. ')}. {suffix}"
 
 
+_JSON_VALUE_STARTS = '"-0123456789{[tfn'
+
+
+def _json_array_attempt(prose: str) -> bool:
+    """Whether bracket-leading text is a JSON array attempt rather than prose.
+
+    A bare ``[...]`` emission can never be spoken, but prose may legitimately
+    start with a bracket. Reject when the character after the opening bracket
+    (skipping whitespace) could start a JSON value or close an empty array
+    (``[]``); anything else — "[Note] the lights are on", "[External
+    information] ..." — is a reply. The transport already skips repair for
+    prose without a ``{``, so this keeps parser and transport in agreement.
+    """
+    if prose[:1] != "[":
+        return False
+    rest = prose[1:].lstrip()
+    return not rest or rest[0] in _JSON_VALUE_STARTS or rest[0] == "]"
+
+
 def parse_model_emission(text, *, parse):
     """Tolerate reasoning/prose, reject empty or malformed JSON, cap remote plans."""
     try:
         emission = parse(text)
     except Exception as exc:
         prose = (text or "").strip()
-        if not prose or prose[:1] in ("{", "["):
+        if not prose or prose[:1] == "{" or _json_array_attempt(prose):
             logger.error("Failed to parse agent emission: %r (%s)", text, exc)
             raise ValueError("Unusable agent emission") from exc
         if has_tool_call_markup(prose):

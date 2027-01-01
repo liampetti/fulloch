@@ -1,6 +1,7 @@
 """OpenAI-compatible remote LLM backend and graceful degradation."""
 
 import json
+import sys
 import types
 
 import pytest
@@ -973,3 +974,168 @@ def test_unconvertible_markup_attempts_repair():
     out = c.generate(user_prompt="hi", grammar=llm_openai.AGENT_JSON_SENTINEL)
     assert json.loads(out) == {"actions": []}
     assert len(calls) == 2  # one repair round-trip
+
+
+# --- context-window auto-detection ------------------------------------------
+
+
+def test_probe_context_tokens_reads_n_ctx_from_props(monkeypatch):
+    client = llm_openai.OpenAIClient(model="m", base_url="http://server:8080/v1", api_key="secret")
+    seen = {}
+
+    class _Response:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"default_generation_settings": {"n_ctx": 262144}}
+
+    def fake_get(url, *, headers, timeout):
+        seen["url"], seen["headers"] = url, headers
+        return _Response()
+
+    monkeypatch.setattr(llm_openai.httpx, "get", fake_get)
+    assert client.probe_context_tokens() == 262144
+    # The /v1 prefix is stripped for llama.cpp's root-level /props, and the
+    # configured key authenticates the probe (a keyless 401 is a failed probe,
+    # not a crash).
+    assert seen["url"] == "http://server:8080/props"
+    assert seen["headers"] == {"Authorization": "Bearer secret"}
+
+
+def test_probe_context_tokens_is_best_effort(monkeypatch):
+    # llama-server's placeholder key needs no auth header, and a missing or
+    # unexpected /props shape must degrade to None, never raise.
+    client = llm_openai.OpenAIClient(model="m", base_url="http://server:8080/v1", api_key="not-needed")
+    seen = {}
+
+    class _NoProps:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {}
+
+    def fake_get(url, *, headers, timeout):
+        seen["headers"] = headers
+        return _NoProps()
+
+    monkeypatch.setattr(llm_openai.httpx, "get", fake_get)
+    assert client.probe_context_tokens() is None
+    assert seen["headers"] == {}
+
+    def unreachable(*a, **k):
+        raise OSError("connection refused")
+
+    monkeypatch.setattr(llm_openai.httpx, "get", unreachable)
+    assert client.probe_context_tokens() is None
+
+
+# --- tier wiring: pinned > detected > conservative fallback ------------------
+
+
+def _import_assistant_module():
+    """Import core.assistant with audio/asr/tts stubbed (as test_history_compaction does)."""
+    fake = {
+        "core.audio": ["AudioCapture", "SAMPLE_RATE"],
+        "core.asr": ["load_asr_pipeline"],
+        "core.tts": [
+            "set_voice", "warmup_model", "synthesize", "play_chunks", "speak_stream",
+            "set_output_device", "set_tts_active_event", "model",
+        ],
+    }
+    for name, attrs in fake.items():
+        if name in sys.modules:
+            continue
+        mod = types.ModuleType(name)
+        for attr in attrs:
+            setattr(mod, attr, lambda *a, **k: None)
+        sys.modules[name] = mod
+    import core.assistant as assistant  # noqa: E402
+
+    return assistant
+
+
+class _FakeRemote:
+    def __init__(self, probe):
+        self.model = "balanced"
+        self._read_timeout = llm_openai.DEFAULT_READ_TIMEOUT
+        self._generation_timeout = llm_openai.DEFAULT_GENERATION_TIMEOUT
+        self.context_tokens = 0
+        self._probe = probe
+
+    def probe_context_tokens(self):
+        return self._probe()
+
+
+def _load_remote_tier(monkeypatch, remote):
+    a = _import_assistant_module()
+    inst = a.Assistant.__new__(a.Assistant)
+    inst._set_loading_detail = lambda *args, **kwargs: None
+    inst._loading_display_name = lambda cfg: cfg.get("name") or "tier"
+    inst._llm_stat_label = lambda cfg: "tier"
+    inst.slm_model = None
+    inst.grammar = None
+    inst.thinking_server_slots = 0
+    inst.persistent_logging_enabled = False
+    monkeypatch.setattr(llm_openai, "load_openai", lambda **kwargs: (None, remote))
+    cfg = {
+        "backend": "openai", "id": "whitebox", "model": "balanced", "spec": "remote",
+        "opts": {"base_url": "http://server:8080/v1"}, "n_context": None,
+    }
+    inst._load_language_models({"priority": [cfg]})
+    return inst.model_cascade.tiers[0].client
+
+
+def test_remote_tier_pinned_n_context_never_probes(monkeypatch):
+    probes = []
+    remote = _FakeRemote(probe=lambda: probes.append(1) or 999999)
+    a = _import_assistant_module()
+    inst = a.Assistant.__new__(a.Assistant)
+    inst._set_loading_detail = lambda *args, **kwargs: None
+    inst._loading_display_name = lambda cfg: cfg.get("name") or "tier"
+    inst._llm_stat_label = lambda cfg: "tier"
+    inst.slm_model = None
+    inst.grammar = None
+    inst.thinking_server_slots = 0
+    inst.persistent_logging_enabled = False
+    monkeypatch.setattr(llm_openai, "load_openai", lambda **kwargs: (None, remote))
+    cfg = {
+        "backend": "openai", "id": "whitebox", "model": "balanced", "spec": "remote",
+        "opts": {"base_url": "http://server:8080/v1"}, "n_context": 65536,
+    }
+    inst._load_language_models({"priority": [cfg]})
+    client = inst.model_cascade.tiers[0].client
+    # A pin above the auto-detect ceiling survives untouched: the cap only
+    # guards what the probe decides on its own.
+    assert client.context_tokens == 65536
+    assert probes == []
+
+
+def test_remote_tier_auto_detects_unpinned_context_window(monkeypatch):
+    # The docker-vm WhiteBox tier: /props reports 262144, but a 256K-token
+    # history budget is never what a default install wants, so the detected
+    # window is capped. The old flat 12288 fallback under-served even the cap.
+    a = _import_assistant_module()
+    remote = _FakeRemote(probe=lambda: 262144)
+    client = _load_remote_tier(monkeypatch, remote)
+    assert client.context_tokens == a.MAX_AUTO_DETECTED_CONTEXT_TOKENS == 32768
+
+
+def test_remote_tier_autodetect_passes_normal_windows_through(monkeypatch):
+    remote = _FakeRemote(probe=lambda: 16384)
+    client = _load_remote_tier(monkeypatch, remote)
+    assert client.context_tokens == 16384
+
+
+def test_remote_tier_falls_back_when_probe_fails(monkeypatch):
+    remote = _FakeRemote(probe=lambda: None)
+    client = _load_remote_tier(monkeypatch, remote)
+    assert client.context_tokens == 12288
+
+
+def test_remote_tier_falls_back_without_probe_support(monkeypatch):
+    # A third-party client without the probe method keeps the conservative default.
+    remote = types.SimpleNamespace(model="balanced", context_tokens=0)
+    client = _load_remote_tier(monkeypatch, remote)
+    assert client.context_tokens == 12288

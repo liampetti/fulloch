@@ -1496,8 +1496,69 @@ article.satellite-card { align-self: start; }
 .bubble p:last-child,
 .bubble ul:last-child,
 .bubble ol:last-child,
-.bubble pre:last-child {
+.bubble pre:last-child,
+.bubble table:last-child,
+.bubble h1:last-child,
+.bubble h2:last-child,
+.bubble h3:last-child,
+.bubble h4:last-child,
+.bubble h5:last-child,
+.bubble h6:last-child {
   margin-bottom: 0;
+}
+
+/* Headings from renderRichText: real hierarchy, scaled to the bubble's
+   small text so an H1 never outweighs the surrounding chat. */
+.msg.assistant .bubble h1,
+.msg.assistant .bubble h2,
+.msg.assistant .bubble h3,
+.msg.assistant .bubble h4,
+.msg.assistant .bubble h5,
+.msg.assistant .bubble h6 {
+  margin: 0.65em 0 0.3em;
+  line-height: 1.3;
+  font-weight: 650;
+}
+.msg.assistant .bubble h1 { font-size: 1.12em; }
+.msg.assistant .bubble h2 { font-size: 1.06em; }
+.msg.assistant .bubble h3 { font-size: 1em; }
+.msg.assistant .bubble h4,
+.msg.assistant .bubble h5,
+.msg.assistant .bubble h6 { font-size: 0.95em; }
+.msg.assistant .bubble h1:first-child,
+.msg.assistant .bubble h2:first-child,
+.msg.assistant .bubble h3:first-child,
+.msg.assistant .bubble h4:first-child {
+  margin-top: 0;
+}
+
+.bubble table {
+  border-collapse: collapse;
+  margin: 0.5em 0;
+  max-width: 100%;
+  font-size: 0.95em;
+}
+
+.bubble th,
+.bubble td {
+  border: 1px solid var(--glass-border, rgba(127, 127, 127, 0.3));
+  padding: 0.25em 0.55em;
+  text-align: start;
+}
+
+.bubble th {
+  background: var(--code-bg, rgba(127, 127, 127, 0.15));
+  font-weight: 600;
+}
+
+.bubble hr {
+  border: none;
+  border-top: 1px solid var(--glass-border, rgba(127, 127, 127, 0.3));
+  margin: 0.7em 0;
+}
+
+.bubble del {
+  opacity: 0.65;
 }
 
 .bubble ul,

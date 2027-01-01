@@ -194,7 +194,14 @@ class TestAgentPromptShape:
     @pytest.mark.parametrize("profile, ceiling_chars", [
         ("conversation", 2300),
         ("research", 3700),
-        ("full", 12200),
+        # 2027-01-01: 12200 → 12400. Deliberate raise: the voice brevity
+        # rules gained an "explain how/why" ceiling (adopted from
+        # VoiceAssistant's prompts/README discipline). The live eval rig
+        # (dev/prompt_manners) showed a 9B model spending 140+ spoken words
+        # on explanation questions without it; with the rule, satellite
+        # explanations dropped 142 → 82 words. See
+        # docs/archives/prompt-optimization-plan.md.
+        ("full", 12400),
     ])
     def test_profile_prompt_stays_within_budget(self, notes_dir, profile, ceiling_chars):
         """Phase 2 baselines — guard the hot paths against structural bloat.
@@ -243,8 +250,13 @@ class TestAgentPromptShape:
     def test_full_prompt_uses_few_complete_examples(self, notes_dir, monkeypatch):
         monkeypatch.setattr(tool_registry, "canonical_name", lambda name: name)
         prompt = prompts.get_agent_system_prompt(user_prompt="What did we talk about yesterday?")
+        # The slice ends at "Respond with exactly", which the current prompt
+        # no longer emits, so it also spans the trailing shape guidance —
+        # keep that in mind when reading this ceiling. 2027-01-01: 1410 →
+        # 1500 for the voice "explain how/why" brevity rule (see
+        # test_profile_prompt_stays_within_budget).
         examples = prompt.split("Examples:\n\n", 1)[1].split("Respond with exactly", 1)[0]
-        assert len(examples) <= 1410
+        assert len(examples) <= 1500
         assert 1 <= examples.count("- User:") + examples.count("- Conversation context:") <= 4
 
     def test_small_context_omits_optional_examples_without_losing_tools_or_facts(self, notes_dir, monkeypatch):
@@ -660,3 +672,59 @@ def test_follow_through_guidance_reaches_all_three_paths():
     )
     assert "A finding is a completed outcome, not a promise" in proactive
     assert "never file meta-findings" in proactive
+
+
+# --- satellite voice vs browser voice vs typed turn shape rules --------------
+
+
+def test_satellite_voice_prompt_asks_for_act_first_reporting_and_silence():
+    prompt = prompts.get_agent_system_prompt(
+        user_prompt="what time is it", voice_output=True, satellite_voice=True,
+    )
+    assert "act first, then report only the result" in prompt
+    assert 'reply with exactly {"reply": "*"}' in prompt
+    # "Explain how/why" questions get an explicit ceiling — the rig showed a
+    # 9B model happily spending 140+ spoken words without one.
+    assert 'For "explain how/why" questions, at most three sentences' in prompt
+    # Speech never carries dashboard Markdown guidance.
+    assert "renders your reply as Markdown" not in prompt
+
+
+def test_browser_voice_keeps_the_conversational_brevity_paragraph():
+    prompt = prompts.get_agent_system_prompt(user_prompt="what time is it", voice_output=True)
+    assert "Keep conversational replies short." in prompt
+    assert 'For "explain how/why" questions, at most three sentences' in prompt
+    assert "act first, then report only the result" not in prompt
+    assert '{"reply": "*"}' not in prompt
+
+
+def test_typed_turn_gets_markdown_reading_guidance():
+    prompt = prompts.get_agent_system_prompt(user_prompt="explain the difference", voice_output=False)
+    assert "The dashboard renders your reply as Markdown" in prompt
+    assert "Keep conversational replies short." not in prompt
+    assert "act first, then report only the result" not in prompt
+
+
+def test_speech_format_rule_only_applies_to_voice_turns():
+    voice = prompts.get_agent_system_prompt(user_prompt="hi", voice_output=True)
+    typed = prompts.get_agent_system_prompt(user_prompt="hi", voice_output=False)
+    assert "Don't read URLs, JSON, code or asterisks" in voice
+    assert "Don't read URLs, JSON, code or asterisks" not in typed
+    assert "Don't comment on typos or transcription errors.\n" in typed
+
+
+def test_satellite_voice_flag_is_inert_on_typed_turns():
+    # A typed request can never be swallowed by the silence sentinel.
+    prompt = prompts.get_agent_system_prompt(
+        user_prompt="hi", voice_output=False, satellite_voice=True,
+    )
+    assert '{"reply": "*"}' not in prompt
+    assert "renders your reply as Markdown" in prompt
+
+
+def test_satellite_silence_rule_absent_from_research_profile():
+    prompt = prompts.get_agent_system_prompt(
+        user_prompt="research the history of rail", voice_output=True,
+        satellite_voice=True, profile="research",
+    )
+    assert '{"reply": "*"}' not in prompt

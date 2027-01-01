@@ -444,3 +444,35 @@ def test_wait_for_local_server_retries_connection_reset(monkeypatch):
     slm._wait_for_local_server(Process(), 8081)
 
     assert attempts == 2
+
+
+def test_server_command_raises_thread_priority_for_shared_machines(monkeypatch):
+    # Fulloch shares its VM cores with the app, so inference runs at "high"
+    # rather than VoiceAssistant's realtime 3.
+    monkeypatch.setattr(slm, "_local_server_binary", lambda: "/opt/llama-cpp/llama-server")
+
+    command = slm._local_server_command("model.gguf", 12288, 4, 512)
+
+    assert command[command.index("--prio") + 1] == str(slm.SERVER_PRIO)
+    assert command[command.index("--prio-batch") + 1] == str(slm.SERVER_PRIO_BATCH)
+    assert slm.SERVER_PRIO == 2 and slm.SERVER_PRIO_BATCH == 2
+
+
+def test_server_command_rejects_out_of_range_priorities(monkeypatch):
+    monkeypatch.setattr(slm, "_local_server_binary", lambda: "/opt/llama-cpp/llama-server")
+
+    with pytest.raises(ValueError, match="server_prio"):
+        slm._local_server_command("model.gguf", 12288, 4, 512, server_prio=4)
+    with pytest.raises(ValueError, match="server_prio"):
+        slm._local_server_command("model.gguf", 12288, 4, 512, server_prio=-2)
+    # --prio-batch has no "low" level in llama.cpp.
+    with pytest.raises(ValueError, match="server_prio_batch"):
+        slm._local_server_command("model.gguf", 12288, 4, 512, server_prio_batch=-1)
+
+
+def test_mtp_command_samples_drafts_probabilistically(monkeypatch):
+    monkeypatch.setattr(slm, "_local_server_binary", lambda: "/opt/llama-cpp/llama-server")
+
+    command = slm._local_server_command("model.gguf", 12288, 4, 512, mtp=True)
+
+    assert command[command.index("--spec-draft-sampling") + 1] == "probabilistic"

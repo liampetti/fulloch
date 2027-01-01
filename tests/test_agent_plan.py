@@ -75,7 +75,9 @@ def test_empty_pseudo_reply_retries_the_original_question(turn):
 
     assert turn.loop.run(question) == answer
     first, second = turn.host._generate_with_context_recovery.call_args_list
-    assert "one or two short sentences" in first.kwargs["system_prompt"]
+    # The fixture loop runs source="text", so the real prompt carries the
+    # typed-shape Markdown guidance (voice brevity lines are voice-only).
+    assert "The dashboard renders your reply as Markdown" in first.kwargs["system_prompt"]
     assert {"role": "user", "content": question} in second.kwargs["history"]
     assert turn.stats.tool_dispatches == 0
 

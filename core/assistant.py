@@ -61,7 +61,7 @@ from .satellite_context import current_conversation_id
 from .satellite_context import current_satellite_id as _current_satellite_id
 from .slm import RemoteUnreachable, generate_slm, load_slm
 from .telemetry import event as telemetry_event
-from .text_utils import clean_for_tts, split_sentences, spoken_for_tts
+from .text_utils import clean_for_display, clean_for_tts, split_sentences, spoken_for_tts
 from .tts_session import TtsSession, parse_barge_time
 from .tts_sinks import BroadcastEvent as _BroadcastEvent
 from .tts_sinks import BroadcastSink as _BroadcastSink
@@ -3330,7 +3330,9 @@ class Assistant:
             if session.cancelled:
                 # Stopped from the dashboard — stand down silently, no bubble.
                 return ""
-            cleaned = clean_for_tts(answer)
+            # Typed replies are read on the dashboard's Markdown renderer, so
+            # keep the structure; only reasoning channels come out.
+            cleaned = clean_for_display(answer)
             if image is not None:
                 if not cleaned:
                     raise RemoteUnreachable("The model returned no image analysis")

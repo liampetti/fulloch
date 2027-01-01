@@ -8,21 +8,11 @@
 
 _The **Ful**ly **Loc**al **H**ome Voice Assistant, a private voice layer for your notes, your home, and the web._
 
-Fulloch is a private voice assistant that runs locally, works offline by default
-and connects to your Home Assistant setup. Multi-lingual device control,
-ask follow-up questions without repeating yourself and have Fulloch remember
-your preferences across conversations. Fulloch can proactively spot patterns in device use, notice changes and suggest automations, calendar events or tasks for your approval.
-Use it from any computer or phone browser, or add [voice satellites](https://github.com/liampetti/fulloch-satellite)
-around your home. See [satellite setup](TECHNICAL_DETAILS.md#voice-satellites)
-for supported devices.
+Fulloch is a private voice assistant that runs locally, works offline by default and can connect to your Home and Music Assistant setup. It goes beyond a native HA voice assistant setup by including extra layers of intelligent speech processing, pre-empting commands for ultra-fast response times and including proactive and deep thinking agentic support to fully utilise your local AI setup. Quickly configure the latest open-source voice recognition, text to speech and large language models optimised for your system and language. Use it from any computer or phone browser, or add [voice satellites](https://github.com/liampetti/fulloch-satellite) around your home. See [satellite setup](TECHNICAL_DETAILS.md#voice-satellites) for supported devices.
 
 ## Development Disclosure
 
-This project was developed with assistance from AI coding tools. If you don't want anything running on your home server that has been coded by AI (even if what you are running is AI itself), then stay away from this project.
-
-## Why use Fulloch?
-
-Home Assistant's native voice assistant is a great choice for straightforward smart-home control. Fulloch goes further, combining intelligent speech processing and early command recognition for responsive voice interactions. The advanced voice pipeline is coupled with the capabilities of a comprehensive personal AI assistant that proactively learns about your house and preferences. Everything is brought together in a single, locally hosted solution, without the complexity of selecting, testing, integrating and maintaining your own AI stack.
+This project was developed with assistance from AI coding tools. If you don't want anything running on your home server that has been coded by AI (even if what you are running is AI itself), then stay away from this project. For those interested, this project initially started with Claude, moved to ChatGPT and is now exclusively being updated by Qwen4-35B-A3B running on my local system.
 
 ## Features
 

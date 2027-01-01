@@ -1486,3 +1486,59 @@ def test_facts_always_block_rides_the_per_call_prompt(tmp_path, monkeypatch):
     monkeypatch.setattr(_config, "config", {"facts": {"always": False}}, raising=False)
     loop._generate_agent_reply([], None, plan_active=False, user_prompt="where do I live")
     assert "The user lives in Berlin" not in generate.call_args.kwargs["system_prompt"]
+
+
+# --- native satellite silent sentinel ({"reply": "*"}) -----------------------
+
+
+def _satellite_stub(device_id=None):
+    return types.SimpleNamespace(id="kitchen", device_id=device_id, conversation_mode=False)
+
+
+def test_native_satellite_silence_short_circuits_without_history_or_dispatch(monkeypatch):
+    import core.agent_loop as al
+
+    history = []
+    generate = Mock(side_effect=['{"reply":"*"}'])
+    dispatch = Mock(side_effect=AssertionError("Silent turns dispatch nothing"))
+    monkeypatch.setattr(al.intents, "handle_action", dispatch)
+    host = _host(
+        grammar=object(), wakeword_name="Fulloch", tts_session=None, replan_stall_cache=[],
+        play_chunks=lambda *a, **k: None, _note_llm_remote_status=lambda *a: None,
+        _play_random_ack=lambda *a, **k: None, _generate_with_context_recovery=generate,
+        _history_for=lambda _: history, _chat_events_provider=lambda _: [],
+        _record_spoken=Mock(side_effect=AssertionError("Silent turns record nothing spoken")),
+    )
+    reply = al.AgentLoop(
+        host, source="voice", satellite=_satellite_stub(device_id="sat-kitchen"),
+        satellite_id="kitchen",
+    ).run("um the lights")
+    assert reply == ""
+    assert history == []  # the overheard utterance leaves no unanswered trace
+    generate.assert_called_once()
+    dispatch.assert_not_called()
+
+
+@pytest.mark.parametrize("source,satellite", [
+    pytest.param("voice", _satellite_stub(device_id=None), id="browser-voice"),
+    pytest.param("text", None, id="typed"),
+])
+def test_browser_voice_and_typed_never_swallow_the_marker(monkeypatch, source, satellite):
+    # Outside a native hardware satellite, "*" is an ordinary literal reply.
+    import core.agent_loop as al
+
+    history = []
+    generate = Mock(side_effect=['{"reply":"*"}'])
+    host = _host(
+        grammar=object(), wakeword_name="Fulloch", tts_session=None, replan_stall_cache=[],
+        play_chunks=lambda *a, **k: None, _note_llm_remote_status=lambda *a: None,
+        _play_random_ack=lambda *a, **k: None, _generate_with_context_recovery=generate,
+        _history_for=lambda _: history, _chat_events_provider=lambda _: [],
+        _record_spoken=lambda _: None,
+    )
+    loop_kwargs = {"source": source, "satellite_id": "kitchen"}
+    if satellite is not None:
+        loop_kwargs["satellite"] = satellite
+    reply = al.AgentLoop(host, **loop_kwargs).run("what did you say?")
+    assert reply == "*"
+    assert history and history[-1]["role"] == "assistant"

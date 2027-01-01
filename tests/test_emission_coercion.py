@@ -174,3 +174,39 @@ def test_normalize_emission_applies_coercion_before_dispatch(registry):
         requires_deep_think=lambda name: False,
     )
     assert normalized.emission["actions"][0]["args"] == ["lamp", 75]
+
+
+# --- silent satellite sentinel helpers ---------------------------------------
+
+
+def test_silent_emission_requires_native_voice_and_reply_only_shape():
+    from core.agent_emission import is_silent_emission
+
+    assert is_silent_emission({"reply": "*"}, enabled=True)
+    assert is_silent_emission({"reply": "  *  "}, enabled=True)
+    # Disabled outside native voice satellites: typed "*" stays a literal reply.
+    assert not is_silent_emission({"reply": "*"}, enabled=False)
+    # A "*" bundled with actions is an ordinary reply, never silence.
+    assert not is_silent_emission({"reply": "*", "actions": [{"intent": "x", "args": []}]}, enabled=True)
+    assert not is_silent_emission({"reply": "all done"}, enabled=True)
+    assert not is_silent_emission(None, enabled=True)
+
+
+def test_drop_silent_user_turn_only_removes_the_newest_matching_message():
+    from core.agent_emission import drop_silent_user_turn
+
+    history = [{"role": "user", "content": "um the lights"}]
+    drop_silent_user_turn(history, "um the lights")
+    assert history == []
+
+    # Once tool results follow, the trace stays intact for the next turn.
+    kept = [{"role": "user", "content": "a"}, {"role": "tool", "content": "b"}]
+    drop_silent_user_turn(kept, "a")
+    assert kept == [{"role": "user", "content": "a"}, {"role": "tool", "content": "b"}]
+
+    # A different prompt is never dropped.
+    other = [{"role": "user", "content": "the real question"}]
+    drop_silent_user_turn(other, "a")
+    assert other == [{"role": "user", "content": "the real question"}]
+
+    drop_silent_user_turn([], "a")

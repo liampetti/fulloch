@@ -8,3 +8,4 @@ transfer_to_pub_dir.sh export-ignore
 sat_prebuild.sh export-ignore
 tests/test_sat_prebuild.py export-ignore
 deploy_to_vm.sh export-ignore
+dev/prompt_manners/** export-ignore

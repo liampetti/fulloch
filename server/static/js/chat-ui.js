@@ -8,8 +8,9 @@ const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => HTML_ESCA
 
 // Minimal, safe Markdown for assistant bubbles. The whole text is escaped
 // first, so raw HTML never reaches the DOM; only this small subset is
-// converted: fenced code blocks, inline code, bold, italic, links, headings,
-// bullet/numbered lists and paragraphs.
+// converted: fenced code blocks, inline code, bold, italic, strikethrough,
+// links, headings, bullet/numbered lists, pipe tables, horizontal rules and
+// paragraphs.
 export function renderRichText(text) {
   const blocks = [];
   let source = String(text ?? '').replace(/```[\w+-]*\n?([\s\S]*?)```/g, (_match, body) => {
@@ -32,7 +33,8 @@ export function renderRichText(text) {
       (_match, label, href) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`)
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s.,!?)]|$)/g, '$1<em>$2</em>')
-    .replace(/(^|\n)#{1,6}\s+([^\n]+?)(?=\s*(?:\n|$))/g, '$1<strong>$2</strong>');
+    .replace(/~~([^~\n]+)~~/g, '<del>$1</del>');
+  const lines = source.split('\n');
   let html = '';
   let buffer = [];
   let list = null;
@@ -48,10 +50,41 @@ export function renderRichText(text) {
       list = null;
     }
   };
-  for (const line of source.split('\n')) {
+  const tableCells = (line) => line.trim().replace(/^\||\|$/g, '').split('|').map((cell) => cell.trim());
+  const isTableRow = (line) => {
+    const trimmed = line.trim();
+    return trimmed.length > 1 && trimmed.startsWith('|') && trimmed.endsWith('|');
+  };
+  const isTableSep = (line) => isTableRow(line) && tableCells(line).every((cell) => /^:?-+:?$/.test(cell));
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const heading = /^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$/.exec(line);
+    const rule = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/.test(line);
     const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
     const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
-    if (bullet || numbered) {
+    if (heading) {
+      flushParagraph();
+      closeList();
+      const level = heading[1].length;
+      html += `<h${level}>${heading[2]}</h${level}>`;
+    } else if (rule) {
+      flushParagraph();
+      closeList();
+      html += '<hr>';
+    } else if (isTableRow(line) && i + 1 < lines.length && isTableSep(lines[i + 1])) {
+      // A pipe table: header row, separator row, then body rows. Cell text
+      // is already escaped; alignment syntax is ignored (left-aligned).
+      flushParagraph();
+      closeList();
+      const head = tableCells(line);
+      i += 1;  // consume the separator row
+      let body = '';
+      while (i + 1 < lines.length && isTableRow(lines[i + 1])) {
+        i += 1;
+        body += `<tr>${tableCells(lines[i]).map((cell) => `<td>${cell}</td>`).join('')}</tr>`;
+      }
+      html += `<table><thead><tr>${head.map((cell) => `<th>${cell}</th>`).join('')}</tr></thead><tbody>${body}</tbody></table>`;
+    } else if (bullet || numbered) {
       flushParagraph();
       const want = bullet ? 'ul' : 'ol';
       if (list !== want) {

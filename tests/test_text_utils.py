@@ -7,7 +7,13 @@ warmup (smooths first-real-turn latency).
 
 import pytest
 
-from core.text_utils import clean_for_tts, split_clauses, split_sentences, spoken_for_tts
+from core.text_utils import (
+    clean_for_display,
+    clean_for_tts,
+    split_clauses,
+    split_sentences,
+    spoken_for_tts,
+)
 
 
 def test_empty_string_returns_empty_list():
@@ -142,3 +148,85 @@ def test_number_words_regional_tags_ordinals_and_unsupported_language():
     assert number_words(21, "fr-BE") == "vingt et un"
     assert number_words(3, "fr", ordinal=True) == "troisième"
     assert number_words(21, "zz") == "21"
+
+
+# --- clean_for_tts: markdown flattening -------------------------------------
+
+
+def test_strips_heading_markers_and_keeps_heading_text():
+    assert clean_for_tts("## Weather forecast") == "Weather forecast"
+    assert clean_for_tts("### Deep details here.") == "Deep details here."
+
+
+def test_keeps_link_label_and_drops_every_url():
+    out = clean_for_tts("See [the guide](https://example.com/guide) or https://foo.com/bar.")
+    assert "the guide" in out
+    assert "https://" not in out and "example.com" not in out and "foo.com" not in out
+
+
+def test_flattens_code_fences_and_inline_code_to_content():
+    out = clean_for_tts("Run `make test` now:\n```python\nprint(1)\n```")
+    assert "`" not in out
+    assert "make test" in out and "print(1)" in out
+
+
+def test_flattens_pipe_tables_to_comma_separated_cells():
+    raw = "| Day | Temp |\n| --- | ---: |\n| Mon | 12 |\n| Tue | 18 |"
+    out = clean_for_tts(raw)
+    assert "|" not in out
+    assert "Day, Temp" in out
+    assert "Mon, 12" in out and "Tue, 18" in out
+
+
+def test_prose_pipe_is_not_converted():
+    # Only fully pipe-delimited lines are table rows; a stray pipe stays.
+    out = clean_for_tts("Either | that")
+    assert out == "Either | that"
+
+
+def test_strips_blockquotes_rules_and_strikethrough():
+    out = clean_for_tts("> quoted note\n---\n~~old~~ new\n***")
+    assert "quoted note" in out and "old" in out and "new" in out
+    assert ">" not in out and "---" not in out and "~~" not in out and "***" not in out
+
+
+def test_markdown_reply_flattens_end_to_end():
+    raw = (
+        "## Forecast\n"
+        "It will be **sunny** with *high* clouds.\n\n"
+        "- Morning: 12 degrees\n"
+        "- Afternoon: 18 degrees\n\n"
+        "Details in [the report](/reports/abc) — see https://foo.com for more.\n"
+    )
+    out = clean_for_tts(raw)
+    assert out == (
+        "Forecast\n"
+        "It will be sunny with high clouds.\n\n"
+        "- Morning: 12 degrees\n"
+        "- Afternoon: 18 degrees\n\n"
+        "Details in the report — see  for more."
+    )
+
+
+# --- clean_for_display: typed dashboard replies ------------------------------
+
+
+def test_clean_for_display_keeps_markdown_for_the_browser():
+    raw = "## Title\n**bold** *italics* `code`\n[link](https://x.y)"
+    assert clean_for_display(raw) == raw
+
+
+def test_clean_for_display_strips_reasoning_channels_only():
+    out = clean_for_display("<think>secret</think>## Answer\nkept **as is**")
+    assert out == "## Answer\nkept **as is**"
+    assert clean_for_display("<|channel>thought\nhmm\n<channel|>hi") == "hi"
+
+
+def test_clean_for_display_keeps_punctuation_and_emoji():
+    # The browser renders quotes and emoji properly; only TTS strips them.
+    assert clean_for_display('Say "hi" 🙂') == 'Say "hi" 🙂'
+    assert '"' not in clean_for_tts('Say "hi"')
+
+
+def test_clean_for_display_strip_think_false_keeps_everything():
+    assert clean_for_display("<think>x</think>rest", strip_think=False) == "<think>x</think>rest"

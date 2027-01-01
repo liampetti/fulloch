@@ -60,6 +60,8 @@ from .action_evidence import (
 )
 from .action_requests import unrequested_action
 from .agent_emission import (
+    drop_silent_user_turn,
+    is_silent_emission,
     normalize_emission,
     normalize_score_actions,
     parse_model_emission,
@@ -623,6 +625,14 @@ class AgentLoop:
         # run() exposes this satellite to tools through core.satellite_context.
         self.satellite_id = satellite_id
         self.satellite = satellite
+        # Strict spoken rules live on native hardware satellites (they always
+        # carry a device_id): act-first reporting plus the silent sentinel for
+        # overheard speech. Browser tabs and typed dashboard turns never get
+        # them, so a typed "*" can never swallow an answer.
+        self.satellite_voice = bool(
+            source == "voice" and satellite is not None
+            and getattr(satellite, "device_id", None)
+        )
         self.ha_area = ha_area if ha_area is not None else getattr(satellite, "ha_area", None)
         self.user_event_ts = user_event_ts
         self.turn_id = getattr(stats, "turn_id", None) or uuid.uuid4().hex
@@ -1152,6 +1162,7 @@ class AgentLoop:
                             user_prompt=user_prompt,
                             checked_time=checked_time,
                             voice_output=source == "voice",
+                            satellite_voice=self.satellite_voice,
                             sections=direction.sections,
                         )
                     telemetry_event(
@@ -1253,6 +1264,19 @@ class AgentLoop:
             )
             emission = normalized.emission
             emission_text = normalized.history_text
+
+            # Native satellite voice: overheard chatter, a false wake or an
+            # unfinished fragment earns the silent sentinel {"reply": "*"}.
+            # Say nothing — no TTS, no dashboard bubble — and leave no
+            # unanswered question behind in history.
+            if is_silent_emission(emission, enabled=self.satellite_voice):
+                logger.debug("Silent satellite emission for: %.120s", user_prompt)
+                telemetry_event(
+                    "agent_silent", source=source, satellite_id=self.satellite_id,
+                    turn_id=self.turn_id, prompt_chars=len(user_prompt or ""),
+                )
+                drop_silent_user_turn(host._history_for(self.satellite), user_prompt)
+                return ""
 
             if sports_available and emission.get("actions"):
                 normalize_score_actions(

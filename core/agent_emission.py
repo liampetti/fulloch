@@ -258,6 +258,40 @@ class NormalizedEmission:
     history_text: str
 
 
+SILENT_REPLY_MARKER = "*"
+
+
+def is_silent_emission(emission, *, enabled: bool) -> bool:
+    """Whether a native-satellite emission asks the system to say nothing.
+
+    The satellite voice prompt teaches the model to answer overheard
+    chatter, false wakes and unfinished fragments with exactly
+    ``{"reply": "*"}``. Only reply-only emissions qualify; a ``*`` bundled
+    with actions is an ordinary (if terse) reply. Disabled outside native
+    voice satellites, so typed or browser text can never be swallowed by
+    the marker.
+    """
+    if not enabled or not isinstance(emission, dict) or emission.get("actions"):
+        return False
+    return str(emission.get("reply") or "").strip() == SILENT_REPLY_MARKER
+
+
+def drop_silent_user_turn(history: list, user_prompt: str) -> None:
+    """Remove the user message of a silent turn, when it is still removable.
+
+    A silent turn speaks nothing, so the overheard utterance should not sit
+    in history as an unanswered question. It is only dropped while it is
+    still the newest entry — once tool results have been appended, the trace
+    stays intact for the next turn's context.
+    """
+    if (
+        history
+        and history[-1].get("role") == "user"
+        and history[-1].get("content") == user_prompt
+    ):
+        history.pop()
+
+
 def normalize_emission(
     emission, history_text, *, regex_emission, user_prompt, personality,
     registry, intent_services, requires_deep_think,

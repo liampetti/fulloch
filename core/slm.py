@@ -36,6 +36,13 @@ MTP_DRAFT_TOKENS = 3
 N_CONTEXT = DEFAULT_LOCAL_CONTEXT
 N_THREADS = 4
 N_BATCH = 512
+# llama.cpp thread priorities: scheduling the server's compute ahead of
+# ordinary processes cuts interactive latency on a shared machine.
+# VoiceAssistant's blueprint runs realtime (3); Fulloch shares its VM cores
+# with the app (TTS, audio capture), so "high" keeps inference responsive
+# without starving the rest of the stack. --prio-batch has no "low" level.
+SERVER_PRIO = 2
+SERVER_PRIO_BATCH = 2
 # Fulloch serializes foreground local LLM calls under Assistant._turn_lock. A
 # deliberate-thinking background worker can opt into a second fixed slot.
 N_PARALLEL = 1
@@ -89,6 +96,8 @@ def _local_server_command(
     kv_cache_type: str = DEFAULT_LOCAL_KV_CACHE_TYPE,
     vision_projector: str | None = None,
     vision_on_cpu: bool = False,
+    server_prio: int = SERVER_PRIO,
+    server_prio_batch: int = SERVER_PRIO_BATCH,
 ) -> list[str]:
     """Build the bundled llama-server command for a local GGUF backend."""
     binary = _local_server_binary()
@@ -99,6 +108,10 @@ def _local_server_command(
         )
     if server_slots not in (1, 2):
         raise ValueError("server_slots must be 1 or 2")
+    if not -1 <= server_prio <= 3:
+        raise ValueError("server_prio must be between -1 and 3")
+    if not 0 <= server_prio_batch <= 3:
+        raise ValueError("server_prio_batch must be between 0 and 3")
     validate_prompt_cache_mib(prompt_cache_mib)
     validate_kv_cache_type(kv_cache_type)
     total_context = n_ctx * server_slots
@@ -114,6 +127,10 @@ def _local_server_command(
         str(total_context),
         "--threads",
         str(n_threads),
+        "--prio",
+        str(server_prio),
+        "--prio-batch",
+        str(server_prio_batch),
         "--batch-size",
         str(n_batch),
         "--ubatch-size",
@@ -131,7 +148,14 @@ def _local_server_command(
     if flash_attn and kv_cache_type != "f16":
         command.extend(("--cache-type-k", kv_cache_type, "--cache-type-v", kv_cache_type))
     if mtp:
-        command.extend(("--spec-type", "draft-mtp", "--spec-draft-n-max", str(MTP_DRAFT_TOKENS)))
+        # Probabilistic draft sampling (VoiceAssistant's tuning): the draft is
+        # sampled and the target verifies by rejection sampling, which accepts
+        # more candidates than greedy argmax drafting at no extra model cost.
+        command.extend((
+            "--spec-type", "draft-mtp",
+            "--spec-draft-n-max", str(MTP_DRAFT_TOKENS),
+            "--spec-draft-sampling", "probabilistic",
+        ))
     if vision_projector:
         command.extend(("--mmproj", vision_projector))
         if vision_on_cpu:

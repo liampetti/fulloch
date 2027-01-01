@@ -70,6 +70,43 @@ _THINK_PATTERN = re.compile(r"<think>.*?</think>", flags=re.DOTALL)
 _GEMMA_THINK_PATTERN = re.compile(r"<\|channel>thought.*?<channel\|>", flags=re.DOTALL)
 _GEMMA_CHANNEL_STRAY = re.compile(r"</?\|?channel\|?>")
 
+# Markdown structure the dashboard renders for typed replies but that must
+# never reach speech. Headings lose their markers; links keep the label and
+# drop the target; bare URLs are dropped outright (TTS cannot pronounce
+# them); code fences, inline backticks, blockquote markers, horizontal rules
+# and table scaffolding flatten away. Emphasis markers need no rule here:
+# the plain `*` and quote removal in clean_for_tts already handles them.
+_MD_FENCE_LINE_RE = re.compile(r"^\s{0,3}```[^\n]*$", re.M)
+_MD_HEADING_RE = re.compile(r"^\s{0,3}#{1,6}\s+", re.M)
+_MD_RULE_RE = re.compile(r"^\s{0,3}([-*_])(?:\s*\1){2,}\s*$", re.M)
+_MD_TABLE_SEP_RE = re.compile(r"^\s*\|?\s*:?-+:?(?:\s*\|\s*:?-+:?)*\s*\|?\s*$", re.M)
+_MD_QUOTE_RE = re.compile(r"^\s{0,3}>\s?", re.M)
+_MD_LINK_RE = re.compile(r"!?\[([^\]\n]*)\]\([^)\n]*\)")
+_MD_BARE_URL_RE = re.compile(r"\bhttps?://[^\s<>)\]]+")
+
+
+def _strip_markdown(text: str) -> str:
+    """Flatten Markdown structure so speech reads prose, not notation."""
+    text = _MD_FENCE_LINE_RE.sub("", text)
+    text = _MD_HEADING_RE.sub("", text)
+    text = _MD_RULE_RE.sub("", text)
+    text = _MD_TABLE_SEP_RE.sub("", text)
+    text = _MD_QUOTE_RE.sub("", text)
+    text = _MD_LINK_RE.sub(lambda m: m.group(1), text)
+    text = _MD_BARE_URL_RE.sub("", text)
+    text = text.replace("`", "").replace("~~", "")
+    # Pipe-table body rows: "| Mon | 12° |" becomes "Mon, 12°" so the cells
+    # are read without pronouncing the scaffolding. Only fully pipe-delimited
+    # lines qualify, never ordinary prose containing a stray pipe.
+    lines = []
+    for line in text.split("\n"):
+        stripped = line.strip()
+        if len(stripped) > 1 and stripped.startswith("|") and stripped.endswith("|"):
+            cells = [cell.strip() for cell in stripped.strip("|").split("|")]
+            line = ", ".join(cell for cell in cells if cell)
+        lines.append(line)
+    return "\n".join(lines)
+
 # Split on whitespace that immediately follows a sentence terminator.
 # Lookbehind keeps the punctuation with the preceding sentence so each
 # returned string is itself a valid utterance.
@@ -97,6 +134,7 @@ def split_clauses(text: str):
 
 def clean_for_tts(text: str, strip_think: bool = True) -> str:
     """Prepare raw SLM output for speech."""
+    text = _strip_markdown(text)
     text = text.replace('"', "").replace("*", "")
     if strip_think:
         text = _THINK_PATTERN.sub("", text)
@@ -105,6 +143,22 @@ def clean_for_tts(text: str, strip_think: bool = True) -> str:
     text = _EMOJI_PATTERN.sub("", text)
     text = _SEMICOLON_RE.sub(". ", text)
     return _TTS_ACRONYM_RE.sub(lambda m: " ".join(m.group(1)), text)
+
+
+def clean_for_display(text: str, strip_think: bool = True) -> str:
+    """Prepare a typed dashboard reply for the browser's Markdown renderer.
+
+    The dashboard renders Markdown (server/static/js/chat-ui.js), so
+    structure, emphasis, links and code spans survive; only reasoning
+    channels are stripped. Speech paths use clean_for_tts, which flattens
+    Markdown back out before synthesis — including when a typed reply is
+    replayed aloud.
+    """
+    if strip_think:
+        text = _THINK_PATTERN.sub("", text)
+        text = _GEMMA_THINK_PATTERN.sub("", text)
+        text = _GEMMA_CHANNEL_STRAY.sub("", text)
+    return text.strip()
 
 
 def _pluralize_unit(unit: str, value: str) -> str:

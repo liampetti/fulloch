@@ -42,7 +42,9 @@ _RESEARCH_TURN = re.compile(
     r"^\s*(?:yes[,\s]+)?(?:(?:please|can you|could you|would you|"
     r"i want you to|i(?:['’]d| would) like you to)\s+)*"
     r"(?:(?:research|investigate)\s+\S|"
-    r"(?:(?:give me|do|run|perform|conduct)\s+)?(?:a\s+)?deep (?:analysis|research)\s+\S)",
+    r"(?:(?:give me|do|run|perform|conduct)\s+)?(?:a\s+)?deep (?:analysis|research)\s+\S|"
+    r"(?:do|run|perform|conduct|give me)\s+(?:me\s+)?(?:an?\s+)?analy[sz]is\s+\S|"
+    r"analy[sz]e\s+\S)",
     re.I,
 )
 _CURRENT_DISCOVERY_TURN = re.compile(
@@ -211,11 +213,15 @@ def _unresolved_prior(history: list[dict]) -> bool:
     if not prior:
         return False
     latest = str(prior[-1].get("content") or "")
-    return bool(
-        prior[-1].get("role") == "tool"
-        or "?" in latest
-        or '"actions"' in latest
-        or any(marker in latest.casefold() for marker in ("open task:", "pending task:"))
+    if (prior[-1].get("role") == "tool" or '"actions"' in latest
+            or any(marker in latest.casefold() for marker in ("open task:", "pending task:"))):
+        return True
+    # An explicit web command specifies the tool even when the assistant
+    # ended with a question. Keep the transcript for the topic. Mixed requests
+    # still keep every tool through select_capability_sections.
+    return "?" in latest and not (
+        prior[-1].get("role") == "assistant" and history[-1].get("role") == "user"
+        and prompts.explicit_web_search(history[-1].get("content") or "")
     )
 
 
@@ -270,7 +276,7 @@ def select_turn_direction(user_prompt: str, history: list[dict], *,
     continuation and compose keep their contracted prompts; a replan iteration
     never narrows; and a turn continuing an unresolved flow (open question,
     pending task, tool result awaiting an answer) keeps the full catalogue
-    even when its phrasing looks single-domain.
+    except for an explicit web command after an assistant question.
     """
     if reply_only_retry:
         profile = "conversation"

@@ -114,8 +114,15 @@ responses:
   notes_daily_write_denied: {success: ["{title} ist ein datiertes Tagesjournal; ich werde keinen vergangenen Tag ändern."]}
   notes_append_target_missing: {success: ["Ich konnte keine vorhandene Notiz mit dem Titel {title} finden. Vorhandene Notizen: {existing}."]}
   ha_invalid_service_data: {success: ["Die Daten für den Aufruf {service} waren kein gültiges JSON."]}
-  spotify_unconfigured: {success: ["Spotify ist noch nicht eingerichtet. Füge spotify_client_id, spotify_client_secret und spotify_refresh_token zu data/credentials.json hinzu."]}
-  spotify_no_match: {success: ["Kein ausreichend sicherer Spotify-Treffer für {query}."]}
+  music_unavailable: {success: ["Music Assistant ist nicht verfügbar. Prüfe die Integration in Home Assistant."]}
+  music_target: {success: ["Welchen Lautsprecher oder welche Gruppe soll ich verwenden?"]}
+  music_no_match: {success: ["Kein eindeutiger Treffer für {query}."]}
+  music_playing_artist: {success: ["Ich spiele {name}."]}
+  music_sent: {success: ["Anfrage gesendet, Wiedergabe nicht bestätigt."]}
+  music_idle: {success: ["Es läuft keine Musik."]}
+  music_no_queue: {success: ["Keine aktive Warteschlange."]}
+  music_queue: {success: ["{count} Titel. Aktuell: {current}. Danach: {following}."]}
+  music_transfer: {success: ["Warteschlange an {target} gesendet."]}
   busy_phrase: {success: ["Ich helfe gerade in einem anderen Raum."]}
   notes_search_result_item: {success: ["in '{title}': {snippet}"]}
   notes_search_results: {success: ["{count} mögliche Treffer{plural} für '{query}' in deinen Notizen (nach Stichwort oder Thema gefunden; nicht alle enthalten '{query}' wörtlich). {items}."]}
@@ -226,6 +233,7 @@ responses:
   agent_live_lookup_unavailable: {success: ["Ich konnte diese Information mit den verfügbaren Werkzeugen nicht überprüfen."]}
   agent_sports_score_unverified: {success: ["Ich konnte den Spielstand nicht bestätigen. Den aktuellen Stand findest du auf der offiziellen Ergebnisseite der Liga oder im Spielticker des Teams."]}
   agent_no_progress: {success: ["Nach einer Korrektur kam ich nicht weiter; der Plan wiederholte sich ohne neues Ergebnis."]}
+  agent_search_exhausted: {success: ["Ich habe dazu gesucht und die Suche verfeinert, aber die Quellen ergaben keine belastbare Antwort. Hier ist, was ich gefunden habe:"]}
   agent_failed: {success: ["Entschuldigung, ich konnte das nicht abschließen."]}
   agent_research_unavailable: {success: ["Die Hintergrundrecherche ist derzeit nicht verfügbar; ich habe keine Untersuchung eingereiht."]}
   research_request_clarification: {success: ["Möchtest du einen Recherchebericht? Wenn ja, sag mir, welches Thema ich untersuchen soll."]}
@@ -422,14 +430,11 @@ responses:
   calc_days_between: {success: ["Zwischen den beiden Daten liegen {count} {unit}."]}
   calc_date_of: {success: ["Das fällt auf {date}."]}
   calc_conversion: {success: ["{source} entsprechen {result}."]}
-  spotify_playing_music: {success: ["Musik wird auf Spotify abgespielt."]}
   sing_song_as_lyrics: {success: ["Ich kann dir ein kleines Lied vorlesen: Der Mond scheint hell, die Nacht ist still. Ein Stern tanzt, wie er tanzen will. Summ leise mit, dann hörst du sie, die kleine Nachtmelodie."]}
-  spotify_playing_playlist: {success: ["Deine Playlist '{name}' wird abgespielt."]}
-  spotify_playing_artist: {success: ["{name} wird auf Spotify abgespielt."]}
-  spotify_playing_track: {success: ["{name} von {artist} wird abgespielt."]}
-  spotify_missing_query: {success: ["Nenne einen Künstler und Titel, eine Playlist oder einen Suchbegriff."]}
-  spotify_play_failed: {success: ["Deine Anfrage konnte auf Spotify nicht abgespielt werden."]}
-  spotify_shuffle_failed: {success: ["Ich konnte die Zufallswiedergabe nicht einschalten."]}
+  music_playing_track: {success: ["{name} von {artist} wird abgespielt."]}
+  music_playing_closest: {success: ["{name} wird abgespielt — die passendste Übereinstimmung für deine Anfrage."]}
+  music_missing_query: {success: ["Nenne einen Künstler und Titel, eine Playlist oder einen Suchbegriff."]}
+  music_shuffle_failed: {success: ["Ich konnte die Zufallswiedergabe nicht einschalten."]}
   obsidian_insert_empty: {success: ["Was soll ich einfügen?"]}
   obsidian_disabled: {success: ["Die Bearbeitung in Obsidian ist im Dashboard aus Sicherheitsgründen deaktiviert."]}
   obsidian_insert_disconnected: {success: ["Obsidian ist nicht verbunden; ich kann dort keinen Text am Cursor einfügen."]}
@@ -551,11 +556,6 @@ responses:
   media_previous: {success: ["Vorheriger Titel auf {target}."]}
   media_muted: {success: ["{target} stummgeschaltet."]}
   media_unmuted: {success: ["Stummschaltung von {target} aufgehoben."]}
-  spotify_paused: {success: ["Spotify pausiert."]}
-  spotify_resumed: {success: ["Wiedergabe auf Spotify fortgesetzt."]}
-  spotify_skipped: {success: ["Nächster Titel auf Spotify."]}
-  spotify_previous: {success: ["Vorheriger Titel auf Spotify."]}
-  spotify_no_device: {success: ["Spotify konnte nicht gesteuert werden: Kein aktives Gerät gefunden."]}
   media_no_pause: {success: ["Ich weiß nicht, welchen Player ich pausieren soll."]}
   media_no_resume: {success: ["Ich weiß nicht, welchen Player ich fortsetzen soll."]}
   media_no_skip: {success: ["Ich weiß nicht, auf welchem Player ich weiterspringen soll."]}
@@ -639,3 +639,5 @@ responses:
   operation_failed:
     error:
       - "Entschuldigung, ich konnte das nicht ausführen."
+  proactive_announcement_single: {success: ["Du hast eine neue Erkenntnis — soll ich sie vorlesen, oder möchtest du lieber in der App nachsehen?"]}
+  proactive_announcement_many: {success: ["Du hast {count} neue Erkenntnisse — soll ich sie vorlesen, oder möchtest du lieber in der App nachsehen?"]}

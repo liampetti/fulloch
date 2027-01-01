@@ -28,10 +28,13 @@ _NEGATED = re.compile(r"\b(?:don't|do not|never|mustn't|shouldn't|wouldn't|can't
 # device in the middle of a question is insufficient.
 _REQUESTS = {
     "play_song": r"play|shuffle .+\bplaylist|put on|start (?:playing|(?:the )?music)|i(?:'d like| want) to hear",
-    "pause": r"pause|stop(?: (?:the )?(?:music|playback|song|audio|spotify|tv))?$",
+    "queue_music": r"queue|enqueue|add .+ to (?:the |my )?(?:music )?queue|play .+ next(?: (?:in|on) .+)?$",
+    "transfer_music": r"(?:transfer|move|switch) (?:the |my )?(?:music|playback|queue|song|audio) (?:from|to)",
+    "announce_music": r"(?:announce|broadcast) .*\b(?:speaker|speakers|sonos|music assistant)",
+    "pause": r"pause|stop(?: (?:the )?(?:music|playback|song|audio|spotify|tv))?(?: (?:everywhere|(?:in|on) .+))?$",
     "resume": r"resume|unpause|continue (?:playing|playback|the music)|play again",
     "skip": r"skip|next (?:song|track)",
-    "previous": r"previous (?:song|track)|go back (?:a|one) (?:song|track)",
+    "previous": r"previous (?:song|track|in|on|everywhere)|go back (?:a|one) (?:song|track)",
     "ha_volume_set": r"(?:set|change|adjust|make|turn) .*\b(?:volume|sound)|volume",
     "ha_volume_up": r"(?:raise|increase|turn up) .*volume|(?:turn|make) .*\b(?:louder|volume up)|volume up",
     "ha_volume_down": r"(?:lower|decrease|turn down) .*volume|(?:turn|make) .*\b(?:quieter|volume down)|volume down",
@@ -65,11 +68,37 @@ _REQUESTS = {
     "rename_active_obsidian_note": r"rename|retitle",
     "delete_active_obsidian_note": r"(?:delete|remove|trash) .*\bnote",
     "replace_selected_obsidian_text": r"replace|rewrite|edit .*\bselection",
+    "read_notification": r"read|speak|say|tell",
 }
 _SCOPED = {"on": "turn_on", "off": "turn_off", "brightness": "ha_set_brightness",
            "brightness_step": "ha_set_brightness", "color": "ha_set_color", "temperature": "ha_set_climate"}
 _EQUIVALENT = {"append_to_note": "write_note", "append_to_today": "write_note",
                "remember_fact": "write_note", "ha_adjust_light_brightness": "ha_set_brightness"}
+
+# Spoken confirmation of a notification card's action (Phase 4). Each card
+# action keeps the request pattern of the world-changer it performs, so "set
+# that automation up", "schedule that on my calendar" or "add that to my
+# list" authorises exactly one action type — never a blanket permission.
+_NOTIFICATION_ACTION_REQUESTS = {
+    "remember_fact": r"(?:remember|save|accept) (?:this|that|the) (?:suggested )?fact(?: please)?$",
+    "add_calendar_event": (
+        r"(?:schedule|add|put|create) (?:that|this|the proposed|the suggested)"
+        r"(?: (?:calendar )?event|(?: event)? (?:on|to|in) (?:my |the )?calendar)(?: please)?$"
+    ),
+    "add_todo": (
+        r"(?:add|put|create) (?:that|this|the proposed|the suggested)(?: (?:item|task|todo|to-do))?"
+        r" (?:on|to|in) (?:my |the )?(?:(?:shopping|todo|to-do) )?list(?: please)?$"
+    ),
+    "create_automation": (
+        r"(?:set up|set|create|make|build|install|do) (?:that|this|the)"
+        r" (?:proposed |suggested )?(?:automation|routine)(?: up| from the card)?(?: please)?$"
+    ),
+    "run_deep_think": (
+        r"(?:deep think|do (?:a|the|some) (?:report|research|deep)|investigate"
+        r"|research|look into|find out more)"
+    ),
+    "dismiss": r"dismiss|ignore|delete|remove|get rid|clear|bin",
+}
 
 
 def _instructions(prompt, prior):
@@ -147,12 +176,52 @@ def _requested_temperature(clause, value, target):
     return amount.replace("-", " ") == number_words(str(value)).replace("-", " ")
 
 
-def _matches(name, action, clause):
+def _matches(name, action, clause, *, prompt=""):
     args, kwargs = coerce_args(action.get("args"))
 
     def arg(index, key, default=None):
         return kwargs.get(key, args[index] if index < len(args) else default)
 
+    if name == "act_on_notification":
+        # One card action = one world-changer = one explicit request pattern.
+        pattern = _NOTIFICATION_ACTION_REQUESTS.get(str(arg(1, "action_type")))
+        return bool(pattern and re.match(rf"(?:{pattern})\b", clause))
+    if name in {"create_calendar_event", "add_todo_item"}:
+        # A reference to the reviewed proposal cannot authorise model-supplied fields.
+        kind = "add_calendar_event" if name == "create_calendar_event" else "add_todo"
+        if re.fullmatch(_NOTIFICATION_ACTION_REQUESTS[kind], clause):
+            return False
+    if _EQUIVALENT.get(name, name) == "write_note":
+        if re.match(r"(?:remember|save|note) (?:this|that|the) (?:suggested )?fact\b", clause):
+            return False  # only the reviewed card can supply the text and expiry
+        if name == "remember_fact":
+            # An explicit note directive in the user's own words authorises
+            # remembering — "just note who's who", "note that …", "jot down
+            # …" — but a bare object ("remember this") has no referent the
+            # model could not only have invented, so it stays closed.
+            if re.match(
+                r"(?:remember|save|keep in mind|make a note|note down|jot down|note) .+", clause
+            ) and not re.fullmatch(
+                r"(?:remember|save|note) (?:this|that|it)(?: please)?", clause
+            ):
+                return True
+            # A standing instruction may split across clauses ("next time I ask
+            # about medical stuff, make sure to cross-check DSM"). It authorises
+            # remembering when this clause carries an explicit remember/save
+            # directive and the same user instruction carries a standing
+            # qualifier — never for an ordinary one-off mention.
+            # The clause arrives casefolded, but the raw prompt does not, so
+            # fold the pair before searching for a standing qualifier.
+            folded = f"{prompt} {clause}".casefold()
+            directive = re.search(
+                r"\b(?:remember|save|keep in mind|make sure|make a note|note down|jot down)\b", clause,
+            )
+            standing = re.search(
+                r"\b(?:from now on|going forward|in the future|henceforth|next time|"
+                r"every time|whenever|always)\b",
+                folded,
+            )
+            return bool(directive and standing)
     if name == "ha_hassil_area":
         operation = arg(3, "operation")
         # A misplaced brightness operation is rejected by the typed tool,
@@ -169,15 +238,50 @@ def _matches(name, action, clause):
         )
     if name == "ha_mute" and not arg(1, "muted", True):
         name = "unmute"
+    if name in {"pause", "resume", "skip", "previous", "ha_volume_set", "ha_volume_up", "ha_volume_down",
+                "ha_mute", "unmute", "ha_select_source"}:
+        entity = arg(1 if name == "ha_select_source" else 0, "entity")
+        if entity and not _device_requested(entity, clause):
+            return False
     if name == "ha_set_color":
         color = arg(4, "value") if action["intent"] == "ha_hassil_area" else arg(1, "color")
         if not _mentions_target(color, clause):
             return False
+    if name == "transfer_music":
+        route = re.fullmatch(r".+?(?: from (.+?))? to (.+)", clause)
+        if not route or not _mentions_target(arg(0, "destination"), route[2]):
+            return False
+        source = arg(1, "source")
+        if bool(source) != bool(route[1]) or (source and not _mentions_target(source, route[1])):
+            return False
+    if name == "announce_music":
+        target = re.match(r"(?:announce|broadcast) (?:on|to) (.+?)(?: (?:that|saying) |$)", clause)
+        if not target or not _mentions_target(arg(0, "entity"), target[1]):
+            return False
+    if name in {"play_song", "queue_music"}:
+        from tools.music_targets import EXCLUDED_DESTINATION, requires_name, split_destination
+
+        if EXCLUDED_DESTINATION.search(clause):
+            return False
+        destination = arg(2, "entity") if name == "play_song" else arg(1, "entity")
+        if not destination and isinstance(query := arg(0, "artist_query" if name == "play_song" else "query"), str):
+            _, destination = split_destination(query)
+        if destination:
+            if not _mentions_target(destination, clause):
+                return False
+            if requires_name(destination):
+                # A receiver's name in the artist/title is not permission to use it.
+                _, spoken = split_destination(clause)
+                if not spoken or not _mentions_target(destination, spoken):
+                    return False
+        if name == "queue_music" and arg(2, "play_next", False) and "next" not in clause.split():
+            return False
     if name == "play_song":
         if arg(3, "shuffle", False) and "shuffle" not in clause.split():
             return False
-        destination = arg(2, "entity")
-        if destination and not _mentions_target(destination, clause):
+        if arg(5, "radio_mode", False) and not re.search(r"\b(?:radio|similar|like)\b", clause):
+            return False
+        if re.match(r"play .+ next(?: (?:in|on) .+)?$", clause):
             return False
         if re.match(r"play (?:a game|a role|chess|cards|with|along)\b", clause):
             return False
@@ -208,8 +312,24 @@ def unrequested_action(actions, prompt, prior, registry, *, steps=(), laya_conte
     clauses = _instructions(prompt, prior)
 
     def consume(name, action):
+        # A bare approval accepts an immediate, explicit proposal (see
+        # _instructions). Fact cards are the exception — only the reviewed
+        # card flow may carry the fact text — but a plain remember_fact still
+        # goes through clause matching, so "yes" to "Shall I note who's who?"
+        # is authorised by the proposal's own words while references like
+        # "remember that fact" stay card-only via _matches.
+        if name == "act_on_notification" and _APPROVAL.fullmatch(prompt.strip().casefold()):
+            return False
+        if name == "act_on_notification":
+            args, kwargs = coerce_args(action.get("args"))
+            from .notifications import WRITES
+
+            if kwargs.get("action_type", args[1] if len(args) > 1 else None) in WRITES:
+                # Don't let the model pick, read and approve a new card in a single turn.
+                if any(a["intent"] == "read_notification" for a in (*actions, *completed.values())):
+                    return False
         for index, clause in enumerate(clauses):
-            if _matches(name, action, clause):
+            if _matches(name, action, clause, prompt=prompt):
                 clauses.pop(index)
                 return True
         return False

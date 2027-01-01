@@ -42,6 +42,36 @@ def test_update_writes_clean_comment_free_config(tmp_path):
     assert "#" not in text, "comments must be stripped on write"
 
 
+@pytest.mark.parametrize("field", ["proactive.min_relevance", "proactive.min_confidence"])
+def test_recall_and_card_thresholds_must_be_positive_finite_scores(field):
+    for invalid in (True, "nan", "inf", 0, -0.1, 1.1):
+        with pytest.raises(cs.ConfigValidationError):
+            cs.validate_updates({field: invalid})
+    assert cs.validate_updates({field: "0.7"})[0][1] == 0.7
+
+
+@pytest.mark.parametrize("key,invalid", [
+    ("max_runs_per_day", 0), ("max_runs_per_day", 13), ("investigate_min_hours", 73),
+    ("announce_max", -1), ("announce_max", 5), ("announce_max", 1.5), ("announce_max", True),
+    ("quiet_hours", "23:60-07:00"), ("announce_window", "12:00-24:01"), ("quiet_hours", "night"),
+])
+def test_proactive_schedule_validation_is_atomic(tmp_path, key, invalid):
+    path = _write(tmp_path, "proactive:\n  min_relevance: 0.74\n")
+    with pytest.raises(cs.ConfigValidationError):
+        cs.update_config({"proactive.enabled": True, f"proactive.{key}": invalid}, path)
+    assert cs.read_config(path)["proactive"] == {"min_relevance": 0.74}
+
+
+def test_proactive_settings_round_trip_preserves_hidden_options(tmp_path):
+    path = _write(tmp_path, "proactive:\n  max_cards: 85\n  min_confidence: 0.92\n")
+    cs.update_config({"proactive.allow_web": True, "proactive.announce_max": "0",
+                      "proactive.quiet_hours": "23:00-07:00", "proactive.announce_window": "08:00-24:00"}, path)
+    assert cs.read_config(path)["proactive"] == {
+        "max_cards": 85, "min_confidence": 0.92, "allow_web": True, "announce_max": 0,
+        "quiet_hours": "23:00-07:00", "announce_window": "08:00-24:00",
+    }
+
+
 def test_update_coerces_types(tmp_path):
     path = _write(tmp_path, "general:\n  wakeword: hi\n")
     cs.update_config(

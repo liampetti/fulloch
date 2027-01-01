@@ -486,10 +486,17 @@ def _drain(out: "queue.Queue") -> None:
         pass
 
 
-def _drain_nowait(out: "queue.Queue") -> None:
+def _drain_nowait(out) -> None:
+    # A BroadcastSink only implements `put`: there is no producer-side queue
+    # to drain, and its "cancel" marker fans out to every satellite queue
+    # instead. Draining it would raise AttributeError and kill the speaking
+    # thread, so sinks that cannot be drained are skipped.
+    get = getattr(out, "get_nowait", None)
+    if get is None:
+        return
     while True:
         try:
-            out.get_nowait()
+            get()
         except queue.Empty:
             return
 

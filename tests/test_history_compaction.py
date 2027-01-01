@@ -15,6 +15,7 @@ multi-KB for a note read or search result) keeps that signal without
 re-bloating history.
 """
 
+import json
 import sys
 import types
 from types import SimpleNamespace
@@ -23,7 +24,7 @@ from types import SimpleNamespace
 def _import_assistant_module():
     """Import core.assistant with audio/asr/tts stubbed (core.slm stays real)."""
     fake = {
-        "core.audio": ["AudioCapture"],
+        "core.audio": ["AudioCapture", "SAMPLE_RATE"],
         "core.asr": ["load_asr_pipeline"],
         "core.tts": [
             "set_voice",
@@ -198,3 +199,203 @@ def test_pre_call_shedding_preserves_decisions_open_tasks_and_execution_outcomes
     assert "Execution outcome: source lookup completed" in contents
     assert "current question" in contents
     assert "unrelated completed detail " * 100 not in contents
+
+
+# ---------------------------------------------------------------------------
+# Item 7: summarising compression — trimming no longer silently drops prose
+
+
+def _oversized_history():
+    """Old prose turns, a compacted tool trace, a protected decision, a question."""
+    return [
+        {"role": "user", "content": "old request " * 200},
+        {"role": "assistant", "content": "old answer " * 200},
+        {"role": "tool", "name": "lookup", "content": "evidence " * 2000},
+        {"role": "assistant", "content": "Decision: choose option A"},
+        {"role": "user", "content": "current question"},
+    ]
+
+
+def _fit(history, **kwargs):
+    a = _import_assistant_module()
+    kwargs.setdefault("system_prompt", "system")
+    kwargs.setdefault("user_prompt", None)
+    kwargs.setdefault("context_tokens", 1024)
+    kwargs.setdefault("output_reserve", 256)
+    kwargs.setdefault("margin", 128)
+    return a.turn_history.fit_prompt_history(history, **kwargs)
+
+
+def test_compress_replaces_the_shed_block_with_a_summary():
+    history = _oversized_history()
+    size = _fit(history, compress=lambda block: "COMPRESSED BLOCK")
+
+    assert size <= 1024 - 256 - 128
+    assert history[0] == {"role": "system", "content": "COMPRESSED BLOCK"}
+    contents = [message["content"] for message in history]
+    assert "old request " * 200 not in contents
+    assert "old answer " * 200 not in contents
+    # Tool traces stay compact and protected; decisions and the question survive.
+    assert any(message.get("name") == "lookup" for message in history)
+    assert "Decision: choose option A" in contents
+    assert "current question" in contents
+
+
+def test_compress_receives_only_the_sheddable_prose_block():
+    history = _oversized_history()
+    blocks = []
+
+    def capture(block):
+        blocks.append(block)
+        return "COMPRESSED"
+
+    _fit(history, compress=capture)
+
+    assert len(blocks) == 1
+    # Only pre-question, unprotected prose: no tool traces, no decisions,
+    # nothing at or after the latest user message.
+    assert {message.get("role") for message in blocks[0]} == {"user", "assistant"}
+    assert all("Decision:" not in message["content"] for message in blocks[0])
+    assert all("current question" not in message["content"] for message in blocks[0])
+
+
+def test_compress_none_falls_back_to_plain_shedding():
+    history = _oversized_history()
+    _fit(history, compress=lambda block: None)
+
+    contents = [message["content"] for message in history]
+    assert not any(message.get("role") == "system" for message in history)
+    assert "old request " * 200 not in contents
+    assert "current question" in contents
+
+
+def test_compress_exception_falls_back_to_plain_shedding():
+    history = _oversized_history()
+
+    def boom(block):
+        raise RuntimeError("summariser exploded")
+
+    _fit(history, compress=boom)
+
+    contents = [message["content"] for message in history]
+    assert not any(message.get("role") == "system" for message in history)
+    assert "old request " * 200 not in contents
+    assert "current question" in contents
+
+
+def test_compress_is_not_called_when_the_prompt_fits():
+    history = [
+        {"role": "user", "content": "hello"},
+        {"role": "assistant", "content": "hi there"},
+        {"role": "user", "content": "current question"},
+    ]
+    calls = []
+
+    def capture(block):
+        calls.append(block)
+        return "COMPRESSED"
+
+    _fit(history, context_tokens=8192, compress=capture)
+
+    assert calls == []
+    assert [message["content"] for message in history] == ["hello", "hi there", "current question"]
+
+
+def test_summary_message_is_never_shed_even_when_still_overfull():
+    history = _oversized_history()
+    huge = "X" * 4000
+
+    size = _fit(history, compress=lambda block: huge, allow_estimated_overflow=True)
+
+    assert size > 1024 - 256 - 128  # the summary itself overflows the allowance
+    assert history[0] == {"role": "system", "content": huge}
+    contents = [message["content"] for message in history]
+    assert "old request " * 200 not in contents
+    assert "current question" in contents
+
+
+# ---------------------------------------------------------------------------
+# The assistant-side compressor reuses the idle-summary machinery
+
+
+def _assistant_stub(**overrides):
+    base = {
+        "history_compression_enabled": True,
+        "idle_summaries_enabled": True,
+        "active_model": SimpleNamespace(context_tokens=4096),
+    }
+    base.update(overrides)
+    return SimpleNamespace(**base)
+
+
+def test_compress_history_block_disabled_never_calls_the_slm(monkeypatch):
+    a = _import_assistant_module()
+    calls = []
+    monkeypatch.setattr(a, "generate_slm", lambda *args, **kwargs: calls.append(1) or "")
+
+    fake = _assistant_stub(history_compression_enabled=False)
+    assert a.Assistant._compress_history_block(fake, [{"role": "user", "content": "x"}]) is None
+    assert calls == []
+
+
+def test_compress_history_block_is_independent_of_idle_summaries(monkeypatch):
+    """Compression defaults on; the idle-summary queue keeps its own flag."""
+    a = _import_assistant_module()
+    valid = {
+        "scope": "Boiler repair research",
+        "findings": ["The boiler is a Vaillant ecoTEC."],
+        "open_tasks": [],
+        "execution_outcomes": [],
+        "source_references": [],
+    }
+    monkeypatch.setattr(a, "generate_slm", lambda *args, **kwargs: json.dumps(valid))
+    fake = _assistant_stub(idle_summaries_enabled=False)
+    result = a.Assistant._compress_history_block(fake, [{"role": "user", "content": "x"}])
+    assert result.startswith("Conversation navigation summary: ")
+
+
+def test_partial_fakes_never_compress(monkeypatch):
+    """Without the attribute at all, compression stays off (safe default)."""
+    a = _import_assistant_module()
+    calls = []
+    monkeypatch.setattr(a, "generate_slm", lambda *args, **kwargs: calls.append(1) or "")
+
+    fake = SimpleNamespace(active_model=SimpleNamespace(context_tokens=4096))
+    assert a.Assistant._compress_history_block(fake, []) is None
+    assert calls == []
+
+
+def test_compress_history_block_validates_the_summary_contract(monkeypatch):
+    a = _import_assistant_module()
+    valid = {
+        "scope": "Boiler repair research",
+        "findings": ["The boiler is a Vaillant ecoTEC."],
+        "open_tasks": [],
+        "execution_outcomes": [],
+        "source_references": [],
+    }
+    monkeypatch.setattr(a, "generate_slm", lambda *args, **kwargs: json.dumps(valid))
+    fake = _assistant_stub()
+    result = a.Assistant._compress_history_block(fake, [{"role": "user", "content": "x"}])
+    assert result.startswith("Conversation navigation summary: ")
+    assert "Vaillant ecoTEC" in result
+
+
+def test_compress_history_block_rejects_garbage_and_bad_schema(monkeypatch):
+    a = _import_assistant_module()
+    fake = _assistant_stub()
+    monkeypatch.setattr(a, "generate_slm", lambda *args, **kwargs: "not json at all")
+    assert a.Assistant._compress_history_block(fake, []) is None
+
+    monkeypatch.setattr(a, "generate_slm", lambda *args, **kwargs: json.dumps({"scope": "x"}))
+    assert a.Assistant._compress_history_block(fake, []) is None
+
+
+def test_compress_history_block_needs_a_real_model(monkeypatch):
+    a = _import_assistant_module()
+    calls = []
+    monkeypatch.setattr(a, "generate_slm", lambda *args, **kwargs: calls.append(1) or "")
+
+    fake = _assistant_stub(active_model=SimpleNamespace(context_tokens=0))
+    assert a.Assistant._compress_history_block(fake, []) is None
+    assert calls == []

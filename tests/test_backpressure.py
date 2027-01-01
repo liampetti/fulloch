@@ -194,6 +194,54 @@ def test_replay_requires_a_target_and_routes_only_to_that_satellite():
         release.set()
 
 
+def test_speak_emit_flag_controls_the_conversation_transcript():
+    # The document viewer's read-aloud sends emit=false so a whole report
+    # is not dumped into the chat; every other caller keeps the transcript.
+    from fastapi.testclient import TestClient
+
+    context, entered, release = _blocking_context()
+    client = TestClient(create_app(context=context))
+    try:
+        assert client.post('/speak', json={'text': 'doc', 'emit': False}).status_code == 200
+        assert entered.wait(timeout=1)
+        context.assistant.speak_proactive.assert_called_once_with(
+            'doc', emit_event=False, satellite_id=None
+        )
+    finally:
+        release.set()
+
+    context, entered, release = _blocking_context()
+    client = TestClient(create_app(context=context))
+    try:
+        assert client.post('/speak', json={'text': 'plain'}).status_code == 200
+        assert entered.wait(timeout=1)
+        context.assistant.speak_proactive.assert_called_once_with(
+            'plain', emit_event=True, satellite_id=None
+        )
+    finally:
+        release.set()
+
+
+def test_speak_targets_the_named_satellite_like_replay():
+    # The document viewer connects a playback speaker and names it, so the
+    # read-aloud reaches exactly that device instead of every satellite.
+    from fastapi.testclient import TestClient
+
+    context, entered, release = _blocking_context()
+    client = TestClient(create_app(context=context))
+    try:
+        response = client.post(
+            '/speak', json={'text': 'doc', 'emit': False, 'satellite_id': 'browser-1'}
+        )
+        assert response.status_code == 200
+        assert entered.wait(timeout=1)
+        context.assistant.speak_proactive.assert_called_once_with(
+            'doc', emit_event=False, satellite_id='browser-1'
+        )
+    finally:
+        release.set()
+
+
 def test_integration_limits_pending_proactive_request_threads(monkeypatch):
     from fastapi.testclient import TestClient
 

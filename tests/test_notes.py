@@ -80,14 +80,17 @@ def test_notes_index_is_persisted_in_project_data_not_beside_vault(tmp_path, mon
         def __init__(self, **kwargs):
             captured.update(kwargs)
 
-    monkeypatch.setattr(notes, "_index", None)
+    monkeypatch.setattr(notes, "_indexes", {})
     monkeypatch.setattr(notes_index, "NotesIndex", FakeIndex)
     monkeypatch.setattr(notes_root, "get_notes_root", lambda: vault)
 
     notes._get_index()
 
     assert captured["notes_root"] == vault
-    assert captured["index_path"] == Path("data/notes_index")
+    # Each vault keeps its own .npy/.json pair under data/notes_index/<digest>/.
+    index_path = captured["index_path"]
+    assert index_path.parent.parent == Path("data/notes_index")
+    assert index_path.stem == "notes_index"
 
 
 def test_rename_active_obsidian_note_requires_a_connected_plugin(monkeypatch):
@@ -208,7 +211,9 @@ class TestWriteRead:
 
     def test_semantic_fallback_respects_score_threshold(self, notes_dir, monkeypatch):
         notes.write_note("some-note", "body text here")
-        below = notes.SEMANTIC_MIN_SCORE - 0.05
+        from core.relevance import relevance_floor
+
+        below = relevance_floor() - 0.05
         monkeypatch.setattr(
             notes,
             "_get_index",
@@ -485,6 +490,54 @@ class TestRecallFacts:
         assert "Fact number 39" in block
         assert "Fact number 0 " not in block
         assert len(block) <= notes.FACTS_BLOCK_MAX_CHARS + 64
+
+
+class TestFactsCapacity:
+    def test_empty_file_reports_default_cap_without_warning(self, notes_dir):
+        assert notes.facts_capacity() == {
+            "used": 0, "max": notes.FACTS_BLOCK_MAX_CHARS, "warn": False, "full": False,
+        }
+
+    def test_warning_at_eighty_percent_of_configured_cap(self, notes_dir, monkeypatch):
+        monkeypatch.setattr("tools._config.config", {"facts": {"block_max_chars": 1000}})
+        # "- [2026-01-01] " is 15 chars; 785 more makes the body exactly 80%
+        # of the configured cap — the warning fires on equality.
+        (notes_dir / "fulloch_facts.md").write_text("- [2026-01-01] " + "x" * 785 + "\n")
+        cap = notes.facts_capacity()
+        assert cap == {"used": 800, "max": 1000, "warn": True, "full": False}
+
+    def test_full_when_body_exceeds_cap_and_block_truncates(self, notes_dir, monkeypatch):
+        monkeypatch.setattr("tools._config.config", {"facts": {"block_max_chars": 500}})
+        (notes_dir / "fulloch_facts.md").write_text(
+            "- [2026-01-01] " + "a" * 486 + "\n- [2026-01-02] " + "b" * 486 + "\n"
+        )
+        cap = notes.facts_capacity()
+        assert cap["used"] == 1003
+        assert cap["warn"] and cap["full"]
+        block = notes.recall_facts()
+        assert "(earlier facts omitted)" in block
+        assert len(block) <= 500 + 64
+
+    def test_expired_facts_do_not_count_toward_capacity(self, notes_dir, monkeypatch):
+        monkeypatch.setattr("tools._config.config", {"facts": {"block_max_chars": 1000}})
+        # The `[until …]` marker sits right after the date stamp — that is the
+        # position fact_is_current() recognises.
+        (notes_dir / "fulloch_facts.md").write_text(
+            "- [2026-01-01] [until 2020-01-01] old\n- [2026-01-02] " + "x" * 100 + "\n"
+        )
+        cap = notes.facts_capacity()
+        assert cap["used"] == 15 + 100
+        assert not cap["warn"]
+
+    def test_config_cap_is_clamped_and_invalid_falls_back(self, monkeypatch):
+        monkeypatch.setattr("tools._config.config", {"facts": {"block_max_chars": 10}})
+        assert notes.facts_block_max_chars() == notes.FACTS_BLOCK_MIN_CHARS
+        monkeypatch.setattr("tools._config.config", {"facts": {"block_max_chars": 999_999}})
+        assert notes.facts_block_max_chars() == notes.FACTS_BLOCK_HARD_MAX
+        monkeypatch.setattr("tools._config.config", {"facts": {"block_max_chars": "abc"}})
+        assert notes.facts_block_max_chars() == notes.FACTS_BLOCK_MAX_CHARS
+        monkeypatch.setattr("tools._config.config", {})
+        assert notes.facts_block_max_chars() == notes.FACTS_BLOCK_MAX_CHARS
 
 
 class TestFactsCrud:

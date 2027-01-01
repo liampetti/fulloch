@@ -94,6 +94,11 @@ def test_documents_list_and_viewer_are_limited_to_the_notes_folder(ctx, tmp_path
     assert viewer.status_code == 200
     assert viewer.headers["content-type"].startswith("text/html")
     assert "<h1>Garden plan</h1>" in viewer.text and "Plant herbs in spring." in viewer.text
+    # The reader carries a read-aloud control next to the edit icon, and the
+    # viewer script wires it to the /speak + /stop endpoints.
+    assert 'id="document-speak"' in viewer.text
+    assert 'id="document-action"' in viewer.text
+    assert client.get("/static/js/document-viewer.js").status_code == 200
     assert client.get("/documents/../credentials.md").status_code == 404
 
 
@@ -127,7 +132,7 @@ def test_document_semantic_search_uses_visible_paths_and_returns_ranked_links(ct
     assert results[0]["excerpt"] == "Plant herbs and vegetables."
     index.search_documents.assert_called_once_with(
         "vegetable garden", allowed_files={"Projects/garden-plan.md", "Projects/other.md"},
-        k=50, min_score=notes.SEMANTIC_MIN_SCORE,
+        k=50, min_score=0.55,
     )
     assert client.get("/documents/" + results[0]["path"]).status_code == 200
 
@@ -185,7 +190,7 @@ def test_document_search_reuses_indexed_embeddings(ctx, tmp_path, monkeypatch):
     index._loaded = True
     index._model.encode = MagicMock(wraps=index._model.encode)
     monkeypatch.setattr(notes, "_get_index", lambda: index)
-    monkeypatch.setattr(notes, "SEMANTIC_MIN_SCORE", 0.0)
+    monkeypatch.setattr("tools._config.config", {"proactive": {"min_relevance": 0.01}})
     client = _client(ctx)
 
     first = client.post("/api/documents/search", json={"query": "fragrant herbs"})

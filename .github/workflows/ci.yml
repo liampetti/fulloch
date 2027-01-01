@@ -50,6 +50,24 @@ jobs:
             -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
             --entrypoint python fulloch:ci-cpu - < tests/cpu_import_smoke.py
 
+  cpu-imports-arm64:
+    name: CPU image import smoke test (arm64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+      # Builds natively on the arm64 runner (no emulation). Dockerfile.cpu
+      # switches the torch install to PyPI's manylinux aarch64 wheels for
+      # TARGETARCH=arm64; this job is the gate that catches arch-specific
+      # dependency problems before a release tag does.
+      - name: Build the CPU image
+        run: docker build -f Dockerfile.cpu -t fulloch:ci-cpu-arm64 .
+      - name: Import the app and CPU backends offline
+        run: |
+          docker run --rm -i --network none \
+            -e HF_HUB_OFFLINE=1 -e TRANSFORMERS_OFFLINE=1 \
+            --entrypoint python fulloch:ci-cpu-arm64 - < tests/cpu_import_smoke.py
+
   browser:
     name: Dashboard browser tests
     runs-on: ubuntu-latest

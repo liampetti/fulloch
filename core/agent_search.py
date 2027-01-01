@@ -2,6 +2,7 @@
 
 import json
 import re
+import time
 from dataclasses import replace
 from datetime import date, timedelta
 
@@ -20,6 +21,13 @@ _SUMMARY_REFUSAL = re.compile(
 # phrasing — decides whether a lookup answered, came up short, or hit sources
 # that disagree. Models that ignore the contract degrade gracefully.
 _SUMMARY_STATUSES = frozenset({"answered", "insufficient", "conflicting"})
+
+# Answered summaries stay reusable across turns for a session, so a follow-up
+# question reuses the snippets instead of paying for another SearXNG round-trip
+# plus summariser call. Only successful lookups are shared; a short or
+# conflicting result stays retryable.
+_SHARED_CACHE_TTL_SECONDS = 1800.0
+_SHARED_CACHE_MAX_ENTRIES = 64
 
 # Positional order of `external_information`'s parameters.
 _SEARCH_PARAM_ORDER = ("query", "profile", "category", "time_range", "page")
@@ -79,6 +87,98 @@ def search_cache_key(args) -> str | None:
     return "\x1f".join((query, profile, category, time_range, str(page)))
 
 
+# The "refine an insufficient lookup once" prompt rule, enforced in code: a
+# rephrased query for the same missing fact is a new cache key and a new action
+# fingerprint, so the dedup guards cannot catch it — on 30/12 a 9B burned
+# iterations 4-5 re-rolling phrasing until the call budget ran out. The ledger
+# groups web queries by significant-token overlap and caps refinements of a
+# topic that keeps failing. A topic whose search *answered* never exhausts: a
+# follow-up on a solved topic is new information, not a re-roll.
+MAX_SEARCH_REFINEMENTS_PER_TOPIC = 1
+
+_TOPIC_STOPWORDS = frozenset(
+    """
+    a an the and or but if then than that this these those there here what when
+    where which who whom whose why how is are was were be been being do does did
+    doing have has had having will would can could shall should may might must
+    not no nor so too very just about into over under again further once all any
+    both each few more most other some such only own same s t don now me my we
+    you your it its their his her
+    """.split()
+)
+
+
+def query_topic_tokens(query: str) -> set[str]:
+    """Significant tokens for grouping rephrased queries about the same fact."""
+    return {
+        token for token in re.findall(r"[a-z0-9]+", query.lower())
+        if len(token) > 1 and token not in _TOPIC_STOPWORDS
+    }
+
+
+class SearchTopicLedger:
+    """Per-turn budget for re-searching one topic with new wording.
+
+    :meth:`check` classifies each *new* (uncached) web query as ``"proceed"``
+    or ``"exhausted"``. The caller steers the model away from further
+    re-searches once a topic exhausts, then delivers what was found.
+    """
+
+    def __init__(self, max_refinements: int = MAX_SEARCH_REFINEMENTS_PER_TOPIC):
+        self._max_refinements = max_refinements
+        self._topics: dict[str, dict] = {}
+        self._steered: set[str] = set()
+
+    def _match(self, tokens: set[str]) -> str | None:
+        best, best_ratio = None, 0.0
+        for key, topic in self._topics.items():
+            shared = len(tokens & topic["tokens"])
+            if not shared:
+                continue
+            ratio = shared / min(len(tokens), len(topic["tokens"]))
+            if ratio > best_ratio:
+                best, best_ratio = key, ratio
+        return best if best_ratio >= 0.5 else None
+
+    def check(self, query: str | None) -> tuple[str, str | None]:
+        """Classify a new web query; returns ``(verdict, topic_key)``."""
+        if not query:
+            return "proceed", None
+        tokens = query_topic_tokens(query)
+        if not tokens:
+            return "proceed", None
+        key = self._match(tokens)
+        if key is None:
+            key = "\x1f".join(sorted(tokens))
+            self._topics[key] = {"tokens": tokens, "refinements": 0, "answered": False}
+            return "proceed", key
+        topic = self._topics[key]
+        if topic["answered"]:
+            return "proceed", key
+        if topic["refinements"] >= self._max_refinements:
+            return "exhausted", key
+        topic["refinements"] += 1
+        return "proceed", key
+
+    def note_result(self, query: str | None, *, answered: bool) -> None:
+        """Record whether the topic's latest search answered the question."""
+        if not query:
+            return
+        tokens = query_topic_tokens(query)
+        if not tokens:
+            return
+        key = self._match(tokens)
+        if key is not None:
+            self._topics[key]["answered"] = answered or self._topics[key]["answered"]
+
+    def steer(self, topic_key: str | None) -> bool:
+        """Whether this exhausted topic still has its one steering correction left."""
+        if topic_key is None or topic_key in self._steered:
+            return False
+        self._steered.add(topic_key)
+        return True
+
+
 # Backstop for the answered-search delivery shortcut: if the request names a
 # follow-up action ("save it", "and add…"), the replan generation must stay in
 # charge so the action gets planned instead of swallowed by a lone summary.
@@ -95,11 +195,13 @@ def wants_follow_up_action(user_prompt: str) -> bool:
     return bool(user_prompt and _FOLLOW_UP_ACTION.search(user_prompt))
 
 
-def parse_summary_contract(summary: str) -> tuple[str, str]:
-    """Split the summariser's JSON contract into ``(status, answer)``.
+def parse_summary_contract(summary: str) -> tuple[str, str, str]:
+    """Split the summariser's JSON contract into ``(status, answer, why)``.
 
     The summariser is instructed to return
-    ``{"status": "answered|insufficient|conflicting", "answer": "..."}``.
+    ``{"status": "answered|insufficient|conflicting", "answer": "...", "why": "..."}``
+    where ``why`` diagnoses *what is wrong with the sources* when the lookup
+    fell short, so a replan can change strategy instead of re-rolling phrasing.
     Prose output that ignores the contract degrades to an "answered" summary
     (the refusal-phrase backstop in :meth:`TurnSearch.accept` still applies);
     JSON-shaped output that cannot yield a usable answer is "insufficient"
@@ -111,17 +213,19 @@ def parse_summary_contract(summary: str) -> tuple[str, str]:
         text = re.sub(r"^```[a-zA-Z]*\s*", "", text)
         text = re.sub(r"\s*```$", "", text).strip()
     if not text.startswith("{"):
-        return "answered", summary
+        return "answered", summary, ""
     try:
         payload = json.loads(text)
     except ValueError:
-        return "insufficient", text
+        return "insufficient", text, ""
     if isinstance(payload, dict):
         answer = payload.get("answer")
         if isinstance(answer, str) and answer.strip():
             status = str(payload.get("status", "")).strip().casefold()
-            return (status if status in _SUMMARY_STATUSES else "answered"), answer.strip()
-    return "insufficient", text
+            why = payload.get("why")
+            why = why.strip() if isinstance(why, str) else ""
+            return (status if status in _SUMMARY_STATUSES else "answered"), answer.strip(), why
+    return "insufficient", text, ""
 
 
 def last_user_question(history: list) -> str | None:
@@ -197,19 +301,48 @@ class TurnSearch:
     Summary generation is explicit and separate from accepting its result, so the
     loop can check cancellation before committing it to the cache and history.
     A cache hit still needs the same composing replan as a fresh summary.
+
+    ``shared`` is an optional mapping owned by the assistant that outlives this
+    invocation: answered lookups are published there (with a timestamp) and a
+    later turn's fresh :class:`TurnSearch` reuses them, so a follow-up question
+    re-fetches nothing. Expired entries (older than ``ttl_seconds``) miss.
     """
 
-    def __init__(self):
+    def __init__(self, shared: dict | None = None, ttl_seconds: float = _SHARED_CACHE_TTL_SECONDS):
         self._cache: dict[str, StepResult] = {}
+        self._shared = shared if shared is not None else {}
+        self._ttl = ttl_seconds
         self.latest: str | None = None
         self.summaries: list[str] = []
         self.last_status: str | None = None
 
+    def peek(self, query: str | None) -> StepResult | None:
+        """Shared-cache hit without the :meth:`cached` side effects on ``latest``."""
+        return self._shared_get(query)
+
+    def _shared_get(self, query: str | None) -> StepResult | None:
+        entry = self._shared.get(query) if query is not None else None
+        if entry is None:
+            return None
+        stamp, step = entry
+        if time.time() - stamp > self._ttl:
+            self._shared.pop(query, None)
+            return None
+        return step
+
     def cached(self, query: str | None) -> StepResult | None:
         step = self._cache.get(query) if query is not None else None
         if step is None:
+            step = self._shared_get(query)
+        if step is None:
             return None
         self.latest = step.text
+        # Entries only exist for answered lookups; seed the delivery state so
+        # a cross-turn reuse reaches the same search-only shortcut as a fresh
+        # summary would.
+        if step.text not in self.summaries:
+            self.summaries.append(step.text)
+        self.last_status = "answered"
         return step
 
     def summarise(
@@ -227,7 +360,7 @@ class TurnSearch:
             return summary
 
     def accept(self, query: str | None, summary: str, original: StepResult) -> StepResult:
-        status, answer = parse_summary_contract(summary)
+        status, answer, why = parse_summary_contract(summary)
         self.latest = answer
         self.last_status = status
         outcome = original.outcome
@@ -236,10 +369,17 @@ class TurnSearch:
             # The model ignored the JSON contract and refused in prose.
             status = "insufficient"
             self.last_status = status
-        if status == "insufficient" and fresh:
-            outcome = {"evidence": {}, "next_actions": [], "artifact": original.artifact,
-                       "recovery": {}, **(outcome or {}), "status": "rejected",
-                       "scope": "The search summary could not answer from the retrieved sources."}
+        if status == "insufficient":
+            # Carry the summariser's diagnosis so the replan can change
+            # strategy (different source, different fact) instead of
+            # re-rolling the same phrasing against the same shortfall.
+            if fresh:
+                outcome = {"evidence": {}, "next_actions": [], "artifact": original.artifact,
+                           "recovery": {}, **(outcome or {}), "status": "rejected",
+                           "scope": why or "The search summary could not answer from the retrieved sources."}
+            if why:
+                answer = f"{answer} ({why})"
+                self.latest = answer
         # "conflicting" keeps its answer (it names the competing claims) but
         # is not a successful lookup: nothing is cached and the agent stays
         # free to refine with a different query.
@@ -252,6 +392,9 @@ class TurnSearch:
         # A failed retrieval must remain retryable, including with the same query.
         if query is not None and successful:
             self._cache[query] = step
+            self._shared[query] = (time.time(), step)
+            while len(self._shared) > _SHARED_CACHE_MAX_ENTRIES:
+                self._shared.pop(next(iter(self._shared)))
         return step
 
     def grounded_reply(self) -> str | None:

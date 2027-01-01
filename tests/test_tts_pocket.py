@@ -426,3 +426,17 @@ def test_clear_foreign_output_can_override_english_detection_fallback(monkeypatc
     assert tts._speech_language(text, "en") == "fr"
     assert tts._speech_language("Bonjour", "en") == "en"
     assert tts._speech_language(text, "de") == "de"
+
+
+def test_force_cancel_playback_survives_a_broadcast_sink():
+    # Cancelling a broadcast speech must not kill the speaking thread:
+    # BroadcastSink only implements put, so there is nothing to drain —
+    # the cancel marker has to fan out to every satellite queue instead.
+    import queue
+
+    from core.tts_sinks import BroadcastSink
+
+    a, b = queue.Queue(), queue.Queue()
+    tts.force_cancel_playback(BroadcastSink([a, b]))
+    assert a.get_nowait() == ("cancel",)
+    assert b.get_nowait() == ("cancel",)

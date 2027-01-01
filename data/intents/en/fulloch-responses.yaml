@@ -105,6 +105,8 @@ responses:
   calc_trillion_one: {success: ["{value} trillion"]}
   conversation_listening: {success: ["I'm listening."]}
   reminder_prefix: {success: ["Just a reminder -"]}
+  proactive_announcement_single: {success: ["You've got a new insight — want me to read it, or would you rather look in the app?"]}
+  proactive_announcement_many: {success: ["You've got {count} new insights — want me to read them, or would you rather look in the app?"]}
   history_transcript_intro: {success: ["Below is the earlier conversation transcript (the user's questions and your replies)."]}
   notes_none: {success: ["none"]}
   ha_entity_not_found: {success: ["Couldn't find an entity matching {entity}."]}
@@ -114,8 +116,15 @@ responses:
   notes_daily_write_denied: {success: ["{title} is a dated daily journal — I won't write to a past day's log."]}
   notes_append_target_missing: {success: ["I couldn't find an existing note titled {title} to append to. Existing notes: {existing}."]}
   ha_invalid_service_data: {success: ["The data for the {service} call wasn't valid JSON."]}
-  spotify_unconfigured: {success: ["Spotify isn't set up yet. Add spotify_client_id, spotify_client_secret and spotify_refresh_token to data/credentials.json."]}
-  spotify_no_match: {success: ["No confident Spotify match for {query}."]}
+  music_unavailable: {success: ["Music Assistant is unavailable. Check the integration in Home Assistant."]}
+  music_target: {success: ["Which available speaker or group should I use?"]}
+  music_no_match: {success: ["I couldn't find a unique match for {query}."]}
+  music_playing_artist: {success: ["Playing {name}."]}
+  music_sent: {success: ["I sent the request but couldn't confirm playback."]}
+  music_idle: {success: ["Nothing is playing."]}
+  music_no_queue: {success: ["There's no active music queue."]}
+  music_queue: {success: ["{count} items. Current: {current}. Next: {following}."]}
+  music_transfer: {success: ["Sent the queue to {target}."]}
   busy_phrase: {success: ["I'm helping in another room right now."]}
   notes_search_result_item: {success: ["in '{title}': {snippet}"]}
   notes_search_results: {success: ["Found {count} possible match{plural} for '{query}' in the user's notes (matched by keyword or by topic, so some may not contain '{query}' literally). {items}."]}
@@ -226,6 +235,7 @@ responses:
   agent_live_lookup_unavailable: {success: ["I couldn't verify that information with the available tools."]}
   agent_sports_score_unverified: {success: ["I couldn't verify that score. For the latest result, check the league's official scoreboard or the team's match centre."]}
   agent_no_progress: {success: ["I couldn't make progress after one correction; the current plan repeated without a new result."]}
+  agent_search_exhausted: {success: ["I searched for that and refined the query, but the sources didn't give me a solid answer. Here's what I did find:"]}
   agent_failed: {success: ["Sorry, I couldn't finish that."]}
   agent_research_unavailable: {success: ["Background research is unavailable right now; I haven't queued an investigation."]}
   research_request_clarification: {success: ["Did you want a background research report? If so, tell me what you'd like me to investigate."]}
@@ -422,14 +432,11 @@ responses:
   calc_days_between: {success: ["There are {count} {unit} between those two dates."]}
   calc_date_of: {success: ["That falls on {date}."]}
   calc_conversion: {success: ["{source} is {result}."]}
-  spotify_playing_music: {success: ["Playing music on spotify"]}
   sing_song_as_lyrics: {success: ["I can read you a little song: The moon is up, the streets are still. The stars are dancing on the hill. So hum along and let it be, a quiet little melody."]}
-  spotify_playing_playlist: {success: ['Playing your playlist "{name}"']}
-  spotify_playing_artist: {success: ["Playing {name} on Spotify"]}
-  spotify_playing_track: {success: ["Playing {name} by {artist}"]}
-  spotify_missing_query: {success: ["Please provide either artist and song, playlist name, or a search query"]}
-  spotify_play_failed: {success: ["Unable to play your request on Spotify"]}
-  spotify_shuffle_failed: {success: ["I couldn't turn on shuffle."]}
+  music_playing_track: {success: ["Playing {name} by {artist}"]}
+  music_playing_closest: {success: ["Playing {name} — closest match for your request."]}
+  music_missing_query: {success: ["Please provide either artist and song, playlist name, or a search query"]}
+  music_shuffle_failed: {success: ["I couldn't turn on shuffle."]}
   obsidian_insert_empty: {success: ["What would you like me to insert?"]}
   obsidian_disabled: {success: ["Obsidian editing is disabled in the dashboard for safety."]}
   obsidian_insert_disconnected: {success: ["Obsidian isn't connected, so I can't insert text at its cursor."]}
@@ -551,11 +558,6 @@ responses:
   media_previous: {success: ["{target} back a track"]}
   media_muted: {success: ["{target} muted"]}
   media_unmuted: {success: ["{target} unmuted"]}
-  spotify_paused: {success: ["Spotify paused"]}
-  spotify_resumed: {success: ["Spotify resumed"]}
-  spotify_skipped: {success: ["Skipped to the next track on Spotify"]}
-  spotify_previous: {success: ["Back a track on Spotify"]}
-  spotify_no_device: {success: ["Couldn't control Spotify — no active device found."]}
   media_no_pause: {success: ["I don't know which player to pause."]}
   media_no_resume: {success: ["I don't know which player to resume."]}
   media_no_skip: {success: ["I don't know which player to skip on."]}

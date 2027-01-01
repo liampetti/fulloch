@@ -80,6 +80,14 @@ def _merge_fastpath_defaults(source: Path, target: Path) -> None:
             del existing["commands"]
             migrated = True
         migrated = _merge_light_routes(existing, defaults) or migrated
+        # Handle "play ... next" before the stock catch-all play command.
+        routes = existing.get("routes")
+        music = {"extractor": "music", "operation": "music"}
+        play = {"extractor": "play", "operation": "play"}
+        if (isinstance(routes, list) and music in (defaults.get("routes") or []) and play in routes
+                and not any(isinstance(r, dict) and r.get("extractor") == "music" for r in routes)):
+            routes.insert(routes.index(play), music)
+            migrated = True
 
         def merge(current, baseline):
             changed = False

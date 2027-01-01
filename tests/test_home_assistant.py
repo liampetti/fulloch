@@ -8,25 +8,24 @@ import sys
 import pytest
 
 
-@pytest.mark.parametrize("configured", [False, True], ids=["spotify-only", "ha-and-spotify"])
+@pytest.mark.parametrize("configured", [False, True], ids=["legacy-only", "ha-only"])
 def test_fresh_import_is_network_free_and_registration_is_gated(tmp_path, configured):
     config_path = tmp_path / "config.yml"
-    config_path.write_text("spotify: {}\n" + ("home_assistant: {}\n" if configured else ""))
+    config_path.write_text("home_assistant: {}\n" if configured else "spotify: {}\n")
     code = """
 import json
 from unittest.mock import patch
 
 with patch("requests.sessions.Session.request") as request:
     from tools import tool_registry
-    assert tool_registry.canonical_name("stop") == "pause"
     import tools.home_assistant as ha
-    from tools import ha_calendar, ha_client, ha_devices, ha_media, ha_state, spotify
+    from tools import ha_calendar, ha_client, ha_devices, ha_media, ha_state, music_assistant
     from tools.tool_registry import tool_registry
     request.assert_not_called()
 
 assert ha_client.HA_TOKEN == "import-test-token"
 assert ha_client._loaded is False
-assert ha_calendar.client is ha_devices.client is ha_media.client is ha_state.client is spotify.ha is ha_client
+assert ha_calendar.client is ha_devices.client is ha_media.client is ha_state.client is music_assistant.ha is ha_client
 assert ha.turn_on is ha_devices.turn_on
 assert ha.get_entity_history is ha_state.get_entity_history
 assert ha.get_upcoming_events is ha_calendar.get_upcoming_events
@@ -39,6 +38,19 @@ for fn in registered.values():
 if "turn_on" in registered:
     assert tool_registry.get_tool("stop") is ha.pause
     assert tool_registry.get_tool("weather") is ha.get_weather_forecast
+    assert tool_registry.get_tool("play") is music_assistant.play_song
+else:
+    assert tool_registry.get_tool("play") is None
+registered.update({k: v for k, v in tool_registry._tools.items() if v.__module__ == "tools.music_assistant"})
+with patch("tools.ha_client.threading.Thread") as thread:
+    ha_client.MUSIC_PLAYERS = {"media_player.old": ("old", None)}
+    ha_client.connect({"url": "http://test.home:8123"}, "new-token")
+    assert not ha_client.MUSIC_PLAYERS
+    assert ha_client.HA_TOKEN == "new-token"
+    assert tool_registry.get_tool("play") is music_assistant.play_song
+    assert tool_registry.get_tool("stop") is ha.pause
+    assert thread.call_args.kwargs["target"] is ha_client.refresh_entities
+    thread.return_value.start.assert_called_once()
 print(json.dumps(sorted(registered)))
 """
     result = subprocess.run(
@@ -55,6 +67,8 @@ print(json.dumps(sorted(registered)))
     )
     assert result.returncode == 0, result.stderr
     expected = {
+        "play_song", "music_library", "music_queue", "search_music", "queue_music",
+        "now_playing", "transfer_music", "announce_music",
         "turn_on",
         "turn_off",
         "toggle",
@@ -103,4 +117,4 @@ print(json.dumps(sorted(registered)))
         "get_entity_history",
         "get_conversation_history",
     }
-    assert set(json.loads(result.stdout)) == (expected if configured else {"pause", "resume", "skip", "previous"})
+    assert set(json.loads(result.stdout)) == (expected if configured else set())

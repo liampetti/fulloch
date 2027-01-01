@@ -354,10 +354,25 @@ def test_idle_voice_turn_archives_last_text_chat_and_keeps_late_research_with_it
     ])
     assert [event["status"] for event in state["events"] if event["role"] == "thinking"] == ["RUNNING", "READY"]
 
-    now += 1801
-    assert client.post("/chat", json={"text": "Start a fresh topic"}).status_code == 200
-    assert seen[-1] == (client.get(history_url).json()["conversation_id"], [])
-    assert client.get(history_url).json()["conversation_id"] not in {first_id, second_id}
+    # Opening the app the next day fetches the active transcript without an
+    # explicit /load. Sending from that view should append without a reset.
+    now += 86400
+    opened = client.get(history_url).json()
+    follow_up = "Which panels would you recommend?"
+    assert client.post("/chat", json={
+        "text": follow_up, "conversation_revision": opened["revision"],
+    }).status_code == 200
+    assert seen[-1] == (first_id, [
+        {"role": "user", "content": "Research solar options"},
+        {"role": "user", "content": "One more detail"},
+        {"role": "user", "content": "Continue the analysis"},
+    ])
+    updated = client.get(history_url).json()
+    assert updated["conversation_id"] == first_id
+    assert updated["revision"] == opened["revision"]
+    assert [event["content"] for event in updated["events"] if event["role"] == "user"] == [
+        "Research solar options", "One more detail", "Continue the analysis", follow_up,
+    ]
 
 
 def test_titles_start_on_first_voice_query_and_revise_after_100_more_characters(tmp_path, monkeypatch):

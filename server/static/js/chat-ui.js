@@ -3,8 +3,80 @@ import { createArtifactCards } from './artifact-cards.js';
 
 const BREEZE_AUDIO_TAG_RE = /\((?:laughs|chuckles|giggles|crying|sobs|whimpers|groans|moans|sighs|gasps|inhales|exhales|breathing heavily|whispers|shouts|screams|singing|humming|stutters|pause|clears throat|coughs|sniffs|smacks lips|clicks tongue|yawns|sneezes|hiccups|burps|gulps|gags|grunts|scoffs|snorts)\)/gi;
 
+const HTML_ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' };
+const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (c) => HTML_ESCAPES[c]);
+
+// Minimal, safe Markdown for assistant bubbles. The whole text is escaped
+// first, so raw HTML never reaches the DOM; only this small subset is
+// converted: fenced code blocks, inline code, bold, italic, links, headings,
+// bullet/numbered lists and paragraphs.
+export function renderRichText(text) {
+  const blocks = [];
+  let source = String(text ?? '').replace(/```[\w+-]*\n?([\s\S]*?)```/g, (_match, body) => {
+    blocks.push(`<pre><code>${escapeHtml(body.replace(/\n$/, ''))}</code></pre>`);
+    return `\u0000${blocks.length - 1}\u0000`;
+  });
+  source = escapeHtml(source);
+  const inlines = [];
+  source = source.replace(/`([^`\n]+)`/g, (_match, body) => {
+    inlines.push(`<code>${body}</code>`);
+    return `\u0000I${inlines.length - 1}\u0000`;
+  });
+  source = source
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g,
+      (_match, label, href) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+    // Vault documents and saved reports open in the standalone reader tab
+    // too, never over the conversation. The anchored prefix rules out
+    // scheme-relative or javascript: hrefs.
+    .replace(/\[([^\]\n]+)\]\((\/(?:documents|reports)\/[^)\s]*)\)/g,
+      (_match, label, href) => `<a href="${href}" target="_blank" rel="noopener noreferrer">${label}</a>`)
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/(^|[\s(])\*([^*\n]+)\*(?=[\s.,!?)]|$)/g, '$1<em>$2</em>')
+    .replace(/(^|\n)#{1,6}\s+([^\n]+?)(?=\s*(?:\n|$))/g, '$1<strong>$2</strong>');
+  let html = '';
+  let buffer = [];
+  let list = null;
+  const flushParagraph = () => {
+    if (buffer.length) {
+      html += `<p>${buffer.join('<br>')}</p>`;
+      buffer = [];
+    }
+  };
+  const closeList = () => {
+    if (list) {
+      html += `</${list}>`;
+      list = null;
+    }
+  };
+  for (const line of source.split('\n')) {
+    const bullet = /^\s*[-*•]\s+(.*)$/.exec(line);
+    const numbered = /^\s*\d+[.)]\s+(.*)$/.exec(line);
+    if (bullet || numbered) {
+      flushParagraph();
+      const want = bullet ? 'ul' : 'ol';
+      if (list !== want) {
+        closeList();
+        html += `<${want}>`;
+        list = want;
+      }
+      html += `<li>${bullet ? bullet[1] : numbered[1]}</li>`;
+    } else if (!line.trim()) {
+      flushParagraph();
+      closeList();
+    } else {
+      closeList();
+      buffer.push(line.trim());
+    }
+  }
+  flushParagraph();
+  closeList();
+  return html
+    .replace(/\u0000I(\d+)\u0000/g, (_match, i) => inlines[Number(i)])
+    .replace(/\u0000(\d+)\u0000/g, (_match, i) => blocks[Number(i)]);
+}
+
 export function createChatUI({
-  connectSpeaker, onThinking, onHistoryChange, onSelectionChange, getChatContext,
+  connectSpeaker, onThinking, onHistoryChange, onSelectionChange, getChatContext, onNotification,
   tab, onExclusiveChange, submitPractice, getLearningSession,
 }) {
   const lifetime = createLifetime();
@@ -306,11 +378,13 @@ export function createChatUI({
       } else {
         typingTimer = null;
         finishActive = null;
+        // Reveal the formatted version once typing completes.
+        bubble.innerHTML = renderRichText(text);
       }
     };
     finishActive = () => {
       if (typingTimer) { lifetime.clearTimeout(typingTimer); typingTimer = null; }
-      bubble.textContent = text;
+      bubble.innerHTML = renderRichText(text);
       finishActive = null;
     };
     step();
@@ -470,10 +544,14 @@ export function createChatUI({
     bubble.className = 'bubble';
     if (ev.source === 'learn' && ev.language) bubble.lang = ev.language;
     const text = ev.role === 'assistant' && ev.source !== 'learn'
-      ? naturalize(String(ev.content ?? '')).replace(/<\|[^|>]+\|>/g, '').replace(BREEZE_AUDIO_TAG_RE, '').replace(/\s{2,}/g, ' ').trim()
+      ? naturalize(String(ev.content ?? '')).replace(/<\|[^|>]+\|>/g, '').replace(BREEZE_AUDIO_TAG_RE, '').replace(/[ \t]{2,}/g, ' ').trim()
       : ev.content;
     const animate = ev.role === 'assistant' && ev.source === 'voice' && live && !!text;
-    bubble.textContent = animate ? '' : text;
+    // Assistant text is rendered as safe Markdown (bold, lists, code); user
+    // messages and everything else stay literal text.
+    if (animate) bubble.textContent = '';
+    else if (ev.role === 'assistant') bubble.innerHTML = renderRichText(text);
+    else bubble.textContent = text;
 
     const meta = document.createElement('div');
     meta.className = 'meta';
@@ -696,6 +774,7 @@ export function createChatUI({
       setLive(true);
       requiredRevision = 0;
       streamHasOpened = true;
+      onNotification?.();
       // The initial snapshot can predate the subscription. Fetch again after
       // connecting and keep live events queued until that snapshot is applied.
       if (historySync) resyncAfterHistory = true;
@@ -707,6 +786,7 @@ export function createChatUI({
       if (!e.data || stream !== es) return;
       try {
         const event = JSON.parse(e.data);
+        if (event.role === 'notification') return onNotification?.(event);
         if (event.role === 'conversation_title' || event.conversation_history_changed) onHistoryChange();
         if (event.role === 'exclusive_changed') {
           onExclusiveChange();
@@ -902,5 +982,12 @@ export function createChatUI({
     loadHistory,
     focusComposer: () => input.focus(),
     focusTranscript: () => chatTitle.focus({ preventScroll: true }),
+    // Drop an unsent draft and attachments. A profile lock/switch must not
+    // carry one person's half-written message into the next session.
+    clearDraft() {
+      input.value = '';
+      clearAttachment();
+      autosize();
+    },
   };
 }

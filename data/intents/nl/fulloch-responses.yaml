@@ -114,8 +114,15 @@ responses:
   notes_daily_write_denied: {success: ["{title} is een gedateerd dagboek — ik schrijf niet in het logboek van een verleden dag."]}
   notes_append_target_missing: {success: ["Ik kon geen bestaande notitie met de titel {title} vinden om aan te voegen. Bestaande notities: {existing}."]}
   ha_invalid_service_data: {success: ["De gegevens voor de {service}-aanroep waren geen geldig JSON."]}
-  spotify_unconfigured: {success: ["Spotify is nog niet ingesteld. Voeg spotify_client_id, spotify_client_secret en spotify_refresh_token toe aan data/credentials.json."]}
-  spotify_no_match: {success: ["Geen overtuigende Spotify-match voor {query}."]}
+  music_unavailable: {success: ["Music Assistant is niet beschikbaar. Controleer de integratie in Home Assistant."]}
+  music_target: {success: ["Welke luidspreker of groep moet ik gebruiken?"]}
+  music_no_match: {success: ["Geen eenduidig resultaat voor {query}."]}
+  music_playing_artist: {success: ["Ik speel {name} af."]}
+  music_sent: {success: ["Verzoek verstuurd, afspelen niet bevestigd."]}
+  music_idle: {success: ["Er speelt niets."]}
+  music_no_queue: {success: ["Geen actieve wachtrij."]}
+  music_queue: {success: ["{count} items. Nu: {current}. Hierna: {following}."]}
+  music_transfer: {success: ["Wachtrij naar {target} gestuurd."]}
   busy_phrase: {success: ["Ik help nu in een andere kamer."]}
   notes_search_result_item: {success: ["in '{title}': {snippet}"]}
   notes_search_results: {success: ["Mogelijke resultaten in je notities voor ‘{query}’: {count}. De zoekopdracht omvat ook verwante onderwerpen, dus ‘{query}’ komt niet altijd letterlijk voor. {items}."]}
@@ -226,6 +233,7 @@ responses:
   agent_live_lookup_unavailable: {success: ["Ik kon die informatie niet verifiëren met de beschikbare tools."]}
   agent_sports_score_unverified: {success: ["Ik kon dat score niet verifiëren. Voor het laatste resultaat, check dan het officiële scorebord van de competitie of het wedstrijdcentrum van het team."]}
   agent_no_progress: {success: ["Ik kon na één correctie geen vooruitgang boeken; het huidige plan herhaalde zich zonder nieuw resultaat."]}
+  agent_search_exhausted: {success: ["Ik heb gezocht en de zoekopdracht verfijnd, maar de bronnen gaven geen betrouwbaar antwoord. Dit is wat ik vond:"]}
   agent_failed: {success: ["Sorry, ik kon dat niet afmaken."]}
   agent_research_unavailable: {success: ["Achtergrondonderzoek is op dit moment niet beschikbaar; ik heb geen onderzoek in de wachtrij gezet."]}
   research_request_clarification: {success: ["Wilde je een achtergrondonderzoeksverslag? Zo ja, zeg me dan wat je wilt laten onderzoeken."]}
@@ -420,14 +428,11 @@ responses:
   calc_days_between: {success: ["Er zijn {count} {unit} tussen die twee datums."]}
   calc_date_of: {success: ["Dat valt op {date}."]}
   calc_conversion: {success: ["{source} is {result}."]}
-  spotify_playing_music: {success: ["Muziek afspelen op Spotify"]}
   sing_song_as_lyrics: {success: ["Ik kan je een liedje voorlezen: De maan staat hoog, de straten zijn rustig. De sterren dansen op de heuvel. Dus zing mee en laat het zijn, een rustig klein melodie."]}
-  spotify_playing_playlist: {success: ["Je afspeellijst \"{name}\" aan het afspelen"]}
-  spotify_playing_artist: {success: ["{name} aan het afspelen op Spotify"]}
-  spotify_playing_track: {success: ["{name} van {artist} aan het afspelen"]}
-  spotify_missing_query: {success: ["Geef alstublieft artiest en nummer, afspeellijstnaam of een zoekopdracht op"]}
-  spotify_play_failed: {success: ["Kan je verzoek niet afspelen op Spotify"]}
-  spotify_shuffle_failed: {success: ["Ik kon de willekeurige afspeelvolgorde niet inschakelen."]}
+  music_playing_track: {success: ["{name} van {artist} aan het afspelen"]}
+  music_playing_closest: {success: ["{name} wordt afgespeeld — de dichtste match bij je verzoek."]}
+  music_missing_query: {success: ["Geef alstublieft artiest en nummer, afspeellijstnaam of een zoekopdracht op"]}
+  music_shuffle_failed: {success: ["Ik kon de willekeurige afspeelvolgorde niet inschakelen."]}
   obsidian_insert_empty: {success: ["Wat zou je dat ik zou moeten invoegen?"]}
   obsidian_disabled: {success: ["Obsidian-bewerking is uitgeschakeld in het dashboard om veiligheidsredenen."]}
   obsidian_insert_disconnected: {success: ["Obsidian is niet verbonden, dus ik kan geen tekst op de cursor invoegen."]}
@@ -549,11 +554,6 @@ responses:
   media_previous: {success: ["{target} terug een track"]}
   media_muted: {success: ["{target} gedempt"]}
   media_unmuted: {success: ["{target} niet gedempt"]}
-  spotify_paused: {success: ["Spotify gepauzeerd"]}
-  spotify_resumed: {success: ["Spotify hervat"]}
-  spotify_skipped: {success: ["Overslagen naar de volgende track op Spotify"]}
-  spotify_previous: {success: ["Een track terug op Spotify"]}
-  spotify_no_device: {success: ["Spotify niet te bedienen — geen actief apparaat gevonden."]}
   media_no_pause: {success: ["Ik weet niet welke afspeler ik moet pauzeren."]}
   media_no_resume: {success: ["Ik weet niet welke afspeler ik moet hervatten."]}
   media_no_skip: {success: ["Ik weet niet welke afspeler ik moet overslaan."]}
@@ -603,3 +603,5 @@ responses:
   light_on: {success: ["Opdracht verstuurd om de verlichting aan te zetten."]}
   light_off: {success: ["Opdracht verstuurd om de verlichting uit te zetten."]}
   operation_failed: {error: ["Sorry, ik kon dat niet afmaken."]}
+  proactive_announcement_single: {success: ["Je hebt een nieuwe bevinding — wil je dat ik het voorlees, of wil je het liever in de app bekijken?"]}
+  proactive_announcement_many: {success: ["Je hebt {count} nieuwe bevindingen — wil je dat ik ze voorlees, of wil je ze liever in de app bekijken?"]}

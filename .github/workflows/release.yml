@@ -1,10 +1,19 @@
 name: Release images
 
 # Tag-triggered build: the slow CUDA + flash-attn compile happens once here and
-# is pushed to GHCR, so users `docker pull` instead of building. Two variants:
-#   - CPU (default): ghcr.io/<owner>/fulloch:<version>-cpu + :latest-cpu + :cpu
-#   - GPU (override): ghcr.io/<owner>/fulloch:<version> + :latest
+# is pushed to GHCR, so users `docker pull` instead of building. Three legs:
+#   - GPU (override): ghcr.io/<owner>/fulloch:<version> + :latest  (linux/amd64)
+#   - CPU (default):  ghcr.io/<owner>/fulloch:<version>-cpu + :latest-cpu + :cpu,
+#     published as ONE multi-arch manifest covering linux/amd64 + linux/arm64.
 # Weights stay out of the images (the first-run wizard downloads them).
+#
+# Each CPU leg builds natively on a runner for its own architecture (no QEMU
+# emulation) and pushes per-arch tags (:cpu-amd64 / :cpu-arm64). The
+# merge-cpu-manifests job then combines those into the arch-agnostic :cpu /
+# :latest-cpu / :<version>-cpu tags that users and the Proxmox installers pull.
+# The arm64 leg runs on GitHub's ubuntu-24.04-arm runner (free for public
+# repos); every pinned CPU dependency ships manylinux aarch64 wheels — see
+# Dockerfile.cpu for the one index switch that makes torch install on arm64.
 on:
   push:
     tags: ["v*"]
@@ -16,22 +25,31 @@ permissions:
 
 jobs:
   build-push:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - variant: gpu
+            runner: ubuntu-latest
             dockerfile: Dockerfile
+            arch: amd64
             suffix: ""
           - variant: cpu
+            runner: ubuntu-latest
             dockerfile: Dockerfile.cpu
-            suffix: "-cpu"
+            arch: amd64
+            suffix: "-cpu-amd64"
+          - variant: cpu
+            runner: ubuntu-24.04-arm
+            dockerfile: Dockerfile.cpu
+            arch: arm64
+            suffix: "-cpu-arm64"
     steps:
       - uses: actions/checkout@v5
 
       # The CUDA devel base + flash-attn build is large; reclaim runner disk so
-      # the GPU build doesn't run out of space (cheap no-op for the CPU build).
+      # the GPU build doesn't run out of space (cheap no-op for the CPU builds).
       - name: Free disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
@@ -58,13 +76,15 @@ jobs:
             suffix=${{ matrix.suffix }}
           tags: |
             type=semver,pattern={{version}}
-            type=raw,value=latest
-            # Short, suffix-free alias for the CPU image (README/run docs pull
-            # `:cpu`). suffix= overrides the global `-cpu` flavor so it lands as
-            # exactly `:cpu`, not `:cpu-cpu`; only emitted on the CPU matrix leg.
-            type=raw,value=cpu,suffix=,enable=${{ matrix.variant == 'cpu' }}
+            type=raw,value=latest,enable=${{ matrix.variant == 'gpu' }}
+            # Per-arch CPU tags. The suffix= override drops the global suffix so
+            # these land as exactly :cpu-amd64 / :cpu-arm64 (not
+            # :cpu-amd64-cpu-amd64). The arch-agnostic :cpu / :latest-cpu /
+            # :<version>-cpu aliases are created by merge-cpu-manifests below.
+            type=raw,value=cpu-${{ matrix.arch }},suffix=,enable=${{ matrix.variant != 'gpu' }}
+            type=raw,value=latest-cpu-${{ matrix.arch }},suffix=,enable=${{ matrix.variant != 'gpu' }}
 
-      - name: Build and push (${{ matrix.variant }})
+      - name: Build and push (${{ matrix.variant }}/${{ matrix.arch }})
         uses: docker/build-push-action@v6
         with:
           context: .
@@ -72,5 +92,33 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ matrix.variant }}
-          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}
+          cache-from: type=gha,scope=${{ matrix.variant }}-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.variant }}-${{ matrix.arch }}
+
+  # Combine the two per-arch CPU images into multi-arch manifests so a single
+  # tag (e.g. :cpu) resolves to the native binary on x86-64 and ARM64 / Apple
+  # Silicon hosts alike. Requires both CPU legs to have succeeded.
+  merge-cpu-manifests:
+    needs: build-push
+    runs-on: ubuntu-latest
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create multi-arch CPU manifests
+        run: |
+          set -euo pipefail
+          repo="ghcr.io/${{ github.repository_owner }}/fulloch"
+          targets=("$repo:cpu" "$repo:latest-cpu")
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            targets+=("$repo:${GITHUB_REF_NAME#v}-cpu")
+          fi
+          for target in "${targets[@]}"; do
+            echo "==> $target"
+            docker buildx imagetools create -t "$target" \
+              "$repo:cpu-amd64" "$repo:cpu-arm64"
+          done

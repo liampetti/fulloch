@@ -168,3 +168,127 @@ def test_other_execution_tools_cannot_piggyback_on_music(turn, devices, name, ar
     turn.loop.run("Play Rainbow")
     devices[0].assert_not_called()
     tool.assert_not_called()
+
+
+# ---------------------------------------------------------------------------
+# Notification card actions (Phase 4 spoken path)
+# ---------------------------------------------------------------------------
+
+def _act(notification_id, action_type):
+    return {"intent": "act_on_notification", "args": [notification_id, action_type]}
+
+
+READ_NOTIF = {"intent": "read_notification", "args": ["n-abc123"]}
+LIST_NOTIFS = {"intent": "list_notifications", "args": []}
+
+
+def test_fact_card_needs_explicit_approval_and_cannot_be_replaced_by_a_freeform_write():
+    action = _act("n-abc123", "remember_fact")
+    prior = [{"role": "assistant", "content": "Should I remember that fact?"}]
+    for prompt in ("yes", "do not save that fact", "read this fact", "remember to buy coffee"):
+        assert unrequested_action([action], prompt, prior, al.tool_registry) == "act_on_notification"
+    assert unrequested_action([action], "Please remember that fact.", prior, al.tool_registry) is None
+    direct = {"intent": "remember_fact", "args": ["invented content"]}
+    assert unrequested_action([direct], "save that fact", prior, al.tool_registry) == "remember_fact"
+    assert unrequested_action([direct], "yes", prior, al.tool_registry) == "remember_fact"
+    assert unrequested_action([direct], "Write a note about coffee", [], al.tool_registry) == "remember_fact"
+    assert unrequested_action([READ_NOTIF, action], "Read it and save that fact", [], al.tool_registry)
+    assert unrequested_action([direct], "Remember that I like coffee", [], al.tool_registry) is None
+
+
+def test_standing_instruction_authorizes_remembering():
+    remember = {"intent": "remember_fact", "args": ["cross-check medical sources before answering"]}
+    for prompt in (
+        # The live failure: a standing instruction split across clauses was
+        # withheld, and the model then claimed "Noted." without saving.
+        "Next time I ask about anything medical related, make sure to cross check "
+        "DSM or other verifiable medical sources before answering.",
+        "From now on, always remember to double-check medical facts.",
+        "Please remember that I'm allergic to penicillin.",
+        "Make a note that I prefer window seats, going forward.",
+    ):
+        assert unrequested_action([remember], prompt, [], al.tool_registry) is None
+
+
+@pytest.mark.parametrize("prompt", [
+    "Just note who's who",
+    "Please note that Frankie is my wife",
+    "Note down that Quinn is the eldest",
+    "Jot down that Robin is the youngest",
+])
+def test_explicit_note_directive_authorizes_remembering(prompt):
+    # The live failure: the user's "just note who's who" was withheld because
+    # remember_fact demanded a remember/save directive; the model's repair
+    # plan was withheld too, and the fabricated "Done." claim was itself
+    # withheld — the note never reached the fact store.
+    remember = {"intent": "remember_fact", "args": ["Family: Frankie is the wife"]}
+    assert unrequested_action([remember], prompt, [], al.tool_registry) is None
+
+
+def test_bare_yes_accepts_a_plain_note_proposal():
+    # A bare approval accepts an immediate, explicit proposal — including one
+    # that offers to note something; only fact-card proposals stay closed.
+    remember = {"intent": "remember_fact", "args": ["Family: Frankie is the wife"]}
+    note_proposal = [{"role": "assistant", "content": "Shall I just note who's who?"}]
+    assert unrequested_action([remember], "yes", note_proposal, al.tool_registry) is None
+    fact_proposal = [{"role": "assistant", "content": "Should I remember that fact?"}]
+    assert unrequested_action([remember], "yes", fact_proposal, al.tool_registry) == "remember_fact"
+
+
+def test_note_references_stay_card_only():
+    # The suggested-fact protection covers "note" as well as remember/save:
+    # a bare "that fact" reference cannot authorize model-supplied content.
+    direct = {"intent": "remember_fact", "args": ["invented content"]}
+    assert unrequested_action([direct], "note that fact", [], al.tool_registry) == "remember_fact"
+    assert unrequested_action([direct], "remember this", [], al.tool_registry) == "remember_fact"
+
+
+@pytest.mark.parametrize("prompt", [
+    "make sure to cross check the DSM before answering",  # directive, no standing qualifier
+    "always play jazz when I cook",                       # standing qualifier, no remember directive
+    "what should I make for dinner?",
+])
+def test_remember_fact_requires_both_directive_and_standing_qualifier(prompt):
+    remember = {"intent": "remember_fact", "args": ["something"]}
+    assert unrequested_action([remember], prompt, [], al.tool_registry) == "remember_fact"
+
+
+def test_automation_card_action_needs_an_explicit_automation_request():
+    action = _act("n-abc123", "create_automation")
+    assert unrequested_action([action], "Set that automation up.", [], al.tool_registry) is None
+    assert unrequested_action([action], "create the routine from the card", [], al.tool_registry) is None
+    assert unrequested_action([action], "tell me more about it", [], al.tool_registry) == "act_on_notification"
+    # A bare yes cannot authorize a card action — and the check-in proposal
+    # ("read them, or look in the app?") is never accepted by a bare yes.
+    assert unrequested_action([action], "yes", [], al.tool_registry) == "act_on_notification"
+
+
+def test_one_card_action_type_does_not_authorize_another():
+    calendar = _act("n-abc123", "add_calendar_event")
+    assert unrequested_action([calendar], "Schedule that on my calendar.", [], al.tool_registry) is None
+    assert unrequested_action([calendar], "Add that to my todo list.", [], al.tool_registry) == "act_on_notification"
+    todo = _act("n-abc123", "add_todo")
+    assert unrequested_action([todo], "Add that to my list.", [], al.tool_registry) is None
+    assert unrequested_action([todo], "Schedule that on my calendar.", [], al.tool_registry) == "act_on_notification"
+    for prompt, action in (
+        ("Add milk to my list", todo),
+        ("Add swimming on my calendar", calendar),
+        ("Create a different automation", _act("n-abc123", "create_automation")),
+    ):
+        assert unrequested_action([action], prompt, [], al.tool_registry) == "act_on_notification"
+    direct = {"intent": "add_todo_item", "args": ["something else"]}
+    assert unrequested_action([direct], "Add that to my list", [], al.tool_registry) == "add_todo_item"
+
+
+def test_read_notification_needs_an_explicit_read_request():
+    assert unrequested_action([READ_NOTIF], "Read them, please.", [], al.tool_registry) is None
+    assert unrequested_action([READ_NOTIF], "speak the first one", [], al.tool_registry) is None
+    assert unrequested_action([READ_NOTIF], "ok thanks", [], al.tool_registry) == "read_notification"
+
+
+def test_listing_notifications_is_never_gated():
+    # Reading the inbox is a read-class tool: no permission clause needed.
+    assert unrequested_action([LIST_NOTIFS], "what did you find out?", [], al.tool_registry) is None
+    assert unrequested_action(
+        [LIST_NOTIFS, READ_NOTIF], "what did you find out?", [], al.tool_registry
+    ) == "read_notification"

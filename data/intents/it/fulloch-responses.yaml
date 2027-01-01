@@ -114,8 +114,15 @@ responses:
   notes_daily_write_denied: {success: ["{title} è un diario giornaliero con data — non scriverò in un log di un giorno passato."]}
   notes_append_target_missing: {success: ["Non ho trovato una nota intitolata {title} a cui appendere. Note esistenti: {existing}."]}
   ha_invalid_service_data: {success: ["I dati per la chiamata a {service} non erano JSON valido."]}
-  spotify_unconfigured: {success: ["Spotify non è ancora configurato. Aggiungi spotify_client_id, spotify_client_secret e spotify_refresh_token a data/credentials.json."]}
-  spotify_no_match: {success: ["Nessuna corrispondenza Spotify affidabile per {query}."]}
+  music_unavailable: {success: ["Music Assistant non disponibile. Controlla l’integrazione in Home Assistant."]}
+  music_target: {success: ["Quale altoparlante o gruppo devo usare?"]}
+  music_no_match: {success: ["Nessuna corrispondenza univoca per {query}."]}
+  music_playing_artist: {success: ["Riproduco {name}."]}
+  music_sent: {success: ["Richiesta inviata, riproduzione non confermata."]}
+  music_idle: {success: ["Nessuna riproduzione in corso."]}
+  music_no_queue: {success: ["Nessuna coda attiva."]}
+  music_queue: {success: ["{count} elementi. Ora: {current}. Dopo: {following}."]}
+  music_transfer: {success: ["Coda inviata a {target}."]}
   busy_phrase: {success: ["Sto occupandomi in un'altra stanza in questo momento."]}
   notes_search_result_item: {success: ["in '{title}': {snippet}"]}
   notes_search_results: {success: ["Possibili risultati per «{query}» nelle note: {count}. La ricerca include anche argomenti affini, quindi «{query}» potrebbe non comparire nel testo. {items}."]}
@@ -226,6 +233,7 @@ responses:
   agent_live_lookup_unavailable: {success: ["Non sono riuscito a verificare queste informazioni con gli strumenti disponibili."]}
   agent_sports_score_unverified: {success: ["Non sono riuscito a verificare quel punteggio. Per il risultato più recente, controlla il tabellone ufficiale della lega o il centro partite della squadra."]}
   agent_no_progress: {success: ["Non sono riuscito a fare progressi dopo un singolo correttivo; il piano corrente si è ripetuto senza un nuovo risultato."]}
+  agent_search_exhausted: {success: ["Ho cercato e ho raffinato la ricerca, ma le fonti non hanno dato una risposta affidabile. Ecco cosa ho trovato:"]}
   agent_failed: {success: ["Mi dispiace, non sono riuscito a completare quella."]}
   agent_research_unavailable: {success: ["La ricerca approfondita non è disponibile al momento; non ho messo in coda un'indagine."]}
   research_request_clarification: {success: ["Volevi una relazione di ricerca approfondita? Se sì, dimmi cosa vorresti che investigassi."]}
@@ -420,14 +428,11 @@ responses:
   calc_days_between: {success: ["Ci sono {count} {unit} tra quelle due date."]}
   calc_date_of: {success: ["Cade il {date}."]}
   calc_conversion: {success: ["{source} è {result}."]}
-  spotify_playing_music: {success: ["Riproduco musica su Spotify"]}
   sing_song_as_lyrics: {success: ["Ti canto una filastrocca: la luna è salita, le strade sono silenziose. Le stelle danzano sulla collina. Quindi canta con me e lascia che sia, una dolce e tranquilla melodia."]}
-  spotify_playing_playlist: {success: ["Riproduco la tua playlist \"{name}\""]}
-  spotify_playing_artist: {success: ["Riproduco {name} su Spotify"]}
-  spotify_playing_track: {success: ["Riproduco {name} di {artist}"]}
-  spotify_missing_query: {success: ["Fornisci artista e brano, nome della playlist o una query di ricerca"]}
-  spotify_play_failed: {success: ["Impossibile riprodurre la tua richiesta su Spotify"]}
-  spotify_shuffle_failed: {success: ["Non ho potuto attivare la riproduzione casuale."]}
+  music_playing_track: {success: ["Riproduco {name} di {artist}"]}
+  music_playing_closest: {success: ["Riproduco {name} — la corrispondenza più vicina alla tua richiesta."]}
+  music_missing_query: {success: ["Fornisci artista e brano, nome della playlist o una query di ricerca"]}
+  music_shuffle_failed: {success: ["Non ho potuto attivare la riproduzione casuale."]}
   obsidian_insert_empty: {success: ["Cosa vorresti che io inserissi?"]}
   obsidian_disabled: {success: ["L'editing di Obsidian è disattivato nel dashboard per motivi di sicurezza."]}
   obsidian_insert_disconnected: {success: ["Obsidian non è collegato, quindi non posso inserire testo nel suo cursore."]}
@@ -549,11 +554,6 @@ responses:
   media_previous: {success: ["{target} brano precedente"]}
   media_muted: {success: ["{target} mutato"]}
   media_unmuted: {success: ["{target} dismutato"]}
-  spotify_paused: {success: ["Spotify in pausa"]}
-  spotify_resumed: {success: ["Spotify ripreso"]}
-  spotify_skipped: {success: ["Salta alla traccia successiva su Spotify"]}
-  spotify_previous: {success: ["Torna alla traccia precedente su Spotify"]}
-  spotify_no_device: {success: ["Impossibile controllare Spotify — nessun dispositivo attivo trovato."]}
   media_no_pause: {success: ["Non so quale lettore mettere in pausa."]}
   media_no_resume: {success: ["Non so quale lettore riprendere."]}
   media_no_skip: {success: ["Non so su quale lettore saltare."]}
@@ -603,3 +603,5 @@ responses:
   light_on: {success: ["Ho inviato il comando per accendere le luci."]}
   light_off: {success: ["Ho inviato il comando per spegnere le luci."]}
   operation_failed: {error: ["Mi dispiace, non sono riuscito a completare quell'azione."]}
+  proactive_announcement_single: {success: ["Hai una nuova informazione — vuoi che te la legga, o preferisci guardarla nell'app?"]}
+  proactive_announcement_many: {success: ["Hai {count} nuove informazioni — vuoi che te le legga, o preferisci guardarle nell'app?"]}

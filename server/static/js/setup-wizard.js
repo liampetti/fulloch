@@ -4,6 +4,7 @@ import { clone, escapeHtml as esc, offeredTiers, recommendedTierId, applyWakewor
 import { createPriority, applyAiPreset } from './setup-priority.js';
 import { integrationCard, wireIntegrationCard } from './setup-ha-integration.js';
 import { createLanguageSelect } from './language-select.js';
+import { wizardMusic } from './setup-music.js';
 
 export function createWizard({ state, voice, doInstall }) {
   const sel = state.sel;
@@ -138,12 +139,19 @@ export function createWizard({ state, voice, doInstall }) {
       <input id="ha-url" type="url" placeholder="http://192.168.1.50:8123" value="${esc(sel.ha.url)}">
       <label for="ha-token">Home Assistant access token ${info('Create a long-lived access token under your Home Assistant profile’s Security tab. Fulloch uses this to control Home Assistant; it is not the Fulloch integration token below.')}</label>
       <input id="ha-token" type="password" autocomplete="off" placeholder="${esc(credPlaceholder(state.schema.credentials?.ha_token, 'Optional'))}" value="${esc(sel.ha.token)}">
+      <div id="wizard-music" class="music-setup">
+        <strong>Music Assistant</strong>
+        <p class="help" role="status">Connect Home Assistant to discover speakers and playlists automatically.</p>
+        <div class="music-choices"></div>
+        <button type="button">Check connection</button>
+      </div>
       ${integrationCard()}
       <div class="actions"><button id="ha-back" class="back">Go back</button><button id="ha-next" class="primary">Continue</button></div>
     </div>`));
     showLanguagePreparation();
     $('ha-url').addEventListener('input', e => sel.ha.url = e.target.value.trim());
     $('ha-token').addEventListener('input', e => sel.ha.token = e.target.value.trim());
+    wizardMusic(state);
     wireIntegrationCard();
     $('ha-back').addEventListener('click', stepBrain);
     $('ha-next').addEventListener('click', stepSearch);

@@ -110,3 +110,14 @@ def test_play_chunks_uses_standard_sink_contract():
     assert sink.get() == ("start", tts.SAMPLE_RATE)
     assert sink.get()[1] is None
     assert sink.get() == ("end",)
+
+
+def test_force_cancel_playback_fans_out_to_a_broadcast_sink():
+    # Same contract as the pocket adapter: a BroadcastSink has no
+    # get_nowait to drain, and the cancel marker fans out via put().
+    from core.tts_sinks import BroadcastSink
+
+    a, b = queue.Queue(), queue.Queue()
+    tts.force_cancel_playback(BroadcastSink([a, b]))
+    assert a.get_nowait() == ("cancel",)
+    assert b.get_nowait() == ("cancel",)

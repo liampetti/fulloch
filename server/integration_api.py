@@ -13,7 +13,10 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 
+from core import notifications as store_mod
+
 from .credentials_store import get_credential
+from .household import household_enabled
 from .lifecycle import AppContext
 
 logger = logging.getLogger(__name__)
@@ -73,6 +76,10 @@ def create_integration_app(context: AppContext) -> FastAPI:
         nonlocal last_utterance, last_response
         if event.get("type") == "assistant.state":
             return
+        if household_enabled() and event.get("user_id"):
+            # A turn queued under a profile identity is private household
+            # content; the HA integration only ever sees household turns.
+            return
         role = event.get("role")
         content = event.get("content", "")
         with history_lock:
@@ -107,6 +114,36 @@ def create_integration_app(context: AppContext) -> FastAPI:
 
         threading.Thread(target=run, daemon=True, name="integration-proactive").start()
         return True
+
+    # Notification mirroring (Phase 4 HA surface): the store's integration
+    # slot feeds the same subscriber queues, so /stream clients (the HACS
+    # integration's SSE listener) see cards as they are created.
+    notification_store = store_mod.get_store()
+
+    def mirrored_card(card: dict) -> dict:
+        if card["kind"] == "fact_suggestion":
+            return {key: card[key] for key in ("id", "kind", "status", "created", "title")}
+        return card
+
+    def on_notification(card: dict) -> None:
+        if household_enabled():
+            # Cards carry no owner yet; until every producer supports
+            # ownership, household mode keeps them out of the integration.
+            return
+        event = {"type": "notification_created", "card": mirrored_card(card), "unread": notification_store.unread_count()}
+        with subscribers_lock:
+            dead = []
+            for subscriber in subscribers:
+                try:
+                    subscriber.put_nowait(event)
+                except queue.Full:
+                    dead.append(subscriber)
+                except Exception:
+                    dead.append(subscriber)
+            for subscriber in dead:
+                subscribers.remove(subscriber)
+
+    notification_store.set_integration_listener(on_notification)
 
     context.on_attach(lambda assistant: assistant.register_turn_listener(on_turn))
 
@@ -154,11 +191,12 @@ def create_integration_app(context: AppContext) -> FastAPI:
                     "mic_enabled": context.assistant.audio_capture.mic_globally_enabled,
                     "last_utterance": last_utterance,
                     "last_response": last_response,
-                    "thinking_job": context.assistant.active_thinking_task(),
+                    "thinking_job": context.assistant.active_thinking_task(skip_private=True),
                     "conversation_owner_id": context.assistant.conversation_owner_id,
                     "satellites": [
                         {"id": sid, "device_id": sat.device_id, "label": sat.label,
-                         "muted": sat.user_muted, "conversation_mode": sat.conversation_mode}
+                         "muted": sat.user_muted, "conversation_mode": sat.conversation_mode,
+                         "recognise_speakers": sat.recognise_speakers}
                         for sid, sat in list(context.assistant.satellites.items())
                         if sid != "dashboard-text"
                     ],
@@ -180,6 +218,20 @@ def create_integration_app(context: AppContext) -> FastAPI:
     def chat(req: _TextRequest) -> dict:
         require_ready()
         return {"answer": context.assistant.handle_text_turn(req.text)}
+
+    @app.get("/notifications")
+    def list_notifications() -> JSONResponse:
+        """The notification inbox, for HA automations and dashboards.
+
+        Read-only: acting on a card stays on the dashboard/voice paths, which
+        require an explicit user decision.
+        """
+        if household_enabled():
+            # Cards can originate from one person's private conversation and
+            # carry no owner yet; suppress until the producers do.
+            return JSONResponse({"cards": [], "unread": 0})
+        cards, unread = notification_store.list_cards()
+        return JSONResponse({"cards": [mirrored_card(card) for card in cards], "unread": unread})
 
     @app.post("/mic")
     def mic(req: _MicRequest) -> dict:
@@ -245,15 +297,24 @@ def create_integration_app(context: AppContext) -> FastAPI:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         return {"job_id": job["id"], "status": job["status"]}
 
+    def _private_job(job_id: str) -> bool:
+        """True when the job belongs to a profile and must stay off this API."""
+        jobs = getattr(context.assistant, "thinking_jobs", None) if context.assistant else None
+        return bool(jobs and jobs.owner_of(job_id))
+
     @app.get("/thinking/{job_id}")
-    def thinking_status(job_id: str) -> dict:
+    def thinking_status(job_id: str) -> JSONResponse:
+        if _private_job(job_id):
+            raise HTTPException(status_code=404, detail="thinking job not found")
         job = thinking_assistant().thinking_task_status(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="thinking job not found")
-        return job
+        return JSONResponse(job)
 
     @app.post("/thinking/{job_id}/cancel")
     def cancel_thinking(job_id: str) -> dict:
+        if _private_job(job_id):
+            raise HTTPException(status_code=404, detail="thinking job not found")
         if not thinking_assistant().cancel_thinking_task(job_id):
             raise HTTPException(status_code=404, detail="thinking job cannot be cancelled")
         return {"ok": True}

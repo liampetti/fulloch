@@ -311,7 +311,10 @@ body {
   border-right: 1px solid var(--border);
 }
 .sidebar > :not(.history-list) { flex-shrink: 0; }
-.side-tools { position: relative; display: flex; justify-content: space-between; margin: 0 2px 12px; }
+.side-tools { position: relative; display: flex; justify-content: space-between; gap: 6px; margin: 0 2px 12px; }
+/* Music re-open button sits beside the search icon on the right, but only
+   while the now-playing bar is dismissed with music still active. */
+#music-toggle { margin-left: auto; }
 .side-icon {
   display: grid;
   place-items: center;
@@ -429,6 +432,29 @@ body {
   .sidebar.open { visibility: visible; transform: none; }
   .sidebar-scrim.open { display: block; position: fixed; z-index: 4; inset: 0; background: #18332866; }
   .menu-toggle { display: grid; }
+  /* Old and short screens: tighten the menu's vertical rhythm so the
+     conversation history below it keeps usable space instead of a sliver. */
+  .sidebar {
+    padding-top: calc(12px + env(safe-area-inset-top));
+    padding-bottom: calc(10px + env(safe-area-inset-bottom));
+  }
+  .sidebar .side-tools { margin-bottom: 8px; }
+  .sidebar .new-chat { margin-bottom: 8px; padding: 8px 12px; }
+  .sidebar .nav-button { padding: 6px 10px; }
+  .sidebar .history-heading { padding: 10px 12px 6px; }
+  .sidebar-bottom { padding-top: 8px; }
+  /* Small screens: the menu gets at most two thirds of the viewport height
+     and scrolls inside itself, so the conversation history keeps the space
+     that is left instead of being squeezed to a sliver. The plain vh cap
+     comes first because dvh is unknown to Chrome < 108, and the history
+     list keeps its base min-height so it can never collapse to zero. */
+  .sidebar .dashboard-nav {
+    flex-shrink: 1;
+    max-height: 66vh;
+    max-height: 66dvh;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
 }
 @media (prefers-reduced-motion: reduce) { .sidebar { transition: none; } }
 
@@ -493,6 +519,9 @@ header .sub  {
   }
   header .logo { width: 62px; height: 62px; }
   header .name { font-size: 1.05rem; }
+  /* On phones the model name stays out of the header (it would squeeze the
+     chat); the green status dot opens the popover, which lists the models. */
+  #model-label { display: none; }
 }
 
 #status { position: relative; display: flex; align-items: center; flex: 0 0 auto; }
@@ -681,6 +710,7 @@ html.dark .history-delete:hover { color: #fca5a5; }
   font-size: .8rem;
 }
 .history-search-results {
+  max-height: min(48vh, 280px);
   max-height: min(48dvh, 280px);
   margin-top: 6px;
   overflow: auto;
@@ -850,6 +880,17 @@ html.dark .history-delete:hover { color: #fca5a5; }
   text-align: center;
   margin: 4px 0 0;
   line-height: 1.5;
+}
+
+.facts-capacity {
+  margin: 0 0 0.8rem;
+  padding: 10px 12px;
+  color: #b45309;
+  font-size: 0.86rem;
+  line-height: 1.5;
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(245, 158, 11, 0.38);
+  border-radius: 10px;
 }
 
 .facts-empty {
@@ -1446,6 +1487,56 @@ article.satellite-card { align-self: start; }
   border-bottom-left-radius: 5px;
 }
 
+/* Rendered Markdown inside assistant bubbles (see renderRichText). Paragraphs
+   carry their own spacing, so plain text bubbles keep the pre-wrap default. */
+.bubble p {
+  margin: 0 0 0.5em;
+}
+
+.bubble p:last-child,
+.bubble ul:last-child,
+.bubble ol:last-child,
+.bubble pre:last-child {
+  margin-bottom: 0;
+}
+
+.bubble ul,
+.bubble ol {
+  margin: 0.35em 0 0.5em;
+  padding-left: 1.4em;
+}
+
+.bubble li {
+  margin: 0.15em 0;
+}
+
+.bubble code {
+  font-family: var(--font-mono, monospace);
+  font-size: 0.85em;
+  background: var(--code-bg, rgba(127, 127, 127, 0.15));
+  border-radius: 4px;
+  padding: 0.1em 0.35em;
+}
+
+.bubble pre {
+  margin: 0.5em 0;
+  padding: 0.6em 0.8em;
+  background: var(--code-bg, rgba(127, 127, 127, 0.15));
+  border-radius: 8px;
+  overflow-x: auto;
+  white-space: pre;
+}
+
+.bubble pre code {
+  background: none;
+  padding: 0;
+}
+
+.bubble a {
+  color: var(--link, inherit);
+  text-decoration: underline;
+}
+
 .meta {
   display: flex;
   align-items: center;
@@ -1579,12 +1670,58 @@ article.satellite-card { align-self: start; }
 .media-volume { grid-column: 1 / -1; height: 4px; overflow: hidden; border-radius: 999px; background: var(--surface-2); }
 .media-volume span { display: block; height: 100%; border-radius: inherit; background: var(--primary); }
 .media-controls { grid-column: 1 / -1; display: flex; justify-content: center; gap: 8px; }
-.media-controls button { display: grid; width: 35px; height: 30px; padding: 0; place-items: center; border: 1px solid var(--border); border-radius: 999px; color: var(--text-muted); background: var(--surface-2); cursor: pointer; }
-.media-controls button.primary { width: 42px; color: #fff; border-color: var(--primary); background: var(--primary); }
-.media-controls button:hover { color: var(--text); border-color: var(--primary); }
-.media-controls button.primary:hover { color: #fff; }
-.media-controls button:disabled { opacity: .5; cursor: wait; }
-.media-controls svg { width: 17px; height: 17px; fill: currentColor; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; }
+#now-playing {
+  position: relative; container: player / inline-size;
+  flex: none; max-height: 36dvh; overflow: auto;
+  background: var(--surface); border-bottom: 1px solid var(--border);
+}
+.music-bar { width: min(760px, 100%); padding: 10px 24px; margin: auto; font-size: .82rem; }
+.music-line, .music-info, .music-progress, .music-controls, .music-move, .music-tools, .music-tools label,
+.music-item { display: flex; align-items: center; gap: 8px; }
+.music-info { flex: 1; min-width: 0; gap: 12px; }
+.music-minimize { position: absolute; top: 8px; right: max(12px, env(safe-area-inset-right)); }
+.music-bar .media-artwork { width: 48px; height: 48px; flex: none; font-size: 1.4rem; }
+.music-line .media-copy, .music-item .media-copy { flex: 1; }
+.music-bar select, .music-card select {
+  min-width: 0; max-width: 50%; text-overflow: ellipsis;
+  border-radius: 10px; border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text); padding: 6px 10px; cursor: pointer; font: inherit; min-height: 32px;
+}
+.music-info select { max-width: 36%; }
+.music-tools { gap: 20px; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.music-tools:has(> :not([hidden])) { margin-top: 8px; }
+.music-progress { flex: 1; min-width: 0; white-space: nowrap; }
+.music-progress progress { height: 6px; flex: 1; min-width: 0; accent-color: var(--primary); }
+.music-tools label { margin-left: auto; font-size: .76rem; }
+.music-tools input { width: clamp(64px, 20cqi, 120px); accent-color: var(--primary); }
+.music-tools output { min-width: 4ch; }
+.music-bar button svg, .media-controls svg, .music-tools svg {
+  width: 20px; height: 20px; fill: none; stroke: currentColor;
+  stroke-width: 2; stroke-linecap: round; stroke-linejoin: round;
+}
+.music-move, .music-queue, .music-bar [role=status]:not(:empty), .music-card [role=status]:not(:empty) {
+  margin-top: 8px; overflow-wrap: anywhere; color: var(--text-muted);
+}
+.music-card { padding: 12px; font-size: .83rem; }
+.music-item { border-top: 1px solid var(--border); margin-top: 8px; padding-top: 8px; }
+.music-item img { width: 44px; height: 44px; border-radius: 7px; object-fit: cover; }
+.music-card label { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+/* The sidebar changes the player's available width independently of the viewport. */
+@container player (max-width: 840px) {
+  .music-line { padding-right: calc(46px + env(safe-area-inset-right)); }
+}
+@container player (max-width: 660px) {
+  .music-bar { padding: 8px 12px; }
+  .music-line { flex-direction: column; align-items: stretch; padding-right: 0; }
+  .music-info { padding-right: calc(46px + env(safe-area-inset-right)); gap: 8px; }
+  .music-info select { padding-inline: 5px; }
+  .music-controls { justify-content: center; flex-wrap: wrap; }
+  .music-tools { gap: 12px; }
+  .music-tools label { gap: 4px; }
+}
+@media (max-width: 640px) {
+  .music-item { gap: 5px; }
+}
 
 .calendar-card { padding: 13px; }
 .calendar-heading { display: grid; grid-template-columns: 26px minmax(0, 1fr) auto; align-items: center; gap: 7px; margin-bottom: 9px; font-family: var(--font-display); }
@@ -2013,22 +2150,43 @@ textarea::placeholder { color: var(--text-muted); }
   border-radius: 999px;
 }
 
-button.send {
+/* Composer and music actions share the same sizing and interaction states. */
+button.send, button.satellite, :is(.music-bar, .music-card, .media-controls) button {
   flex-shrink: 0;
   width: 42px;
   height: 42px;
+  padding: 0;
   border-radius: 50%;
   border: 0;
-  background: var(--primary);
-  color: white;
+  background: var(--surface-2);
+  color: var(--text-muted);
   cursor: pointer;
   display: grid;
   place-items: center;
-  transition: background 0.15s, transform 0.1s, opacity 0.15s;
+  transition: background 0.15s, color 0.15s, transform 0.1s, opacity 0.15s;
 }
-button.send:hover  { background: var(--primary-press); }
-button.send:active { transform: scale(0.94); }
-button.send:disabled { opacity: 0.45; cursor: wait; box-shadow: none; }
+button.satellite:hover, :is(.music-bar, .music-card, .media-controls) button:enabled:hover {
+  color: var(--accent-text);
+}
+button.send, :is(.music-bar, .music-card, .media-controls) button.primary {
+  background: var(--primary);
+  color: white;
+}
+button.send:hover, :is(.music-bar, .music-card, .media-controls) button.primary:enabled:hover {
+  background: var(--primary-press);
+  color: white;
+}
+button.send:active, button.satellite:active, :is(.music-bar, .music-card, .media-controls) button:enabled:active {
+  transform: scale(0.94);
+}
+button.send:disabled, :is(.music-bar, .music-card, .media-controls) button:disabled,
+#now-playing[aria-busy=true] button[data-action] {
+  opacity: 0.45; cursor: wait; box-shadow: none;
+}
+.music-card button, .music-move button {
+  width: auto; height: 34px; padding: 0 12px; border-radius: 999px;
+  font: inherit; font-weight: 600;
+}
 
 button.send svg {
   width: 20px;
@@ -2043,21 +2201,8 @@ button.send.stop { background: #ef4444; box-shadow: 0 2px 8px rgba(239, 68, 68, 
 button.send.stop:hover { background: #dc2626; }
 button.send.stop svg { transform: none; }
 
-button.satellite {
-  width: 42px;
-  height: 42px;
-  display: grid;
-  place-items: center;
-  padding: 0;
-  border: 0;
-  border-radius: 50%;
-  background: var(--surface-2);
-  color: var(--text-muted);
-  cursor: pointer;
-}
 button.satellite svg { width: 20px; height: 20px; fill: currentColor; }
-button.satellite:hover { color: var(--accent-text); }
-button.satellite[aria-pressed="true"] {
+button.satellite[aria-pressed="true"], .music-controls button:is([aria-pressed="true"], [aria-expanded="true"]) {
   background: var(--sidebar-highlight);
   color: var(--accent-text);
   box-shadow: inset 0 0 0 2px var(--primary);
@@ -2069,6 +2214,369 @@ button.satellite[aria-pressed="true"] .voice-waveform { display: none; }
   footer { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
   #form { gap: 5px; }
   #input { padding-inline: 12px; }
-  button.send, button.satellite { width: 38px; height: 38px; }
-  button.send svg, button.satellite svg { width: 18px; height: 18px; }
+  button.send, button.satellite, .music-controls button, button.music-minimize, .media-controls button {
+    width: 38px; height: 38px;
+  }
+  button.send svg, button.satellite svg, .music-bar button svg, .media-controls svg { width: 18px; height: 18px; }
+  .music-card button { padding: 0 8px; }
 }
+
+/* ---- Insights (notification cards) ---------------------------------- */
+.nav-badge {
+  margin-left: auto;
+  min-width: 1.25rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--primary);
+  color: #fff;
+  font-size: .68rem;
+  font-weight: 700;
+  text-align: center;
+}
+.notifications-view { max-width: 46rem; }
+#proactive-panel { margin-bottom: .8rem; }
+#proactive-panel .notification-head { flex-wrap: wrap; }
+#proactive-settings { margin-left: auto; color: var(--accent-text); font-size: .85rem; }
+#proactive-state::before { content: "●"; margin-right: .3rem; color: var(--text-muted); }
+#proactive-state[data-state="Active"]::before { color: #22a367; }
+#proactive-state[data-state="Waiting"]::before { color: #d99516; }
+#proactive-panel dl {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(14rem, 100%), 1fr));
+  gap: .7rem; font-size: .86rem; margin: .9rem 0;
+}
+#proactive-panel dt { color: var(--text-muted); font-size: .78rem; }
+#proactive-panel dd { margin: .15rem 0 0; font-weight: 600; }
+#proactive-runs { margin: .6rem 0; font-size: .82rem; }
+#proactive-runs summary { cursor: pointer; color: var(--text-muted); }
+#proactive-runs-list { margin: .4rem 0 0; padding-left: 1.2rem; display: grid; gap: .35rem; }
+#proactive-runs-list li { overflow-wrap: anywhere; }
+#proactive-runs-list span { display: block; color: var(--text-muted); }
+#saved-checks {
+  background: none; padding: 0; border: 0; font: inherit; color: var(--accent-text);
+  cursor: pointer; text-decoration: underline; text-underline-offset: .15rem;
+}
+#following-close { margin-left: auto; }
+#following section { margin-top: .7rem; overflow-wrap: anywhere; }
+#following button + button { margin-left: .35rem; }
+.insight-settings { display: grid; gap: .65rem; margin: 1rem 0; }
+.insight-settings label { display: grid; gap: .25rem; }
+.insight-settings label:has(input[type="checkbox"]) { display: block; }
+.insight-settings input:not([type="checkbox"]) {
+  color: inherit; background: var(--surface); padding: .5rem; min-width: 0;
+  border: 1px solid currentColor; border-radius: .5rem; font: inherit;
+}
+.notifications-view summary { cursor: pointer; }
+.notifications-head h1 { font-size: 1.25rem; margin: 0 0 .4rem; }
+.notifications-status {
+  margin: 0 0 .6rem;
+  padding: .45rem .7rem;
+  border: 1px solid var(--border);
+  border-radius: .6rem;
+  background: var(--sidebar-highlight);
+  color: var(--accent-text);
+  font-size: .8rem;
+}
+.notifications-list { display: flex; flex-direction: column; gap: .75rem; }
+.notification-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: .8rem;
+  padding: .9rem 1rem;
+  box-shadow: var(--shadow-sm);
+}
+.notification-card[data-status="seen"] { opacity: .72; }
+.notification-card[data-status="done"] { border-color: var(--primary); }
+.notification-head { display: flex; align-items: center; gap: .5rem; margin-bottom: .4rem; }
+.notification-kind {
+  padding: .15rem .55rem;
+  border-radius: 999px;
+  background: var(--sidebar-highlight);
+  color: var(--accent-text);
+  font-size: .66rem;
+  font-weight: 700;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+.notification-done { background: var(--primary); color: #fff; }
+.notification-time { margin-left: auto; color: var(--text-muted); font-size: .74rem; }
+.notification-title { display: block; font-size: .98rem; margin-bottom: .3rem; }
+.notification-body { margin: 0 0 .5rem; font-size: .86rem; white-space: pre-wrap; }
+.notification-evidence { margin-bottom: .5rem; font-size: .8rem; }
+.notification-evidence summary { cursor: pointer; color: var(--text-muted); }
+.notification-evidence ul { margin: .4rem 0 0; padding-left: 1.1rem; color: var(--text-muted); }
+.notification-evidence li { margin-bottom: .25rem; }
+.notification-actions { display: flex; flex-wrap: wrap; gap: .45rem; }
+.notification-confirm {
+  margin-top: .6rem;
+  padding-top: .6rem;
+  border-top: 1px dashed var(--border);
+}
+.notification-confirm p { margin: 0 0 .45rem; font-size: .84rem; }
+.notification-confirm input { display: block; width: 100%; box-sizing: border-box; margin-bottom: .6rem; }
+.notification-confirm pre {
+  max-height: 14rem;
+  overflow: auto;
+  margin: 0 0 .5rem;
+  padding: .6rem;
+  border-radius: .5rem;
+  background: var(--surface-2);
+  font-family: var(--font-mono);
+  font-size: .72rem;
+  white-space: pre-wrap;
+}
+.notification-empty { color: var(--text-muted); font-size: .86rem; }
+
+/* ---------------------------------------------------------------------
+   Household profiles: header button, dropdown panel, login/menu forms and
+   the voice enrollment wizard (16 kHz worklet recordings).
+   --------------------------------------------------------------------- */
+.profile-btn {
+  margin-left: auto;
+}
+.profile-btn[hidden] { display: none; }
+
+.profile-panel {
+  position: fixed;
+  top: 3.6rem;
+  right: 1rem;
+  z-index: 60;
+  width: min(24rem, calc(100vw - 2rem));
+  max-height: calc(100vh - 5rem);
+  overflow-y: auto;
+  padding: .9rem;
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  background: var(--surface);
+  box-shadow: var(--shadow-md);
+}
+.profile-panel[hidden] { display: none; }
+
+.profile-panel h3 {
+  margin: 0 0 .6rem;
+  font-family: var(--font-display);
+  font-size: 1rem;
+}
+.profile-panel label {
+  display: block;
+  margin: .55rem 0 .2rem;
+  font-size: .78rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+.profile-panel input,
+.profile-panel select {
+  width: 100%;
+  padding: .45rem .6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: .88rem;
+}
+.profile-panel button {
+  margin-top: .5rem;
+  padding: .45rem .9rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: .84rem;
+  cursor: pointer;
+}
+.profile-panel button:hover:not(:disabled) { background: var(--sidebar-highlight); }
+.profile-panel button:disabled { opacity: .5; cursor: default; }
+.profile-panel button.primary {
+  background: var(--primary);
+  border-color: var(--primary);
+  color: #fff;
+}
+.profile-panel button.primary:hover:not(:disabled) { background: var(--primary-press); }
+.profile-panel .error {
+  margin: .5rem 0 0;
+  color: #b91c1c;
+  font-size: .8rem;
+}
+.profile-panel .error[hidden] { display: none; }
+.profile-panel details { margin-top: .6rem; font-size: .82rem; }
+.profile-panel details summary { cursor: pointer; color: var(--text-muted); }
+.profile-panel ol { margin: .4rem 0 .6rem; padding-left: 1.2rem; font-size: .82rem; }
+.profile-panel ol li { margin-bottom: .3rem; }
+
+.profile-menu { display: flex; flex-direction: column; gap: .1rem; }
+.profile-menu h3 { margin-bottom: .4rem; }
+
+/* Shared-mic Voice ID consent (household Phase 5) */
+.profile-consent {
+  display: flex;
+  align-items: flex-start;
+  gap: .5rem;
+  margin: .5rem 0 .15rem;
+  font-size: .85rem;
+  cursor: pointer;
+}
+.profile-consent input[type="checkbox"] { margin-top: .15rem; flex: none; }
+.profile-consent-hint {
+  margin: 0 0 .5rem;
+  font-size: .76rem;
+  line-height: 1.35;
+  color: var(--text-muted);
+}
+
+/* ---- Voice ID wizard (household Phase 4) ---- */
+
+.voice-wizard p { margin: .3rem 0 .6rem; font-size: .82rem; color: var(--text-muted); }
+.voice-wizard .voice-prompt {
+  margin: .5rem 0 .7rem;
+  font-family: var(--font-display);
+  font-size: .95rem;
+  color: var(--text);
+}
+.voice-wizard .voice-hint { font-size: .78rem; }
+.voice-wizard .voice-status { margin-top: .5rem; font-size: .82rem; color: var(--accent-text); min-height: 1.2em; }
+.voice-wizard .voice-status.error { color: #b91c1c; }
+.voice-wizard .voice-status[hidden] { display: none; }
+
+.voice-progress {
+  display: flex;
+  gap: .35rem;
+  list-style: none;
+  margin: .3rem 0 .5rem;
+  padding: 0;
+}
+.voice-progress li {
+  width: 1.5rem;
+  height: 1.5rem;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: 50%;
+  font-size: .72rem;
+  color: var(--text-muted);
+}
+.voice-progress li.done { background: var(--primary); border-color: var(--primary); color: #fff; }
+.voice-progress li.current { border-color: var(--primary); color: var(--primary); font-weight: 700; }
+
+.voice-meter {
+  height: .45rem;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  overflow: hidden;
+  margin: .3rem 0 .5rem;
+}
+.voice-meter-fill {
+  height: 100%;
+  width: 0%;
+  border-radius: 999px;
+  background: var(--primary);
+  transition: width .12s linear;
+}
+.voice-wizard audio { width: 100%; margin: .4rem 0; }
+
+/* ---- Facts import dialog (household Phase 2) ---- */
+#facts-import-open {
+  flex-shrink: 0;
+  padding: 0 14px;
+  border-radius: 22px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.9rem;
+  cursor: pointer;
+}
+#facts-import-open:hover { background: var(--sidebar-highlight); }
+
+.facts-import {
+  width: min(34rem, calc(100vw - 2rem));
+  border: 1px solid var(--glass-border);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  padding: 1.1rem 1.2rem;
+}
+.facts-import::backdrop { background: rgba(0, 0, 0, 0.45); }
+.facts-import h2 { margin: 0 0 .5rem; font-family: var(--font-display); font-size: 1.05rem; }
+.facts-import p { font-size: .84rem; color: var(--text-muted); }
+#facts-import-text {
+  width: 100%;
+  margin: .4rem 0;
+  padding: .55rem .7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: .85rem;
+  resize: vertical;
+}
+.facts-import-actions { display: flex; gap: .5rem; margin-top: .6rem; }
+.facts-import-actions button {
+  padding: .45rem .9rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: .84rem;
+  cursor: pointer;
+}
+.facts-import-actions button:hover:not(:disabled) { background: var(--sidebar-highlight); }
+.facts-import-actions button:disabled { opacity: .5; cursor: default; }
+.facts-import-actions button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.facts-import-actions button.primary:hover:not(:disabled) { background: var(--primary-press); }
+#facts-import-summary { font-weight: 600; color: var(--text); }
+#facts-import-list {
+  display: flex;
+  flex-direction: column;
+  gap: .3rem;
+  max-height: 16rem;
+  overflow-y: auto;
+  margin: .5rem 0;
+}
+.facts-import-row {
+  display: flex;
+  align-items: baseline;
+  gap: .5rem;
+  font-size: .84rem;
+  padding: .3rem .45rem;
+  border-radius: 6px;
+  background: var(--surface-2);
+  cursor: pointer;
+}
+.facts-import-row:hover { background: var(--sidebar-highlight); }
+.facts-import-row input { flex-shrink: 0; }
+.facts-import-date { flex-shrink: 0; font-size: .74rem; color: var(--text-muted); font-variant-numeric: tabular-nums; }
+.facts-import-row.dupe { opacity: .65; }
+.facts-import-row.dupe em { font-size: .72rem; color: var(--text-muted); font-style: normal; }
+.facts-import-invalid { font-size: .78rem; color: #b45309; }
+#facts-import-message { min-height: 1.2em; font-size: .8rem; color: #b91c1c; }
+
+/* ---- Operator vault management rows ---- */
+.vault-row {
+  margin: .7rem 0;
+  padding: .6rem .7rem;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+}
+.vault-row-head { display: flex; flex-direction: column; gap: .15rem; margin-bottom: .3rem; }
+.vault-current { font-size: .76rem; color: var(--text-muted); word-break: break-all; }
+.vault-row-actions { display: flex; gap: .4rem; margin-top: .4rem; }
+.vault-row-actions button {
+  padding: .35rem .7rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--text);
+  font: inherit;
+  font-size: .78rem;
+  cursor: pointer;
+}
+.vault-row-actions button:hover:not(:disabled) { background: var(--sidebar-highlight); }
+.vault-row-actions button.primary { background: var(--primary); border-color: var(--primary); color: #fff; }
+.vault-row-status { margin: .35rem 0 0; font-size: .76rem; color: var(--text-muted); }
+.error-text { color: #b91c1c !important; }

@@ -38,7 +38,9 @@
   <symbol id="i-browser" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 9h20M6 6.5h.1m3 0h.1"/></symbol>
   <symbol id="i-headless" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 4.5 4.5"/></symbol>
+  <symbol id="i-music" viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></symbol>
   <symbol id="i-sidebar" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+  <symbol id="i-insights" viewBox="0 0 24 24"><path d="M9 18h6M10 21h4M12 3a6 6 0 0 1 4 10.5c-.7.6-1 1.5-1 2.5h-6c0-1-.3-1.9-1-2.5A6 6 0 0 1 12 3z"/></symbol>
   <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v5m4-5v5"/></symbol>
 </svg>
 <div class="app">
@@ -46,6 +48,7 @@
   <aside id="sidebar" class="sidebar" aria-label="Main navigation">
     <div class="side-tools">
       <button id="sidebar-collapse" class="side-icon" type="button" aria-label="Close sidebar" title="Close sidebar" aria-controls="sidebar"><svg aria-hidden="true"><use href="#i-sidebar"/></svg></button>
+      <button id="music-toggle" class="side-icon" type="button" aria-label="Show now playing" aria-controls="now-playing" title="Show now playing" hidden><svg aria-hidden="true"><use href="#i-music"/></svg></button>
       <button id="search-toggle" class="side-icon" type="button" aria-label="Search conversations" title="Search conversations" aria-expanded="false" aria-controls="history-search-panel"><svg aria-hidden="true"><use href="#i-search"/></svg></button>
       <div id="history-search-panel" class="history-search-panel" hidden>
         <form id="history-search-form" role="search" aria-label="Conversations">
@@ -63,8 +66,9 @@
     <p id="sidebar-status" class="history-status" role="status"></p>
     <nav class="dashboard-nav" aria-label="Dashboard">
       <button class="nav-button active" type="button" data-view="chat" aria-controls="chat" aria-current="page"><svg aria-hidden="true"><use href="#i-chat"/></svg>Chat</button>
+      <button class="nav-button" type="button" data-view="notifications" aria-controls="notifications"><svg aria-hidden="true"><use href="#i-insights"/></svg>Insights<span id="notifications-badge" class="nav-badge" hidden></span></button>
       <button class="nav-button" id="learn-button" type="button" aria-haspopup="dialog" aria-controls="learn-setup" hidden><svg aria-hidden="true"><use href="#i-learn"/></svg>Learn</button>
-      <button class="nav-button" type="button" data-view="facts" aria-controls="facts"><svg aria-hidden="true"><use href="#i-facts"/></svg>Facts</button>
+      <button class="nav-button" type="button" data-view="facts" aria-controls="facts"><svg aria-hidden="true"><use href="#i-facts"/></svg>Facts<span id="facts-badge" class="nav-badge" hidden></span></button>
       <button class="nav-button" type="button" data-view="entities" aria-controls="entities"><svg aria-hidden="true"><use href="#i-entities"/></svg>Entities</button>
       <button class="nav-button" type="button" data-view="obsidian" aria-controls="obsidian"><svg aria-hidden="true"><use href="#i-docs"/></svg>Documents<span id="obs-edit-alert" hidden aria-label="Obsidian edit/delete mode active" title="Obsidian edit/delete mode active"></span></button>
       <button class="nav-button" type="button" data-view="satellites" aria-controls="satellites"><svg aria-hidden="true"><use href="#i-sat"/></svg>Satellites</button>
@@ -91,6 +95,10 @@
       <div class="name" id="brand-name">Fulloch</div>
       <div class="sub" id="brand-sub">fully-local home assistant</div>
     </div>
+    <button id="profile-btn" class="side-icon profile-btn" type="button" aria-haspopup="dialog"
+            aria-controls="profile-panel" title="Profiles" aria-label="Profiles" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.34 0-10 1.67-10 5v3h20v-3c0-3.33-6.66-5-10-5z"/></svg>
+    </button>
     <div id="status" role="status" title="Connecting">
       <button id="model-status" type="button" aria-haspopup="true" aria-expanded="false"
               aria-label="Model status" title="Click for model status">
@@ -101,6 +109,8 @@
       <div id="model-popover" aria-label="Model status" hidden></div>
     </div>
   </header>
+
+  <div id="profile-panel" class="profile-panel" role="dialog" aria-label="Profiles" hidden></div>
 
   <div id="busy-banner" class="busy-banner" role="status" hidden>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm1 11h-2V7h2v6zm0 4h-2v-2h2v2z"/></svg>
@@ -115,7 +125,7 @@
       <strong id="thinking-job-task"></strong>
       <span id="thinking-job-stage"></span>
       <span id="thinking-job-outcome" aria-live="off" hidden></span>
-      <a id="thinking-job-report" hidden>Open saved report</a>
+      <a id="thinking-job-report" target="_blank" rel="noopener noreferrer" hidden>Open saved report</a>
       <details id="thinking-job-details">
         <summary>Details</summary>
         <pre id="thinking-job-diagnostics"></pre>
@@ -125,6 +135,7 @@
   </section>
   </div>
 
+  <section id="now-playing" aria-label="Now playing" hidden></section>
   <main>
     <section id="chat" class="view" aria-labelledby="chat-title">
       <div class="chat-inner">
@@ -165,10 +176,56 @@
       </div>
     </section>
 
+    <section id="notifications" class="view notifications-view" hidden>
+      <div class="notifications-head">
+        <h1>Insights</h1>
+        <p id="notifications-status" class="notifications-status" role="status" hidden></p>
+      </div>
+      <section id="proactive-panel" class="notification-card" aria-label="Proactive Learning" hidden>
+        <div class="notification-head">
+          <strong>Proactive Learning</strong>
+          <span id="proactive-state" class="notification-kind" role="status"></span>
+          <a id="proactive-settings" href="/setup?section=proactive">Settings</a>
+        </div>
+        <p id="proactive-reason" class="notification-body"></p>
+        <dl>
+          <div><dt>Last investigation</dt><dd id="proactive-last"></dd></div>
+          <div><dt>Next scheduled attempt</dt><dd id="proactive-next"></dd></div>
+          <div><dt>Shared runs today</dt><dd id="proactive-budget"></dd></div>
+          <div><dt><button type="button" id="saved-checks" aria-haspopup="dialog">Saved checks</button></dt>
+            <dd id="proactive-saved"></dd></div>
+        </dl>
+        <details id="proactive-runs">
+          <summary>Recent runs</summary>
+          <ul id="proactive-runs-list" class="proactive-runs-list"></ul>
+        </details>
+        <button type="button" class="satellite-action" id="proactive-run" disabled>Run investigation now</button>
+      </section>
+      <div id="notifications-list" class="notifications-list" aria-live="polite"></div>
+      <dialog class="facts-import" id="following" aria-labelledby="following-title">
+        <div class="notification-head">
+          <h2 id="following-title">Saved checks</h2>
+          <button type="button" class="satellite-action quiet" id="following-close">Close</button>
+        </div>
+        <p id="following-status" class="facts-hint"></p>
+        <form id="following-form" class="insight-settings">
+          <label>What should Fulloch check daily?<input name="question" required minlength="3" maxlength="250" placeholder="Has the heating been running overnight?"></label>
+          <label hidden><input type="checkbox" name="external"> Search the web with SearXNG</label>
+          <div><button class="satellite-action">Save check</button></div>
+        </form>
+        <p id="following-error" role="alert"></p>
+        <div id="following-items"></div>
+        <div id="saved-routines"></div>
+        <div id="saved-preferences"></div>
+      </dialog>
+    </section>
+
     <section id="facts" class="view" hidden>
+      <p id="facts-capacity" class="facts-capacity" role="status" hidden></p>
       <form id="facts-form" autocomplete="off">
         <input id="fact-input" type="text" placeholder="Add a long-term fact…" maxlength="500">
         <button class="add-fact" id="add-fact" type="submit">Add</button>
+        <button class="quiet" id="facts-import-open" type="button" aria-haspopup="dialog">Import…</button>
       </form>
       <div id="facts-list" class="facts-list"></div>
       <p class="facts-hint">Personal facts Fulloch carries between sessions, stored in <code id="facts-path">fulloch_facts.md</code>.</p>
@@ -287,6 +344,30 @@
     </form>
     <progress id="sat-setup-progress" max="100" value="0" hidden></progress>
     <p id="sat-setup-message" role="status" aria-live="polite"></p>
+  </dialog>
+
+  <dialog id="facts-import" class="facts-import" aria-labelledby="facts-import-title">
+    <h2 id="facts-import-title">Import facts</h2>
+    <p>Paste the Markdown you saved earlier. One-time copy: dates and
+       <code>[until …]</code> markers are kept, duplicates are skipped, and
+       nothing already stored is overwritten.</p>
+    <form id="facts-import-form" autocomplete="off">
+      <textarea id="facts-import-text" rows="8" placeholder="- [2024-03-01] Works at Acme Corp&#10;- Prefers window seats [until 2026-06-30]" maxlength="65536"></textarea>
+      <div class="facts-import-actions">
+        <button id="facts-import-preview" type="button">Preview</button>
+        <button id="facts-import-cancel" class="quiet" type="button">Cancel</button>
+      </div>
+    </form>
+    <div id="facts-import-result" hidden>
+      <p id="facts-import-summary" role="status"></p>
+      <div id="facts-import-list"></div>
+      <p id="facts-import-invalid" class="facts-import-invalid" hidden></p>
+      <div class="facts-import-actions">
+        <button id="facts-import-confirm" class="primary" type="button" disabled>Import selected</button>
+        <button id="facts-import-cancel2" class="quiet" type="button">Cancel</button>
+      </div>
+    </div>
+    <p id="facts-import-message" role="status" aria-live="polite"></p>
   </dialog>
 
 

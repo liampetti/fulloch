@@ -114,8 +114,15 @@ responses:
   notes_daily_write_denied: {success: ["{title} 是带日期的日记，我不会写入过去的日志。"]}
   notes_append_target_missing: {success: ["找不到标题为 {title} 的现有笔记用于追加。现有笔记：{existing}。"]}
   ha_invalid_service_data: {success: ["{service} 调用的数据不是有效的 JSON。"]}
-  spotify_unconfigured: {success: ["Spotify 尚未配置。请在 data/credentials.json 中添加 spotify_client_id、spotify_client_secret 和 spotify_refresh_token。"]}
-  spotify_no_match: {success: ["找不到与 {query} 匹配的 Spotify 内容。"]}
+  music_unavailable: {success: ["Music Assistant 不可用，请检查 Home Assistant 中的集成。"]}
+  music_target: {success: ["要使用哪个音箱或音箱组？"]}
+  music_no_match: {success: ["找不到与 {query} 唯一匹配的结果。"]}
+  music_playing_artist: {success: ["正在播放 {name}。"]}
+  music_sent: {success: ["请求已发送，但无法确认播放。"]}
+  music_idle: {success: ["当前没有播放音乐。"]}
+  music_no_queue: {success: ["没有活动播放队列。"]}
+  music_queue: {success: ["共 {count} 项。当前：{current}。下一首：{following}。"]}
+  music_transfer: {success: ["已将队列发送到 {target}。"]}
   busy_phrase: {success: ["我此刻正在另一个房间帮忙。"]}
   notes_search_result_item: {success: ["在 '{title}' 中：{snippet}"]}
   notes_search_results: {success: ["在用户的笔记中找到 {count} 条与 '{query}' 的可能匹配（按关键词或主题匹配，因此部分可能并不包含 '{query}' 字样）。{items}。"]}
@@ -226,6 +233,7 @@ responses:
   agent_live_lookup_unavailable: {success: ["我无法用现有工具核实这些信息。"]}
   agent_sports_score_unverified: {success: ["我无法核实这个比分。如需最新结果，请查看联赛官方比分板或球队的比赛中心。"]}
   agent_no_progress: {success: ["经过一次纠正后我仍无法取得进展，当前计划重复执行却没有产生新结果。"]}
+  agent_search_exhausted: {success: ["我搜索并细化了查询，但来源没有给出可靠的答案。以下是我找到的内容："]}
   agent_failed: {success: ["抱歉，我没能完成这项任务。"]}
   agent_research_unavailable: {success: ["背景研究目前不可用，我还没有排队进行调查。"]}
   research_request_clarification: {success: ["您想要一份背景研究报告吗？如果是，请告诉我您希望我调查什么。"]}
@@ -420,14 +428,11 @@ responses:
   calc_days_between: {success: ["这两个日期之间相隔 {count} 个 {unit}。"]}
   calc_date_of: {success: ["那一天是 {date}。"]}
   calc_conversion: {success: ["{source} 等于 {result}。"]}
-  spotify_playing_music: {success: ["正在 Spotify 播放音乐"]}
   sing_song_as_lyrics: {success: ["我可以给你唱一小段歌：月亮升起，街道寂静，星星在山丘上跳舞。所以跟着哼唱，让旋律静静流淌。"]}
-  spotify_playing_playlist: {success: ["正在播放你的播放列表“{name}”"]}
-  spotify_playing_artist: {success: ["正在 Spotify 上播放 {name}"]}
-  spotify_playing_track: {success: ["正在播放 {artist} 的 {name}"]}
-  spotify_missing_query: {success: ["请提供歌手和歌曲、播放列表名称，或搜索查询"]}
-  spotify_play_failed: {success: ["无法在 Spotify 上播放你的请求"]}
-  spotify_shuffle_failed: {success: ["无法开启随机播放。"]}
+  music_playing_track: {success: ["正在播放 {artist} 的 {name}"]}
+  music_playing_closest: {success: ["正在播放 {name} — 最接近您请求的匹配。"]}
+  music_missing_query: {success: ["请提供歌手和歌曲、播放列表名称，或搜索查询"]}
+  music_shuffle_failed: {success: ["无法开启随机播放。"]}
   obsidian_insert_empty: {success: ["你想让我插入什么？"]}
   obsidian_disabled: {success: ["出于安全考虑，仪表板中已禁用 Obsidian 编辑功能。"]}
   obsidian_insert_disconnected: {success: ["Obsidian 未连接，我无法在其光标处插入文本。"]}
@@ -549,11 +554,6 @@ responses:
   media_previous: {success: ["{target} 上一首"]}
   media_muted: {success: ["{target} 静音"]}
   media_unmuted: {success: ["{target} 取消静音"]}
-  spotify_paused: {success: ["Spotify 已暂停"]}
-  spotify_resumed: {success: ["Spotify 已继续播放"]}
-  spotify_skipped: {success: ["在 Spotify 中跳过到下一首曲目"]}
-  spotify_previous: {success: ["在 Spotify 中返回上一首曲目"]}
-  spotify_no_device: {success: ["无法控制 Spotify——未找到正在使用的设备。"]}
   media_no_pause: {success: ["我不知道该在哪个播放器上暂停。"]}
   media_no_resume: {success: ["我不知道该在哪个播放器上继续播放。"]}
   media_no_skip: {success: ["我不知道该在哪个播放器上快进。"]}
@@ -603,3 +603,5 @@ responses:
   light_on: {success: ["已发送打开灯光的指令。"]}
   light_off: {success: ["已发送关闭灯光的指令。"]}
   operation_failed: {error: ["抱歉，我无法完成该操作。"]}
+  proactive_announcement_single: {success: ["你有一条新的发现——要我读给你听，还是你自己在应用里看？"]}
+  proactive_announcement_many: {success: ["你有 {count} 条新的发现——要我读给你听，还是你自己在应用里看？"]}

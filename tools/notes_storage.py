@@ -52,7 +52,7 @@ def find_note(query: str) -> Path | None:
     if not query:
         return None
     slug = slugify(query)
-    candidates = list(iter_notes())
+    candidates = [path for path in iter_notes() if path.name != f"{FACTS_NOTE}.md"]
     for path in candidates:
         if path.stem.lower() == slug:
             return path
@@ -93,6 +93,19 @@ def write_atomic(path: Path, content: str, *, prefix: str) -> None:
 
 def facts_path() -> Path:
     return notes_root.get_notes_root() / f"{FACTS_NOTE}.md"
+
+
+def append_fact(text: str, stamp: str, *, check=None) -> Path:
+    """Serialize with dashboard edits, including any final duplicate check."""
+    path = facts_path()
+    with _FACTS_LOCK:
+        content = read_markdown(path) if path.exists() else "# Long-term facts\n\n"
+        if check is not None:
+            check([match[2] for line in content.splitlines() if (match := _FACT_LINE_RE.match(line.strip()))])
+        if not content.endswith("\n"):
+            content += "\n"
+        write_atomic(path, content + f"- [{stamp}] {text}\n", prefix=".facts-")
+    return path
 
 
 def list_facts() -> list[dict]:
@@ -139,6 +152,113 @@ def edit_fact(index: int, text: str | None, *, after_write: Callable[[Path], Non
                     after_write(path)
                     return True
     return False
+
+
+# ---------------------------------------------------------------------------
+# Fact import — one-time copy of previously collected facts (household Phase 2).
+#
+# Accepts bounded UTF-8 Markdown, parses `- [YYYY-MM-DD] text` lines (dates and
+# trailing `[until …]` markers are preserved verbatim), and merges only the
+# confirmed entries atomically. The existing facts file is appended to, never
+# overwritten, so an import can't destroy facts collected by voice or chat.
+# ---------------------------------------------------------------------------
+
+IMPORT_MAX_BYTES = 64 * 1024
+IMPORT_MAX_FACTS = 500
+_IMPORT_LIST_RE = re.compile(r"^[-*]\s+(.+)$")
+_IMPORT_DATED_RE = re.compile(r"^\[(\d{4}-\d{2}-\d{2})\]\s*(.+)$")
+_IMPORT_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _fact_key(text: str) -> str:
+    """Normalization used for duplicate detection: case- and spacing-insensitive."""
+    return " ".join((text or "").split()).casefold()
+
+
+def parse_facts_markdown(markdown: str, today: str) -> dict:
+    """Parse pasted Markdown into import candidates (pure; no storage access).
+
+    Returns ``{"facts": [{"date", "text"}], "invalid": [str], "truncated": bool}``.
+
+    Blank lines and ``#`` headings are structural and ignored. ``- ``/``* ``
+    list items are fact candidates; a leading ``[YYYY-MM-DD]`` supplies the
+    date and is preserved (including any ``[until …]`` in the text). Undated
+    items get ``today``. Anything else — paragraphs, numbered lists, code —
+    is reported as invalid so the preview can show what will be skipped.
+    Duplicates within the import collapse to the first occurrence.
+    """
+    facts: list[dict] = []
+    invalid: list[str] = []
+    seen: set[str] = set()
+    truncated = False
+    lines = (markdown or "").splitlines()
+    # Bound the scan well before the fact cap so pathological input can't
+    # spin the parser; the byte cap is enforced by the route.
+    if len(lines) > IMPORT_MAX_FACTS * 4:
+        truncated = True
+        lines = lines[: IMPORT_MAX_FACTS * 4]
+    for line in lines:
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        match = _IMPORT_LIST_RE.match(stripped)
+        if not match:
+            invalid.append(stripped)
+            continue
+        body = match.group(1).strip()
+        dated = _IMPORT_DATED_RE.match(body)
+        if dated:
+            date, text = dated.group(1), dated.group(2).strip()
+        else:
+            date, text = today, body
+        if not text:
+            invalid.append(stripped)
+            continue
+        key = _fact_key(text)
+        if key in seen:
+            continue
+        if len(facts) >= IMPORT_MAX_FACTS:
+            truncated = True
+            break
+        seen.add(key)
+        facts.append({"date": date, "text": text})
+    return {"facts": facts, "invalid": invalid, "truncated": truncated}
+
+
+def merge_facts(new_facts: list[dict], *, after_write: Callable[[Path], None] | None = None) -> dict:
+    """Append confirmed facts atomically; never overwrite existing content.
+
+    Entries already present (normalized comparison) are skipped, and the date
+    must be a valid ``YYYY-MM-DD``. Returns ``{"added", "skipped", "path"}``.
+    """
+    path = facts_path()
+    with _FACTS_LOCK:
+        content = read_markdown(path) if path.exists() else "# Long-term facts\n\n"
+        existing_norm: set[str] = set()
+        for line in content.splitlines():
+            match = _FACT_LINE_RE.match(line.strip())
+            if match:
+                existing_norm.add(_fact_key(match.group(2)))
+        added_lines: list[str] = []
+        skipped = 0
+        for fact in new_facts or []:
+            text = (fact.get("text") or "").strip()
+            date = (fact.get("date") or "").strip()
+            if not text or not _IMPORT_DATE_RE.match(date):
+                continue
+            key = _fact_key(text)
+            if key in existing_norm:
+                skipped += 1
+                continue
+            existing_norm.add(key)
+            added_lines.append(f"- [{date}] {text}")
+        if added_lines:
+            if not content.endswith("\n"):
+                content += "\n"
+            write_atomic(path, content + "\n".join(added_lines) + "\n", prefix=".facts-")
+        if after_write is not None and added_lines:
+            after_write(path)
+    return {"added": len(added_lines), "skipped": skipped, "path": str(path)}
 
 
 def resolve_note_file(name: str) -> Path | None:

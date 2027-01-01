@@ -24,6 +24,31 @@ class LiveFactRequirement:
     clock_intent: str | None = None
     sports_window: str | None = None
     sports_score: bool = False
+    medical: bool = False
+
+
+def is_lookup_clarification(reply: str) -> bool:
+    """Allow a single question for missing details, not an answer followed by an offer."""
+    return bool(re.fullmatch(r"\s*(?:what|which|where|when|who|could you clarify)\b[^.?!]+\?\s*", reply, re.I))
+
+
+# A draft that denies having web search while the tool is registered is a
+# false claim, not a legitimate limitation: the agent loop corrects it once
+# instead of delivering the denial (observed live: "I don't have a web search
+# tool available" while external_information was available).
+_NO_WEB_TOOL_CLAIM = re.compile(
+    r"\b(?:don['’]?t|do not|doesn['’]?t|does not|didn['’]?t|did not|can['’]?t|cannot|"
+    r"couldn['’]?t|could not|am not able|is not able|no|not have|without)\b"
+    r"[^.!?]{0,80}?\b(?:web|internet|online)\s+(?:search|lookup|look[- ]up|brows\w+|access)\b"
+    r"|\b(?:web|internet|online)\s+(?:search|lookup|look[- ]up|brows\w+)\s+(?:tool|capability|is not available|unavailable)\b"
+    r"|\bno\s+(?:access\s+to\s+)?(?:the\s+)?(?:web|internet)\b",
+    re.I,
+)
+
+
+def claims_web_tool_missing(reply: str) -> bool:
+    """Whether a draft claims web search is unavailable."""
+    return bool(_NO_WEB_TOOL_CLAIM.search(reply or ""))
 
 
 _NEWS = re.compile(r"\b(?:news|headlines|nachrichten|schlagzeilen|actualités|nouvelles)\b", re.I)
@@ -79,6 +104,28 @@ def memory_framed(reply: str) -> bool:
     return bool(reply.strip()) and bool(_MEMORY_CAVEAT.search(reply))
 
 
+# A medical/health question needs a verifiable cross-reference before it is
+# answered: model memory invents confident-sounding diagnoses and names (seen
+# live: a fabricated "sparkalaphobia" for a fear-of-glitter question). Both a
+# medical term and an interrogative are required, so personal statements and
+# plain conversation never trigger a lookup.
+_MEDICAL_TERM = re.compile(
+    r"\b(?:phobia\w*|phobic|disorder\w*|syndrome\w*|disease\w*|diagnos\w+|"
+    r"symptom\w*|medication\w*|medicines?|dosage|side effects?|prescription|"
+    r"mental health|depress(?:ion|ed)\b|anxiet\w+|\badhd\b|\bocd\b|bipolar|schizophren\w+|"
+    r"autis\w+|\bptsd\b|dementia|alzheimer'?s?|parkinson'?s?|diabet\w+|"
+    r"therapy|therapist|\bdsm\b|dsm[- ]?5\b|medical condition\w*|clinical(?:ly)?\b|"
+    r"fear of\b|afraid of\b)\b",
+    re.I,
+)
+_MEDICAL_ASK = re.compile(
+    r"\?|(?:^|[.!?]\s+)(?:(?:please|hey|okay so|also)\s+)*"
+    r"(?:what|which|who|how|why|when|is|are|was|were|do|does|did|can|could|should|would|will|"
+    r"tell|explain|define|name)\b",
+    re.I,
+)
+
+
 def live_fact_requirement(
     prompt: str, matcher=None, *, sports_tool: str | None = "external_information", sports_follow_up: bool = False,
 ) -> LiveFactRequirement | None:
@@ -130,6 +177,17 @@ def live_fact_requirement(
             f"Use {sports_tool} to verify the requested match date and score.",
             sports_window=requested_score_window(prompt),
             sports_score=True,
+        )
+    if _MEDICAL_ASK.search(prompt) and _MEDICAL_TERM.search(prompt):
+        return LiveFactRequirement(
+            ("external_information",),
+            "Cross-reference a verifiable medical source (DSM-5, WHO, NIH or peer-reviewed "
+            "guidance) with external_information before answering this health question. "
+            "Never answer medical, medication, diagnosis or mental-health questions from memory alone. "
+            "When the results support only non-clinical sites, present any popular name or claim "
+            "as unverified and say it is not an officially recognised diagnosis (for example, "
+            "not listed in the DSM-5).",
+            medical=True,
         )
     if _QUESTION.search(prompt) and _NEWS.search(prompt) and _CURRENT.search(prompt):
         return LiveFactRequirement(

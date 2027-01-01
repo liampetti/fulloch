@@ -114,6 +114,7 @@ def _isolate_thinking_checkpoints(tmp_path, monkeypatch):
     monkeypatch.setenv("FULLOCH_SESSIONS_PATH", str(tmp_path / "sessions.json"))
     monkeypatch.setenv("FULLOCH_TASK_LEDGER", str(tmp_path / "task-ledger.json"))
     monkeypatch.setenv("FULLOCH_CONVERSATION_DB", str(tmp_path / "conversations.sqlite3"))
+    monkeypatch.setenv("FULLOCH_NOTIFICATIONS", str(tmp_path / "notifications.json"))
 
 
 # Probes that should return False on the stub (so call sites like

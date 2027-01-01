@@ -202,7 +202,10 @@ def test_reporter_scopes_scores_and_keeps_provider_record_without_resummarising(
     reporter = Reporter(SimpleNamespace(generate=Mock()))
     reporter.as_of = as_of
     reporter.listing = ""
-    assert sports.SCORES_TOOL not in reporter.scope_tools("Research local model performance")
+    # Scoping never narrows the pool by query: a scores question and any other
+    # question see the same configured read-only capabilities. Home research is
+    # still bounded to the home capability pool by configuration.
+    assert sports.SCORES_TOOL in reporter.scope_tools("Research local model performance")
     assert sports.SCORES_TOOL not in Reporter(SimpleNamespace(), home_only=True).scope_tools("NBA scores")
     reporter.question = "Research today's NBA scores"
     reporter.allowed_tools = reporter.scope_tools(reporter.question)

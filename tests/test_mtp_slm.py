@@ -1,6 +1,8 @@
 """Native llama-server MTP launch configuration."""
 
 
+import re
+
 import pytest
 
 from core import backends, slm  # noqa: E402
@@ -373,7 +375,9 @@ def test_request_failure_is_persisted_before_recovery(monkeypatch, tmp_path):
     assert "llama-server log tail:\nconnection dropped" in text
     snapshots = list(tmp_path.glob("llama-server-failure-*.log"))
     assert len(snapshots) == 1
-    assert "2026" in snapshots[0].name
+    # The snapshot name carries the recorded UTC timestamp; check its shape
+    # rather than a fixed year so the test survives New Year.
+    assert re.search(r"\d{4}-\d{2}-\d{2}T", snapshots[0].name)
     assert snapshots[0].read_text().strip() == text.strip()
 
 

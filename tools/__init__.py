@@ -15,13 +15,12 @@ logger = logging.getLogger(__name__)
 _OPTIONAL_TOOLS = {
     "home_assistant": "home_assistant",
     "search": "search_web",
-    "spotify": "spotify",
 }
 
 # Tools that are always loaded — no config dependency.
 _ALWAYS_LOAD = [
     "time_tools", "thinking", "notes", "calculator", "satellite_messages", "research", "travel", "finance", "sports",
-    "structured_search",
+    "structured_search", "notifications",
 ]
 
 
@@ -41,10 +40,5 @@ for _key, _name in _OPTIONAL_TOOLS.items():
         _load(_name)
     else:
         logger.info(f"Skipping tool {_name} ('{_key}' not in config)")
-
-if "spotify" in config and "home_assistant" not in config:
-    # Only the shared playback controls are registered without HA.
-    _load("ha_media")
-
 
 __all__ = ["tool_registry", "tool"]

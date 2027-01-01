@@ -114,8 +114,15 @@ responses:
   notes_daily_write_denied: {success: ["{title} — это дневник по датам, поэтому я не буду записывать события в прошлый день."]}
   notes_append_target_missing: {success: ["Не удалось найти заметку с названием {title}, к которой можно было бы добавить текст. Существующие заметки: {existing}."]}
   ha_invalid_service_data: {success: ["Данные для вызова {service} не были валидным JSON."]}
-  spotify_unconfigured: {success: ["Spotify ещё не настроен. Добавьте spotify_client_id, spotify_client_secret и spotify_refresh_token в data/credentials.json."]}
-  spotify_no_match: {success: ["Не удалось уверенно подобрать трек Spotify по запросу {query}."]}
+  music_unavailable: {success: ["Music Assistant недоступен. Проверьте интеграцию в Home Assistant."]}
+  music_target: {success: ["Какую колонку или группу использовать?"]}
+  music_no_match: {success: ["Нет однозначного совпадения для {query}."]}
+  music_playing_artist: {success: ["Играет {name}."]}
+  music_sent: {success: ["Запрос отправлен, но воспроизведение не подтверждено."]}
+  music_idle: {success: ["Сейчас ничего не играет."]}
+  music_no_queue: {success: ["Нет активной очереди."]}
+  music_queue: {success: ["В очереди: {count}. Сейчас: {current}. Далее: {following}."]}
+  music_transfer: {success: ["Очередь отправлена на {target}."]}
   busy_phrase: {success: ["Сейчас я помогаю в другой комнате."]}
   notes_search_result_item: {success: ["в '{title}': {snippet}"]}
   notes_search_results: {success: ["В заметках по запросу «{query}» найдено совпадений: {count}. Поиск по теме и ключевым словам, поэтому «{query}» может отсутствовать в тексте. {items}."]}
@@ -226,6 +233,7 @@ responses:
   agent_live_lookup_unavailable: {success: ["Не удалось проверить эту информацию с помощью доступных инструментов."]}
   agent_sports_score_unverified: {success: ["Я не смог проверить этот счёт. Для актуального результата проверьте официальный табло лиги или центр матчей команды."]}
   agent_no_progress: {success: ["Я не смог продвинуться даже после одной правки; текущий план повторился без нового результата."]}
+  agent_search_exhausted: {success: ["Я поискал и уточнил запрос, но источники не дали надёжного ответа. Вот что мне удалось найти:"]}
   agent_failed: {success: ["Извините, я не смог это завершить."]}
   agent_research_unavailable: {success: ["Фоновое исследование сейчас недоступно; я не добавил запрос на исследование."]}
   research_request_clarification: {success: ["Вам нужен отчёт о фоновом исследовании? Если да, скажите, что хотите, чтобы я изучил."]}
@@ -420,14 +428,11 @@ responses:
   calc_days_between: {success: ["Между этими двумя датами {count} {unit}."]}
   calc_date_of: {success: ["Это выпадает на {date}."]}
   calc_conversion: {success: ["{source} — это {result}."]}
-  spotify_playing_music: {success: ["Воспроизведение музыки на Spotify"]}
   sing_song_as_lyrics: {success: ["Я могу прочитать вам маленькую песенку: Луна поднялась, улицы затихли. Звёзды танцуют на холме. Так тихо напевайте и не бойтесь, спокойная мелодия."]}
-  spotify_playing_playlist: {success: ["Воспроизвожу ваш плейлист \"{name}\""]}
-  spotify_playing_artist: {success: ["Воспроизвожу {name} на Spotify"]}
-  spotify_playing_track: {success: ["Воспроизвожу {name} от {artist}"]}
-  spotify_missing_query: {success: ["Укажите, пожалуйста, исполнителя и трек, название плейлиста или поисковый запрос"]}
-  spotify_play_failed: {success: ["Не удалось воспроизвести ваш запрос на Spotify"]}
-  spotify_shuffle_failed: {success: ["Не удалось включить воспроизведение в случайном порядке."]}
+  music_playing_track: {success: ["Воспроизвожу {name} от {artist}"]}
+  music_playing_closest: {success: ["Воспроизвожу {name} — наиболее близкое совпадение с вашим запросом."]}
+  music_missing_query: {success: ["Укажите, пожалуйста, исполнителя и трек, название плейлиста или поисковый запрос"]}
+  music_shuffle_failed: {success: ["Не удалось включить воспроизведение в случайном порядке."]}
   obsidian_insert_empty: {success: ["Что хотите, чтобы я вставил?"]}
   obsidian_disabled: {success: ["Редактирование Obsidian отключено в панели управления в целях безопасности."]}
   obsidian_insert_disconnected: {success: ["Obsidian не подключён, поэтому я не могу вставить текст в его позицию курсора."]}
@@ -549,11 +554,6 @@ responses:
   media_previous: {success: ["{target} на предыдущий трек"]}
   media_muted: {success: ["{target} заблокирован"]}
   media_unmuted: {success: ["{target} разблокирован"]}
-  spotify_paused: {success: ["Spotify приостановлен"]}
-  spotify_resumed: {success: ["Spotify возобновлён"]}
-  spotify_skipped: {success: ["Перешёл к следующему треку в Spotify"]}
-  spotify_previous: {success: ["Назад к предыдущему треку в Spotify"]}
-  spotify_no_device: {success: ["Не удалось управлять Spotify — активное устройство не найдено."]}
   media_no_pause: {success: ["Я не знаю, какой плеер нужно поставить на паузу."]}
   media_no_resume: {success: ["Я не знаю, на каком плеере нужно продолжить."]}
   media_no_skip: {success: ["Я не знаю, на каком плеере нужно перейти дальше."]}
@@ -603,3 +603,5 @@ responses:
   light_on: {success: ["Отправил команду включения света."]}
   light_off: {success: ["Отправил команду выключения света."]}
   operation_failed: {error: ["Извините, я не смог выполнить это."]}
+  proactive_announcement_single: {success: ["У тебя новая находка — хочешь, я прочитаю её вслух, или лучше посмотреть в приложении?"]}
+  proactive_announcement_many: {success: ["У тебя {count} новых находок — хочешь, я прочитаю их вслух, или лучше посмотреть в приложении?"]}

@@ -97,7 +97,7 @@ def test_load_is_lazy_and_one_shot(monkeypatch):
         ("_AREA_MAP", {}),
         ("_FLOOR_MAP", {}),
         ("_DEFAULT_WEATHER_ENTITY", None),
-        ("SPOTIFY_ENTITY", None),
+        ("MUSIC_ENTITY", None),
         ("TV_ENTITY", None),
         ("AVR_ENTITY", None),
         ("CALENDAR_ENTITY", None),
@@ -121,7 +121,7 @@ def test_ensure_loaded_is_noop_without_token(monkeypatch):
 
     monkeypatch.setattr(client, "_loaded", False)
     monkeypatch.setattr(client, "HA_TOKEN", "")
-    monkeypatch.setattr(client, "SPOTIFY_ENTITY", "media_player.spotify")
+    monkeypatch.setattr(client, "MUSIC_ENTITY", "media_player.spotify")
     called = {"n": 0}
     monkeypatch.setattr(
         client,
@@ -131,7 +131,7 @@ def test_ensure_loaded_is_noop_without_token(monkeypatch):
 
     client._ensure_loaded()
     assert called["n"] == 0  # never fetched
-    assert client.SPOTIFY_ENTITY == "media_player.spotify"  # patch not clobbered
+    assert client.MUSIC_ENTITY == "media_player.spotify"  # patch not clobbered
 
 
 def test_refresh_updates_entities_and_preserves_failed_location_fetches(monkeypatch):
@@ -141,7 +141,7 @@ def test_refresh_updates_entities_and_preserves_failed_location_fetches(monkeypa
         ("_ENTITY_ALIASES_MULTI", {"old": ["light.old"]}),
         ("_AREA_MAP", {"kitchen": "Kitchen"}), ("_FLOOR_MAP", {"ground": "Ground"}),
         ("_DENIED_ENTITIES", frozenset({"light.new"})),
-        ("_DEFAULT_WEATHER_ENTITY", None), ("SPOTIFY_ENTITY", None),
+        ("_DEFAULT_WEATHER_ENTITY", None), ("MUSIC_ENTITY", None),
         ("TV_ENTITY", None), ("AVR_ENTITY", None), ("CALENDAR_ENTITY", None), ("TODO_ENTITY", None),
     ):
         monkeypatch.setattr(client, name, value)
@@ -208,25 +208,25 @@ def test_resolve_entity_without_domain_keeps_first_wins():
         assert _resolve_entity("upstairs") == "light.upstairs"
 
 
-def test_autodetect_spotify_uses_configured_entity():
+def test_autodetect_music_uses_configured_entity():
     """No autodetection — the configured friendly name resolves via the alias map."""
     with (
         _patch_aliases({"sonos living room": "media_player.sonos_living_room"}),
         patch("tools.ha_client.HA_CONFIG", {"spotify_entity": "Sonos Living Room"}),
     ):
-        from tools.ha_client import _autodetect_spotify_entity
+        from tools.ha_client import _autodetect_music_entity
 
-        assert _autodetect_spotify_entity() == "media_player.sonos_living_room"
+        assert _autodetect_music_entity() == "media_player.sonos_living_room"
 
 
-def test_autodetect_spotify_returns_none_with_no_match():
+def test_autodetect_music_returns_none_with_no_match():
     with (
         _patch_aliases({"kitchen speaker": "media_player.kitchen"}),
         patch("tools.ha_client.HA_CONFIG", {}),
     ):
-        from tools.ha_client import _autodetect_spotify_entity
+        from tools.ha_client import _autodetect_music_entity
 
-        assert _autodetect_spotify_entity() is None
+        assert _autodetect_music_entity() is None
 
 
 def test_autodetect_tv_matches_underscore_token():
@@ -297,6 +297,44 @@ def test_autodetect_calendar_prefers_primary():
 def test_autodetect_calendar_falls_back_to_first_when_no_primary():
     with _patch_aliases({"work": "calendar.work"}), patch.object(client, "HA_CONFIG", {}):
         assert client._autodetect_calendar_entity() == "calendar.work"
+
+
+def test_autodetect_weather_finds_entity_hidden_by_name_collision():
+    """HA's met.no weather.home shares its friendly name with zone.home.
+
+    The first-wins alias map keeps zone.home and hides weather.home;
+    autodetect must consult the collision multimap so the weather entity
+    is still found instead of silently falling back.
+    """
+    with (
+        patch.multiple(
+            "tools.ha_client",
+            _ENTITY_ALIASES={"home": "zone.home"},
+            _ENTITY_ALIASES_MULTI={"home": ["zone.home", "weather.home"]},
+        ),
+    ):
+        assert client._autodetect_weather_entity() == "weather.home"
+
+
+def test_autodetect_weather_picks_first_weather_entity_in_discovery_order():
+    with patch.multiple(
+        "tools.ha_client",
+        _ENTITY_ALIASES={"forecast": "weather.forecast_home"},
+        _ENTITY_ALIASES_MULTI={
+            "forecast": ["weather.forecast_home"],
+            "garden": ["weather.garden"],
+        },
+    ):
+        assert client._autodetect_weather_entity() == "weather.forecast_home"
+
+
+def test_autodetect_weather_falls_back_when_ha_has_no_weather_entity():
+    with patch.multiple(
+        "tools.ha_client",
+        _ENTITY_ALIASES={"home": "zone.home"},
+        _ENTITY_ALIASES_MULTI={"home": ["zone.home"]},
+    ):
+        assert client._autodetect_weather_entity() == "weather.home"
 
 
 def test_call_service_refuses_denied_entity():

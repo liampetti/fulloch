@@ -79,6 +79,19 @@ REMOTE_REPLY_MAX_TOKENS = 1024
 REMOTE_THINK_MAX_TOKENS = 8192
 # Fallback only; research uses the configured per-call context when available.
 REMOTE_RESEARCH_MAX_TOKENS = 8192
+# A tier declared `capability: capable` fronts a larger model that produces
+# longer answers than the compact defaults assume; the 1k reply cap would cut
+# a research-shaped answer mid-sentence. Same clamp principle, bigger budget.
+REMOTE_REPLY_MAX_TOKENS_CAPABLE = 4096
+REMOTE_THINK_MAX_TOKENS_CAPABLE = 16384
+
+# Capable-tier timeout defaults, applied only when the tier declares itself
+# capable AND config pinned nothing (see Assistant._load_language_models).
+# The compact defaults are sized for a 9B's quick replies: a larger model
+# writing a 4k-token answer needs longer between-read waits and a longer
+# hard bound, or the compact timeouts would cut it off mid-answer.
+CAPABLE_DEFAULT_READ_TIMEOUT = 60.0
+CAPABLE_DEFAULT_GENERATION_TIMEOUT = 240.0
 
 
 def _is_context_error(exc: Exception) -> bool:
@@ -363,10 +376,18 @@ class OpenAIClient:
             context if isinstance(context, int) and not isinstance(context, bool) and context > 0
             else REMOTE_RESEARCH_MAX_TOKENS
         )
+        # A declared capable tier gets its own ceilings instead of inheriting
+        # the compact model's (the label travels from the cascade as
+        # `_fulloch_capability`; never inferred from model names).
+        capable = getattr(self, "_fulloch_capability", None) == "capable"
         # Research callers fit input, output and headroom to this configured
         # window. Do not silently reinstate an 8K output cap on larger windows.
-        ceiling = (research_ceiling if output_policy == "research" else
-                   REMOTE_THINK_MAX_TOKENS if thinking_mode else REMOTE_REPLY_MAX_TOKENS)
+        if output_policy == "research":
+            ceiling = research_ceiling
+        elif thinking_mode:
+            ceiling = REMOTE_THINK_MAX_TOKENS_CAPABLE if capable else REMOTE_THINK_MAX_TOKENS
+        else:
+            ceiling = REMOTE_REPLY_MAX_TOKENS_CAPABLE if capable else REMOTE_REPLY_MAX_TOKENS
         requested_limit = max_new_tokens
         max_new_tokens = min(max_new_tokens, ceiling)
 

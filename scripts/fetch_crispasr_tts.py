@@ -6,6 +6,8 @@ import platform
 import shutil
 import tarfile
 import tempfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -45,6 +47,24 @@ TALKERS = {
 }
 
 
+def _download(url: str, target: Path) -> None:
+    """Retry just the affected GitHub asset, before publishing the staged runtime."""
+    for attempt in range(5):
+        try:
+            urllib.request.urlretrieve(url, target)
+            return
+        except (urllib.error.URLError, TimeoutError, ConnectionError) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+                if exc.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+            if attempt == 4:
+                raise
+            delay = 2 ** (attempt + 1)
+            logger.warning("Downloading %s failed (%s); retrying in %ds", url, exc, delay)
+            time.sleep(delay)
+
+
 def _current(root: Path) -> bool:
     marker = root / ".release"
     return (marker.is_file() and marker.read_text().strip() == CRISPASR_RELEASE_TAG
@@ -70,14 +90,14 @@ def fetch_lib(force: bool = False):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         archive = tmp / tarball
-        urllib.request.urlretrieve(url, archive)
+        _download(url, archive)
         with tarfile.open(archive) as tf:
             tf.extractall(tmp, filter="data")
         # Release tarball is a single top-level dir (crispasr-python-linux-*/crispasr/…);
         # flatten so LIB_DIR/crispasr/__init__.py is the final layout.
         extracted = next(p for p in tmp.iterdir() if p.is_dir() and p.name.startswith("crispasr-python"))
         for module in _EXTRA_MODULES:
-            urllib.request.urlretrieve(
+            _download(
                 f"https://raw.githubusercontent.com/CrispStrobe/CrispASR/{CRISPASR_RELEASE_TAG}/python/crispasr/{module}",
                 extracted / "crispasr" / module,
             )
@@ -106,7 +126,7 @@ def fetch_lib_gpu(force: bool = False):
     with tempfile.TemporaryDirectory() as tmp:
         tmp = Path(tmp)
         archive = tmp / _CUDA_TARBALL
-        urllib.request.urlretrieve(url, archive)
+        _download(url, archive)
         with tarfile.open(archive) as tf:
             tf.extractall(tmp, filter="data")
         extracted = next(p for p in tmp.iterdir() if p.is_dir() and p.name.startswith("libcrispasr-linux"))

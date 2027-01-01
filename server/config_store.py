@@ -26,6 +26,11 @@ logger = logging.getLogger(__name__)
 DEFAULT_CONFIG_PATH = "./data/config.yml"
 _LEGACY_LEARN_PATH = "experimental.learn_enabled"
 _LEARN_PATH = "language_learning.enabled"
+_PROACTIVE_LIMITS = {
+    "proactive.investigate_min_hours": (1, 72),
+    "proactive.max_runs_per_day": (1, 12),
+    "proactive.announce_max": (0, 4),
+}
 
 
 def mutate_config(mutator, path: str = DEFAULT_CONFIG_PATH):
@@ -214,7 +219,21 @@ def validate_updates(updates: dict) -> list:
             errors[dotted] = "unknown config key"
             continue
         try:
+            if dotted in _PROACTIVE_LIMITS and isinstance(raw, (bool, float)):
+                raise ValueError("expected a whole number")
             value = _coerce(f, raw)
+            if dotted in _PROACTIVE_LIMITS and value is not None:
+                low, high = _PROACTIVE_LIMITS[dotted]
+                if not low <= value <= high:
+                    raise ValueError(f"expected a whole number from {low} to {high}")
+            if dotted in {"proactive.quiet_hours", "proactive.announce_window"} and value is not None:
+                from core.proactive import parse_time_window
+
+                if parse_time_window(value) is None:
+                    raise ValueError("expected a local time window, e.g. 23:00-07:00")
+            if dotted in {"proactive.min_relevance", "proactive.min_confidence"} and value is not None:
+                if isinstance(raw, bool) or not 0 < value <= 1:
+                    raise ValueError("expected a score greater than 0 and at most 1")
             if dotted == "general.intent_languages" and value is not None:
                 from utils.locale import intent_languages
 
@@ -237,6 +256,17 @@ def update_config(updates: dict, path: str = DEFAULT_CONFIG_PATH) -> list:
     def apply(doc):
         for f, value in coerced:
             _set_value(doc, f.section, f.name, value)
+        if any(f.path.startswith("home_assistant.music_") for f, _ in coerced):
+            from tools import music_targets
+
+            settings = doc.get("home_assistant") or {}
+            restricted = music_targets.explicit_only(settings)
+            if any(not re.fullmatch(r"media_player\.\w+", eid) for eid in restricted):
+                raise ConfigValidationError({"home_assistant.music_explicit_only": "Expected speaker entity IDs."})
+            for key in ("music_entity", "music_everywhere"):
+                value = settings.get(key)
+                if value and (value in restricted or music_targets._named(value, restricted)):
+                    raise ConfigValidationError({f"home_assistant.{key}": "Choose a speaker without 'Only when named'."})
 
     mutate_config(apply, path)
     return [{"path": f.path, "apply": f.apply, "value": value} for f, value in coerced]

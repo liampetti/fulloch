@@ -4,6 +4,8 @@ the explicit no-results signal that keeps the agent from saving non-findings.
 """
 
 
+import time
+
 import pytest
 
 from tools import search_web  # noqa: E402
@@ -437,8 +439,17 @@ def test_blank_endpoint_disables_search_without_a_network_call(monkeypatch):
     from tools.tool_registry import tool_registry
 
     monkeypatch.setattr(search_web, "SEARXNG_URL", "")
+    monkeypatch.setattr(search_web, "serpapi_ready", lambda: False)
     assert not tool_registry.is_available("external_information")
     assert search_web.external_information("today's news").thinking_status == "unavailable"
+
+
+def test_serpapi_alone_keeps_search_available(monkeypatch):
+    from tools.tool_registry import tool_registry
+
+    monkeypatch.setattr(search_web, "SEARXNG_URL", "")
+    monkeypatch.setattr(search_web, "serpapi_ready", lambda: True)
+    assert tool_registry.is_available("external_information")
 
 
 def test_external_information_includes_snippets(monkeypatch):
@@ -462,6 +473,84 @@ def test_external_information_includes_snippets(monkeypatch):
         "query": "q",
         "sources": [{"url": "http://x", "host": "x", "evidence": "real body text"}],
     }
+
+
+def test_external_information_fetches_candidate_pages_in_parallel(monkeypatch):
+    monkeypatch.setattr(
+        search_web,
+        "searxng_search",
+        lambda q, num_results=3: [
+            {"url": "https://example.test/alpha", "content": "Snippet about alpha."},
+            {"url": "https://example.test/beta", "content": "Snippet about beta."},
+        ],
+    )
+    starts, ends = {}, {}
+
+    def response_for(name, body):
+        class Response(FakeResp):
+            encoding = "utf-8"
+
+            def iter_content(self, _chunk_size):
+                starts[name] = time.monotonic()
+                time.sleep(0.2)
+                ends[name] = time.monotonic()
+                yield body.encode()
+
+        return Response(text=body)
+
+    bodies = {
+        "alpha": "<html><body><article><p>" + "Alpha page content. " * 20 + "</p></article></body></html>",
+        "beta": "<html><body><article><p>" + "Beta page content. " * 20 + "</p></article></body></html>",
+    }
+    monkeypatch.setattr(
+        search_web.requests, "get",
+        lambda url, **kwargs: response_for("alpha" if "alpha" in url else "beta",
+                                           bodies["alpha" if "alpha" in url else "beta"]),
+    )
+    out = search_web.external_information("alpha and beta pages")
+
+    assert out.thinking_status == "evidence"
+    assert "Alpha page content." in out and "Beta page content." in out
+    # Both pages were fetched, and the second fetch began while the first was
+    # still in flight: only true when the fetches overlap.
+    assert starts["beta"] < ends["alpha"]
+
+
+def test_external_information_keeps_a_snippet_when_fetching_raises(monkeypatch):
+    monkeypatch.setattr(
+        search_web,
+        "searxng_search",
+        lambda q, num_results=3: [{"url": "http://x", "content": "Snippet about x."}],
+    )
+
+    def boom(url, fallback="", **kw):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(search_web, "fetch_website_summary", boom)
+    out = search_web.external_information("q")
+
+    assert out.thinking_status == "evidence"
+    assert "From http://x" in out
+    assert "Snippet about x." in out
+
+
+def test_fetch_candidate_failure_keeps_a_bounded_snippet(monkeypatch):
+    def boom(url, fallback="", **kw):
+        raise RuntimeError("connection reset")
+
+    monkeypatch.setattr(search_web, "fetch_website_summary", boom)
+    fallback = "<p>Snippet about x.</p>" + " detail." * 200
+    record = search_web._fetch_candidate(("Global", "http://x", fallback), False, 120)
+
+    assert record["extraction"] == "search_snippet"
+    assert record["rejection_reason"] == "fetch_failed"
+    assert record["eligible"] is True
+    # Raw engine text must never flow in unbounded or marked-up: same
+    # treatment as fetch_website_record's own snippet fallback.
+    assert len(record["evidence"]) <= 120
+    assert "Snippet about x." in record["evidence"]
+    assert "<p>" not in record["evidence"]
+    assert record["assertion_dates"] == []
 
 
 @pytest.mark.parametrize("time_range", ["", "month"])

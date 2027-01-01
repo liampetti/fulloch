@@ -10,6 +10,7 @@ import pytest
 
 from core import agent_loop as al
 from core.agent_search import (
+    SearchTopicLedger,
     TurnSearch,
     dated_score_search,
     normalise_search_query,
@@ -376,6 +377,37 @@ def test_conflicting_summary_keeps_the_replan_generation(turn):
     assert {"role": "tool", "name": "external_information", "content": "The sources disagree on this."} in turn.history
 
 
+def test_medical_lookup_flags_the_summariser_for_deliberate_mode(turn):
+    """The medical live-fact requirement must reach the summariser call: it is
+    the signal for thinking mode + the larger token budget that weighs snippets
+    against clinical source authority."""
+    seen = []
+
+    def summarise(raw, cancel_check, *, stats):
+        seen.append(al.current_medical_lookup.get())
+        return "Grounded findings."
+
+    turn.catch.return_value = {"actions": [_search("fear of glitter phobia name")]}
+    turn.host._summarise_search_result.side_effect = summarise
+
+    assert turn.loop.run("Is there a name for people who have a fear of glitter?") == "Grounded findings."
+    assert seen == [True]
+
+
+def test_ordinary_lookup_leaves_the_summariser_context_untouched(turn):
+    seen = []
+
+    def summarise(raw, cancel_check, *, stats):
+        seen.append(al.current_medical_lookup.get())
+        return "Grounded findings."
+
+    turn.catch.return_value = {"actions": [_search()]}
+    turn.host._summarise_search_result.side_effect = summarise
+
+    assert turn.loop.run("Find the latest news") == "Grounded findings."
+    assert seen == [False]
+
+
 def _record_events(monkeypatch):
     events = []
     monkeypatch.setattr(al, "telemetry_event", lambda kind, **fields: events.append((kind, fields)))
@@ -535,7 +567,10 @@ def test_search_preserves_bundled_goals_but_never_executes_stale_arguments(turn)
 
     answer = turn.loop.run("Find the news and save it")
     assert "Grounded findings." in answer
-    assert "Not completed: append to today." in answer
+    # The save never ran: the canned honesty notice says so, and no
+    # "Not completed" bookkeeping note is tagged onto the reply.
+    assert "couldn't finish the remaining steps" in answer
+    assert "Not completed" not in answer
     turn.save.assert_not_called()
     # The premature reply earns one targeted correction (via plan_progress
     # guidance); a second unchanged "Done" finalizes instead of burning the
@@ -564,14 +599,16 @@ def test_search_cache_reuses_only_equivalent_queries(turn, query, dispatches):
     turn.loop.on_slm_start.assert_called_once_with()
 
 
-def test_search_cache_is_scoped_to_one_turn(turn):
+def test_search_cache_is_shared_across_turns_for_follow_ups(turn):
     turn.catch.return_value = {"actions": [_search()]}
     _emissions(turn, {"reply": "Done"}, {"reply": "Done"})
 
     assert turn.loop.run("Find the news") == "Grounded findings."
     assert turn.loop.run("Find the news again") == "Grounded findings."
-    assert turn.search.call_args_list == [call("latest news"), call("latest news")]
-    assert turn.host._summarise_search_result.call_count == 2
+    # A follow-up turn reuses the answered lookup instead of paying for
+    # another SearXNG round-trip and summariser call.
+    assert turn.search.call_args_list == [call("latest news")]
+    assert turn.host._summarise_search_result.call_count == 1
 
 
 @pytest.mark.parametrize("retry_query", ["latest news", "major headlines today"])
@@ -682,10 +719,87 @@ def test_prose_emission_is_returned_as_reply(turn):
     assert turn.history[-1]["content"] == '{"reply": "A plain prose answer."}'
 
 
+@pytest.mark.parametrize("draft", [
+    "From the search results, there are no travel alerts.",
+    {"reply": "I don't have a web search tool available right now."},
+])
+def test_web_follow_up_reprompts_unconstrained_model_with_original_topic(turn, draft):
+    topic = "Any issues with travelling to Fiji in April next year?"
+    turn.history.extend([
+        {"role": "user", "content": topic},
+        {"role": "assistant", "content": "April is the end of cyclone season."},
+        {"role": "user", "content": "Any current events that could affect travel?"},
+        {"role": "assistant", "content": "No current travel advisories."},
+        {"role": "user", "content": "Did you search web?"},
+        {"role": "assistant", "content": "I didn't search. Should I check for disruptions?"},
+    ])
+    _emissions(turn, draft, {"actions": [_search("Fiji April 2027 travel advisories")]})
+
+    assert turn.loop.run("search web and update me") == "Grounded findings."
+    turn.search.assert_called_once_with("Fiji April 2027 travel advisories")
+    initial, retry = turn.host._generate_with_context_recovery.call_args_list
+    for call_ in (initial, retry):
+        assert "Web search is available" in call_.kwargs["system_prompt"]
+        assert any(item["content"] == topic for item in call_.kwargs["history"])
+    assert retry.kwargs["history"][-1]["name"] == "live_fact_guard"
+    assert "external_information" in retry.kwargs["history"][-1]["content"]
+    assert all(item.get("name") != "live_fact_guard" for item in turn.history)
+    assert "From the search results" not in str(turn.history)
+    assert "I don't have a web search tool" not in str(turn.history)
+
+
+def test_repeated_ungrounded_travel_answer_stops_after_one_retry(turn):
+    _emissions(turn, "From the search results, all clear. Want me to check flights?", {"reply": "All clear."})
+    assert turn.loop.run("Any current events that could affect travel?") == response("agent_web_unconfirmed")
+    assert turn.host._generate_with_context_recovery.call_count == 2
+    assert json.loads(turn.history[-1]["content"]) == {"reply": response("agent_web_unconfirmed")}
+    assert "all clear" not in str(turn.history).lower()
+    turn.search.assert_not_called()
+
+
+def test_web_lookup_allows_clarification_of_ambiguous_topic(turn):
+    _emissions(turn, "Which Springfield do you mean?")
+    assert turn.loop.run("Search the web for events in Springfield") == "Which Springfield do you mean?"
+    turn.host._generate_with_context_recovery.assert_called_once()
+    turn.search.assert_not_called()
+
+
+def test_web_lookup_does_not_retry_unavailable_tool(turn, monkeypatch):
+    monkeypatch.setitem(al.tool_registry._availability, "external_information", lambda: False)
+    _emissions(turn, "Web search is unavailable.")
+    assert turn.loop.run("Search the web for rail strikes") == "Web search is unavailable."
+    turn.host._generate_with_context_recovery.assert_called_once()
+    turn.search.assert_not_called()
+
+
+@pytest.mark.parametrize("query", [
+    "Did you search web?", "Search my notes for travel advice", "Don't search the web",
+    "Any current events on my calendar?", "What are today's events?",
+    "Is it safe to travel to Iceland? Don't search the web.",
+    "Translate 'search the web' into French", "Search web and update me",
+])
+def test_non_search_or_missing_topic_allows_direct_reply_without_retry(turn, query):
+    _emissions(turn, "Could you clarify?")
+    assert turn.loop.run(query) == "Could you clarify?"
+    turn.search.assert_not_called()
+    turn.host._generate_with_context_recovery.assert_called_once()
+    if query != "Search web and update me":
+        assert "Web search is available" not in turn.host._generate_with_context_recovery.call_args.kwargs["system_prompt"]
+
+
 @pytest.mark.parametrize("emission", ["", '{"reply":', '[{"intent":'])
-def test_empty_or_fragmented_emission_requests_clarification(turn, emission):
-    _emissions(turn, emission)
+def test_fragmented_emission_repairs_once_then_asks_for_clarification(turn, emission):
+    # A malformed emission gets one JSON repair round; a second malformed
+    # emission falls through to the canned repeat request.
+    _emissions(turn, emission, emission)
     assert turn.loop.run("Explain clouds") in {"Sorry, can you repeat that", "I don't understand"}
+    turn.search.assert_not_called()
+    turn.save.assert_not_called()
+
+
+def test_fragmented_emission_repairs_into_a_valid_reply(turn):
+    _emissions(turn, '{"reply":', '{"reply": "Clouds are tiny water droplets."}')
+    assert turn.loop.run("Explain clouds") == "Clouds are tiny water droplets."
     turn.search.assert_not_called()
     turn.save.assert_not_called()
 
@@ -712,7 +826,9 @@ def test_unknown_tool_blocks_entire_batch_before_side_effects(turn, unknown_firs
 
     answer = turn.loop.run("Do these tasks")
     assert answer.startswith("Tool unavailable.")
-    assert "Not completed:" in answer
+    # The blocked batch is diagnostic detail for the trace, not a canned
+    # note appended to the spoken reply.
+    assert "Not completed" not in answer
     turn.save.assert_not_called()
     turn.search.assert_not_called()
     turn.host._speak_tool_unavailable_fallback.assert_called_once_with(
@@ -762,22 +878,27 @@ def test_search_cache_key_differs_per_argument_and_rejects_bad_queries():
 
 
 @pytest.mark.parametrize("summary, expected", [
-    ('{"status": "answered", "answer": "The Lakers won."}', ("answered", "The Lakers won.")),
-    ('{"status": "INSUFFICIENT", "answer": "No snippet covers this."}', ("insufficient", "No snippet covers this.")),
-    ('{"status": "conflicting", "answer": "The sources disagree on this."}', ("conflicting", "The sources disagree on this.")),
+    ('{"status": "answered", "answer": "The Lakers won."}', ("answered", "The Lakers won.", "")),
+    ('{"status": "INSUFFICIENT", "answer": "No snippet covers this."}', ("insufficient", "No snippet covers this.", "")),
+    ('{"status": "conflicting", "answer": "The sources disagree on this."}', ("conflicting", "The sources disagree on this.", "")),
     # Unknown status degrades to answered; the answer still delivers.
-    ('{"status": "weird", "answer": "The Lakers won."}', ("answered", "The Lakers won.")),
+    ('{"status": "weird", "answer": "The Lakers won."}', ("answered", "The Lakers won.", "")),
     # Missing status also degrades to answered.
-    ('{"answer": "The Lakers won."}', ("answered", "The Lakers won.")),
+    ('{"answer": "The Lakers won."}', ("answered", "The Lakers won.", "")),
     # Fenced JSON is still the contract.
-    ('```json\n{"status": "answered", "answer": "The Lakers won."}\n```', ("answered", "The Lakers won.")),
+    ('```json\n{"status": "answered", "answer": "The Lakers won."}\n```', ("answered", "The Lakers won.", "")),
     # Prose that ignores the contract stays an answered summary.
-    ("The Lakers lead 109 to 94.", ("answered", "The Lakers lead 109 to 94.")),
+    ("The Lakers lead 109 to 94.", ("answered", "The Lakers lead 109 to 94.", "")),
     # JSON-shaped output without a usable answer is a failure, not an answer.
-    ('{"status": "answered"}', ("insufficient", '{"status": "answered"}')),
-    ('{"status": "answered", "answer": ""}', ("insufficient", '{"status": "answered", "answer": ""}')),
+    ('{"status": "answered"}', ("insufficient", '{"status": "answered"}', "")),
+    ('{"status": "answered", "answer": ""}', ("insufficient", '{"status": "answered", "answer": ""}', "")),
     # Truncated JSON generation must not become the spoken answer.
-    ('{"status": "answered", "answer": "The L', ("insufficient", '{"status": "answered", "answer": "The L')),
+    ('{"status": "answered", "answer": "The L', ("insufficient", '{"status": "answered", "answer": "The L', "")),
+    # A shortfall carries the summariser's source diagnosis for the replan.
+    ('{"status": "insufficient", "answer": "Nothing covers this.", "why": "Only listing pages, no numbers."}',
+     ("insufficient", "Nothing covers this.", "Only listing pages, no numbers.")),
+    # A non-string diagnosis is ignored rather than stringified into the answer.
+    ('{"status": "insufficient", "answer": "Nothing.", "why": 42}', ("insufficient", "Nothing.", "")),
 ])
 def test_parse_summary_contract(summary, expected):
     assert parse_summary_contract(summary) == expected
@@ -884,3 +1005,157 @@ def test_tool_unavailable_fallback_records_phrase_and_avoids_double_playback(sou
         assert result == phrase
         host.play_chunks.assert_not_called()
         host._emit_turn_event.assert_not_called()
+
+
+# --- Search topic ledger: the "refine once" rule, enforced in code ---------
+
+
+def test_search_topic_ledger_groups_rephrased_queries():
+    ledger = SearchTopicLedger()
+    verdict, key = ledger.check("fiji travel advisories april")
+    assert verdict == "proceed" and key is not None
+    # Same fact, new wording: the one allowed refinement.
+    assert ledger.check("fiji cyclone travel warnings april")[0] == "proceed"
+    # A third re-roll of the same failing topic is blocked.
+    assert ledger.check("fiji travel alerts april")[0] == "exhausted"
+    # Steering fires once per topic.
+    assert ledger.steer(key) is True
+    assert ledger.steer(key) is False
+
+
+def test_search_topic_ledger_answered_topic_never_exhausts():
+    ledger = SearchTopicLedger()
+    ledger.check("australia england test crowd numbers")
+    ledger.note_result("australia england test crowd numbers", answered=True)
+    # A follow-up lookup on a solved topic is new information, not a re-roll.
+    for _ in range(4):
+        assert ledger.check("australia vs england crowd comparison")[0] == "proceed"
+
+
+def test_search_topic_ledger_distinct_topics_stay_unlimited():
+    ledger = SearchTopicLedger()
+    ledger.check("fiji travel advisories")
+    ledger.note_result("fiji travel advisories", answered=False)
+    assert ledger.check("fiji travel advisories")[0] == "proceed"
+    # Genuinely different facts share no significant tokens.
+    assert ledger.check("brisket smoking temperature")[0] == "proceed"
+    assert ledger.check("vespa prices illawarra")[0] == "proceed"
+
+
+def test_search_topic_ledger_ignores_unqueryable_input():
+    ledger = SearchTopicLedger()
+    assert ledger.check(None) == ("proceed", None)
+    assert ledger.check("") == ("proceed", None)
+    # Stopwords-only queries carry no topic signal; never grouped or blocked.
+    assert ledger.check("the and for")[0] == "proceed"
+    ledger.note_result(None, answered=False)
+
+
+# --- Session-scoped shared summary cache -----------------------------------
+
+
+def test_shared_search_cache_reused_across_turn_searches():
+    shared = {}
+    first = TurnSearch(shared=shared)
+    step = _score_step(["snippet"])
+    accepted = first.accept("q", '{"status": "answered", "answer": "The Lakers won."}', step)
+    assert shared["q"][1] is accepted
+    # A later turn's fresh TurnSearch reuses the answered lookup.
+    second = TurnSearch(shared=shared)
+    assert second.peek("q") is accepted
+    assert second.cached("q") is accepted
+    assert second.latest == "The Lakers won."
+
+
+def test_shared_search_cache_expires_by_ttl():
+    shared = {}
+    TurnSearch(shared=shared).accept(
+        "q", '{"status": "answered", "answer": "The Lakers won."}', _score_step(["snippet"]),
+    )
+    stamp, step = shared["q"]
+    shared["q"] = (stamp - 99999, step)
+    second = TurnSearch(shared=shared, ttl_seconds=1800)
+    assert second.cached("q") is None
+    assert "q" not in shared
+
+
+def test_shared_search_cache_publishes_only_answered_lookups():
+    shared = {}
+    search = TurnSearch(shared=shared)
+    search.accept("q", '{"status": "insufficient", "answer": "Nothing.", "why": "No numbers."}', _score_step(["snippet"]))
+    assert shared == {}
+    search.accept("q2", '{"status": "conflicting", "answer": "The sources disagree."}', _score_step(["snippet"]))
+    assert shared == {}
+
+
+def test_turn_search_accept_insufficient_carries_source_diagnosis():
+    search = TurnSearch()
+    step = _score_step(["snippet"])
+    accepted = search.accept(
+        "q", '{"status": "insufficient", "answer": "Nothing covers this.", "why": "Only listing pages, no numbers."}',
+        step,
+    )
+    assert accepted.outcome["status"] == "rejected"
+    assert accepted.outcome["scope"] == "Only listing pages, no numbers."
+    assert "Only listing pages, no numbers." in accepted.text
+    assert search.last_status == "insufficient"
+    assert search.cached("q") is None
+
+
+# --- Loop integration: rephrase loop, steering, terminal delivery ----------
+
+
+def _insufficient_summariser(turn, why="Only listing pages, no numbers."):
+    turn.host._summarise_search_result = Mock(
+        return_value=json.dumps({"status": "insufficient", "answer": "Nothing covers this.", "why": why}),
+    )
+
+
+def test_rephrased_search_loop_is_capped_and_steered(turn):
+    _insufficient_summariser(turn)
+    _emissions(
+        turn,
+        {"actions": [_search("fiji travel advisories april")]},
+        {"actions": [_search("fiji cyclone travel warnings april")]},  # the one refinement
+        {"actions": [_search("fiji travel alerts april 2027")]},       # exhausted -> steer once
+        {"reply": "I could not verify Fiji advisories; the sources only had listing pages."},
+    )
+    reply = turn.loop.run("look up fiji travel advisories")
+    guards = [m for m in turn.history if m.get("name") == "search_topic_guard"]
+    assert len(guards) == 1
+    assert "blocked" in guards[0]["content"]
+    assert turn.host._generate_with_context_recovery.call_count == 4
+    assert "could not verify Fiji advisories" in reply
+
+
+def test_repeated_exhausted_search_after_steering_delivers_findings(turn):
+    _insufficient_summariser(turn)
+    _emissions(
+        turn,
+        {"actions": [_search("fiji travel advisories april")]},
+        {"actions": [_search("fiji cyclone travel warnings april")]},
+        {"actions": [_search("fiji travel alerts april 2027")]},  # steered once
+        {"actions": [_search("fiji travel news april 2027")]},    # ignored the steering
+    )
+    reply = turn.loop.run("look up fiji travel advisories")
+    guards = [m for m in turn.history if m.get("name") == "search_topic_guard"]
+    assert len(guards) == 1
+    assert "solid answer" in reply  # agent_search_exhausted template
+    assert "Nothing covers this." in reply  # grounded findings, not a bare apology
+    turn.host._record_spoken.assert_called_with(reply)
+
+
+def test_answered_search_topic_is_not_capped(turn):
+    # The fixture summariser answers in prose; lookups on a topic that
+    # answered are new information, not re-rolls — no steering may appear.
+    # The follow-up wording keeps the replan alive after the first answer,
+    # so the second lookup actually dispatches.
+    _emissions(
+        turn,
+        {"actions": [_search("fiji travel advisories april")]},
+        {"actions": [_search("fiji cyclone warnings april")]},
+        {"reply": "All done."},
+    )
+    turn.loop.run("look up fiji travel advisories and save the results")
+    assert turn.search.call_count == 2
+    assert not [m for m in turn.history if m.get("name") == "search_topic_guard"]

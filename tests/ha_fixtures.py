@@ -13,10 +13,11 @@ from tools import ha_client as client
 @pytest.fixture(autouse=True)
 def loaded_ha(monkeypatch):
     monkeypatch.setattr(client, "_loaded", True)
-    for name in ("_ENTITY_ALIASES", "_ENTITY_ALIASES_MULTI", "_AREA_MAP", "_FLOOR_MAP"):
+    for name in ("_ENTITY_ALIASES", "_ENTITY_ALIASES_MULTI", "_AREA_MAP", "_FLOOR_MAP",
+                 "MUSIC_PLAYERS", "MUSIC_ORIGINALS", "MUSIC_ACTIONS"):
         monkeypatch.setattr(client, name, {})
     for name in (
-        "SPOTIFY_ENTITY",
+        "MUSIC_ENTITY",
         "TV_ENTITY",
         "AVR_ENTITY",
         "CALENDAR_ENTITY",

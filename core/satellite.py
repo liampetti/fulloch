@@ -147,6 +147,16 @@ class SatelliteSession:
     # than the onset tolerance after a soft endpoint has flushed the recorder.
     provisional_committed_text: str = ""
 
+    # Household speaker recognition (Phase 5). Off by default per satellite:
+    # the dashboard's "Recognise speakers" switch opts a shared microphone in,
+    # and only profiles that explicitly allowed shared-mic use are ever
+    # matched. A valid profile session on this connection wins over matching.
+    recognise_speakers: bool = False
+    # Profile-session token captured at the WebSocket handshake (browser
+    # `/ws/satellite` only). The turn worker re-validates it per turn, so a
+    # lock, PIN reset or disable mid-connection drops the session identity.
+    profile_session_token: Optional[str] = None
+
     # Native-satellite metadata is optional for browser clients.
     label: Optional[str] = None  # human-readable ("kitchen"); #13/#14
     ha_area: Optional[str] = None  # HA area_id default for this satellite; #14

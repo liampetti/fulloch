@@ -61,6 +61,7 @@ def test_integration_queues_the_report_question():
         origin_satellite_id=None,
         origin_source="integration",
         origin_turn_id=None,
+        owner_user_id="",
     )
 
 
@@ -365,7 +366,7 @@ def test_deep_think_action_stops_bundled_foreground_actions(monkeypatch):
         _record_spoken=MagicMock(),
         _generate_with_context_recovery=MagicMock(),
     )
-    expected = "I'll investigate that. Not completed: append to today."
+    expected = "I'll investigate that."
     assert al.AgentLoop(host, source="text").run(prompt) == expected
     dispatch.assert_called_once_with({"intent": "deep_think", "args": [prompt]})
     host._generate_with_context_recovery.assert_not_called()

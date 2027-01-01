@@ -5,11 +5,15 @@ import { clone, escapeHtml as esc, offeredTiers, matchingTier, selectedWakeword,
 import { createPriority, applyAiPreset } from './setup-priority.js';
 import { integrationCard, wireIntegrationCard } from './setup-ha-integration.js';
 import { createLanguageSelect } from './language-select.js';
+import { speakerSettings } from './setup-music.js';
+import { proactiveSettings, reviewProactiveChanges } from './setup-proactive.js';
+
+const fieldValue = node => node.type === 'checkbox' ? node.checked : node.value;
 
 // Deliberately allowlisted UI. The complete config schema remains available to
 // config.yml users; editing these controls must not reset their hidden options.
 export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
-  let models, initialModels, initialFields, initialWakeword, endpointKeys;
+  let models, initialModels, initialFields, initialWakeword, endpointKeys, music;
   let restartPending = false;
   let voiceGeneration = 0;
   let languageSaving = false, settingsSaving = false, languageSelect = null;
@@ -18,7 +22,7 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     const f = state.schema.fields.find(f => f.path === path);
     return f?.value ?? f?.default ?? fallback;
   };
-  const icons = { General: '⚙️', 'Audio Models': '🎙️', 'AI & Model Priority': '🧠', Dashboard: '🖥️', Wakeword: '👂', Voice: '🗣️', 'Home Assistant': '🏠', 'Information Search': '🔍' };
+  const icons = { General: '⚙️', 'Audio Models': '🎙️', 'AI & Model Priority': '🧠', Dashboard: '🖥️', Wakeword: '👂', Voice: '🗣️', 'Home Assistant': '🏠', 'Music Assistant': '🎵', 'Information Search': '🔍', 'Proactive Learning': '💡' };
   const section = (name, help, body) => el(`<div class="settings-group">
     <details class="connect-section settings-card" data-section="${esc(name)}">
     <summary><span class="settings-icon" aria-hidden="true">${icons[name] || '•'}</span><span class="csname">${esc(name)}</span></summary><div class="cbody"><p class="settings-section-intro">${esc(help)}</p>${body}</div></details></div>`);
@@ -108,8 +112,11 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
       input('home_assistant.url', 'URL', 'Home Assistant LAN address. Inside Docker, localhost points to the container.') + `
       <label for="ha-access-token">Home Assistant access token ${info('A Home Assistant long-lived access token lets Fulloch control Home Assistant. It is different from the Fulloch integration token below. Blank keeps the existing secret.')}</label>
       <input id="ha-access-token" type="password" autocomplete="off" placeholder="${esc(credPlaceholder(state.schema.credentials?.ha_token, 'Optional'))}">` +
-      input('home_assistant.spotify_entity', 'Music entity', 'The Home Assistant media_player entity used for music/Spotify.') +
       input('home_assistant.calendar', 'Calendar entity', 'The Home Assistant calendar name or entity used for reminders.') + integrationCard()));
+    config.appendChild(section('Music Assistant', 'Uses your saved Home Assistant connection.', `
+      <div id="music-settings"><p role="status"></p><div class="music-choices"></div>
+      <button type="button">Refresh speakers</button></div>`));
+    music = speakerSettings(field);
     config.appendChild(section('Information Search', 'Optional providers for current information.',
       input('search.searxng_url', 'SearXNG URL', 'A SearXNG JSON search endpoint. Leave blank to disable. Restart required.') + `
       <label for="serpapi-enabled">SerpApi ${info('Uses structured results for supported lookups, reports and comparisons. Relevant queries are sent to SerpApi and can use its quota. Restart required after changing this setting.')}</label>
@@ -119,6 +126,7 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
       </select>
       <label for="serpapi-key">SerpApi key ${info('Stored in credentials.json. Leaving this blank keeps the existing key.')}</label>
       <input id="serpapi-key" type="password" autocomplete="off" placeholder="${state.schema.credentials?.serpapi_api_key ? 'Key configured' : 'Optional'}">`));
+    config.appendChild(section('Proactive Learning', 'Fulloch uses your Home Assistant setup automatically. Review suggestions in Insights. These permissions apply to everyone.', proactiveSettings(field)));
     screen().appendChild(el('<div class="card settings-save"><p id="save-note" role="status"></p><div class="actions"><button id="cfg-back" class="back">Go back</button><button id="save-cfg" class="primary">Save changes</button></div></div>'));
     let savedLanguages = [...field('general.intent_languages', ['en'])];
     const languageStatus = $('intent-language-status');
@@ -152,7 +160,7 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
     wireIntegrationCard();
     refreshTtsLanguage();
     initialFields = {};
-    document.querySelectorAll('[data-path]').forEach(n => initialFields[n.dataset.path] = n.value);
+    document.querySelectorAll('[data-path]').forEach(n => initialFields[n.dataset.path] = fieldValue(n));
     document.querySelectorAll('.preset-pill').forEach(button => button.addEventListener('click', async () => {
       const tier = tiers.find(t => t.id === button.dataset.tier);
       selectedTier = tier.id;
@@ -208,12 +216,16 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
       card.scrollIntoView({ block: 'center' });
     } else if (new URLSearchParams(location.search).get('section') === 'notes') {
       document.querySelector('[data-section="General"]').open = true;
+    } else if (new URLSearchParams(location.search).get('section') === 'proactive') {
+      const card = document.querySelector('[data-section="Proactive Learning"]');
+      card.open = true;
+      card.scrollIntoView({ block: 'start' });
     }
   }
 
   function settingsSnapshot() {
     return JSON.stringify({ models, values: Array.from(document.querySelectorAll('#settings-config input, #settings-config select'))
-      .map(node => [node.id || node.dataset.path, node.type === 'checkbox' ? node.checked : node.value]) });
+      .map(node => [node.id || node.dataset.path, fieldValue(node)]) });
   }
 
   function renderPreset() {
@@ -307,10 +319,14 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
       const next = clone(models);
       const wake = state.schema.wakeword_presets.find(p => p.id === $('wakeword-preset').value);
       applyWakewordPreset(next, wake);
-      const updates = {};
+      const updates = music.updates();
       document.querySelectorAll('[data-path]').forEach(n => {
-        if (n.value !== initialFields[n.dataset.path]) updates[n.dataset.path] = n.value;
+        if (fieldValue(n) !== initialFields[n.dataset.path]) updates[n.dataset.path] = fieldValue(n);
       });
+      if (!reviewProactiveChanges(updates)) {
+        note.textContent = 'Changes have not been saved.';
+        return;
+      }
       if (wake && wake.id !== initialWakeword) {
         updates['general.wakeword'] = wake.wakeword;
         updates['general.wakeword_pattern'] = wake.pattern;
@@ -341,6 +357,7 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
         Object.assign(initialFields, updates);
         for (const f of state.schema.fields) if (f.path in updates) f.value = updates[f.path];
       }
+      const reconnect = !!$('ha-access-token').value.trim();
       for (const [key, inputId] of [
         ['ha_token', 'ha-access-token'], ['serpapi_api_key', 'serpapi-key'],
       ]) {
@@ -353,6 +370,7 @@ export function createSettings({ state, voice, doRestart, doRestartToHttps }) {
         state.schema.credentials[key] = true;
         input.placeholder = key === 'serpapi_api_key' ? 'Key configured' : credPlaceholder(true, 'Optional');
       }
+      if (reconnect || Object.keys(updates).some(k => k.startsWith('home_assistant.music_'))) music.reload();
       initialWakeword = $('wakeword-preset').value;
       note.textContent = restartPending ? 'Saved. Restart Fulloch to apply these changes.' : 'Saved.';
       if (restartPending) {

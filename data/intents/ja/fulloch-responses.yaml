@@ -114,8 +114,15 @@ responses:
   notes_daily_write_denied: {success: ["「{title}」は日付付きの日記なので、過去の日の記録には書き込めません。"]}
   notes_append_target_missing: {success: ["付加する既存のノート「{title}」が見つかりませんでした。既存のノート: {existing}。"]}
   ha_invalid_service_data: {success: ["{service} の呼び出しデータが無効な JSON でした。"]}
-  spotify_unconfigured: {success: ["Spotify はまだ設定されていません。data/credentials.json に spotify_client_id、spotify_client_secret、spotify_refresh_token を追加してください。"]}
-  spotify_no_match: {success: ["{query} の Spotify 一致を確信できません。"]}
+  music_unavailable: {success: ["Music Assistant を利用できません。Home Assistant の連携を確認してください。"]}
+  music_target: {success: ["どのスピーカーまたはグループを使いますか？"]}
+  music_no_match: {success: ["{query} に一致する候補を特定できません。"]}
+  music_playing_artist: {success: ["{name} を再生中です。"]}
+  music_sent: {success: ["リクエストを送信しましたが、再生を確認できませんでした。"]}
+  music_idle: {success: ["何も再生していません。"]}
+  music_no_queue: {success: ["有効な再生キューがありません。"]}
+  music_queue: {success: ["全{count}件。現在：{current}。次：{following}。"]}
+  music_transfer: {success: ["キューを{target}に送りました。"]}
   busy_phrase: {success: ["今、別の部屋でお手伝い中です。"]}
   notes_search_result_item: {success: ["'{title}'：{snippet}"]}
   notes_search_results: {success: ["「{query}」の検索候補は {count} 件です。関連する話題も検索したため、「{query}」が含まれないメモもあります。{items}。"]}
@@ -226,6 +233,7 @@ responses:
   agent_live_lookup_unavailable: {success: ["利用可能なツールでその情報を確認できませんでした。"]}
   agent_sports_score_unverified: {success: ["そのスコアを確認できませんでした。最新の結果は、リーグの公式スコアボードやチームの試合ページをご確認ください。"]}
   agent_no_progress: {success: ["1回の訂正でも進捗が得られませんでした。現在の計画が繰り返され、新しい結果が得られませんでした。"]}
+  agent_search_exhausted: {success: ["检索并优化了查询，但来源没有给出可靠的答案。以下是我找到的内容："]}
   agent_failed: {success: ["申し訳ありません。その処理を完了できませんでした。"]}
   agent_research_unavailable: {success: ["バックグラウンド調査は現在利用できません。調査をキューに追加していません。"]}
   research_request_clarification: {success: ["バックグラウンド調査レポートを希望されましたか? そうであれば、調査していただきたい内容を教えてください。"]}
@@ -420,14 +428,11 @@ responses:
   calc_days_between: {success: ["その2つの日付の間には{count}個の{unit}があります。"]}
   calc_date_of: {success: ["{date}の予定です。"]}
   calc_conversion: {success: ["{source}は{result}です。"]}
-  spotify_playing_music: {success: ["spotifyで音楽を再生しています"]}
   sing_song_as_lyrics: {success: ["小さな歌を一つ読んであげるね。月が昇り、街は静か。星々が丘の上で踊っている。だからささやいて、静かな小さなメロディを奏でよう。"]}
-  spotify_playing_playlist: {success: ["プレイリスト「{name}」を再生中"]}
-  spotify_playing_artist: {success: ["Spotifyで{name}を再生中"]}
-  spotify_playing_track: {success: ["{artist}の{name}を再生中"]}
-  spotify_missing_query: {success: ["アーティストと曲、プレイリスト名、または検索クエリのいずれかをお伝えください"]}
-  spotify_play_failed: {success: ["リクエストをSpotifyで再生できませんでした"]}
-  spotify_shuffle_failed: {success: ["シャッフル再生をオンにできませんでした。"]}
+  music_playing_track: {success: ["{artist}の{name}を再生中"]}
+  music_playing_closest: {success: ["{name}を再生中です — リクエストに最も近い一致です。"]}
+  music_missing_query: {success: ["アーティストと曲、プレイリスト名、または検索クエリのいずれかをお伝えください"]}
+  music_shuffle_failed: {success: ["シャッフル再生をオンにできませんでした。"]}
   obsidian_insert_empty: {success: ["何を挿入しましょうか？"]}
   obsidian_disabled: {success: ["安全のため、Obsidianの編集はダッシュボードで無効化されています。"]}
   obsidian_insert_disconnected: {success: ["Obsidianが接続されていませんので、カーソル位置にテキストを挿入できません。"]}
@@ -549,11 +554,6 @@ responses:
   media_previous: {success: ["{target} を前の曲に戻しました"]}
   media_muted: {success: ["{target} をミュートしました"]}
   media_unmuted: {success: ["{target} のミュートを解除しました"]}
-  spotify_paused: {success: ["Spotify を一時停止しました"]}
-  spotify_resumed: {success: ["Spotify を再開しました"]}
-  spotify_skipped: {success: ["Spotify で次の曲に進みます"]}
-  spotify_previous: {success: ["Spotify で前の曲に戻ります"]}
-  spotify_no_device: {success: ["Spotify を操作できませんでした。アクティブな機器が見つかりません。"]}
   media_no_pause: {success: ["どの再生機器を一時停止すればよいか分かりません。"]}
   media_no_resume: {success: ["どの再生機器を再開すればよいか分かりません。"]}
   media_no_skip: {success: ["どの再生機器を次の曲に進めばよいか分かりません。"]}
@@ -603,3 +603,5 @@ responses:
   light_on: {success: ["点灯の指示を送りました。"]}
   light_off: {success: ["消灯の指示を送りました。"]}
   operation_failed: {error: ["すみません、できませんでした。"]}
+  proactive_announcement_single: {success: ["新しい発見がありますよ。読み上げる？それともアプリで確認しますか？"]}
+  proactive_announcement_many: {success: ["新しい発見が{count}件ありますよ。読み上げる？それともアプリで確認しますか？"]}

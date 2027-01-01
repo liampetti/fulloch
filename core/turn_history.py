@@ -8,6 +8,7 @@ non-reentrant turn lock themselves.
 
 import json
 import logging
+from collections.abc import Callable
 
 from utils.prompts import context_budget
 
@@ -102,8 +103,15 @@ def fit_prompt_history(
     history: list, *, system_prompt: str, user_prompt: str | None,
     context_tokens: int, output_reserve: int, margin: int | None = None,
     allow_estimated_overflow: bool = False,
+    compress: Callable[[list], str | None] | None = None,
 ) -> int:
-    """Deterministically shrink prior context before sending an overfull prompt."""
+    """Deterministically shrink prior context before sending an overfull prompt.
+
+    ``compress`` is an optional summariser for the block that shedding would
+    drop: it receives the sheddable messages and returns replacement context
+    (or None to fall back to plain shedding). Tool traces are already
+    compacted and stay protected, so only prose turns can be compressed.
+    """
     def estimate(text: str) -> int:
         return max(1, (len(text.encode("utf-8")) + 2) // 3)
 
@@ -143,6 +151,34 @@ def fit_prompt_history(
         or any(term in str(message.get("content") or "").casefold()
                for term in ("decision:", "open task:", "pending task:", "execution outcome:"))
     }
+    # Summarising compression: before silently shedding real conversational
+    # content, give the caller's compressor one chance to replace the whole
+    # sheddable block with a compact summary. Any failure (None, an exception)
+    # falls through to the deterministic shed loop below, so compression can
+    # never make a turn worse than the plain behaviour it replaces.
+    if compress is not None:
+        sheddable = {
+            index for index, message in enumerate(history)
+            if id(message) not in protected and index < latest_user
+        }
+        if sheddable:
+            block = [message for index, message in enumerate(history) if index in sheddable]
+            try:
+                summary = compress(block)
+            except Exception:
+                logger.exception("History compression failed; falling back to shedding")
+                summary = None
+            if summary is not None and str(summary).strip():
+                summary_message = {"role": "system", "content": str(summary).strip()}
+                protected.add(id(summary_message))
+                history[:] = [
+                    summary_message,
+                    *(message for index, message in enumerate(history) if index not in sheddable),
+                ]
+                latest_user = max(
+                    (index for index, message in enumerate(history) if message.get("role") == "user"),
+                    default=-1,
+                )
     while input_size() > allowance:
         removable = next(
             (index for index, message in enumerate(history)

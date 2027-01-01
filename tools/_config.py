@@ -8,7 +8,7 @@ of where the user put the block in the YAML.
 Path is overridable via `FULLOCH_CONFIG_PATH` — the test suite points this at
 `data/config.example.yml` (see conftest.py) so tests are deterministic across
 machines and CI instead of picking up whatever a developer's real, gitignored
-`data/config.yml` happens to have configured (a real Spotify/HA block would
+`data/config.yml` happens to have configured (a real HA block would
 silently change which code paths tests exercise).
 """
 

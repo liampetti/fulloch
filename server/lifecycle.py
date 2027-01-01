@@ -156,6 +156,14 @@ class AppContext:
         from .auth import load_sessions
         self.sessions: dict = load_sessions()
         self._on_attach: list = []
+        # SSE fan-out handle set by the chat route family; notification and
+        # integration surfaces broadcast through it so one stream serves all.
+        self.sse_broadcast = None
+        # Learn teardown hook installed by the chat routes: end the given
+        # user's active learning reservation. Called on profile lock and on
+        # profile switch so a locked or replaced person's lesson cannot keep
+        # running (or keep writing) under the new session.
+        self.end_learning_for_user = None
         # Obsidian plugin command queue — set when plugin connects, cleared on disconnect.
         # Notes tool pushes {"type": "open_file", "path": "..."} here after writes.
         self.obsidian_cmd_q: Optional[Any] = None

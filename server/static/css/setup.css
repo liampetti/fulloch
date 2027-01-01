@@ -71,6 +71,21 @@ input[type=text], input[type=number], input[type=password], input[type=url], sel
   border: 1px solid var(--border); background: var(--bg); color: var(--text); }
 textarea { resize: vertical; min-height: 4rem; }
 .help { font-size: 0.78rem; color: var(--text-muted); margin-top: 0.2rem; }
+.music-setup { margin-top: 1rem; padding: 1rem; background: var(--surface-2); border-radius: 12px; }
+.music-choices { margin-bottom: .8rem; }
+.music-choices a { color: var(--primary); font-size: .85rem; }
+.speaker-table { border-collapse: collapse; width: 100%; font-size: .85rem; overflow-wrap: anywhere; }
+.speaker-table th, .speaker-table td { text-align: center; padding: .5rem .2rem; border-bottom: 1px solid var(--border); }
+.speaker-table :is(th,td):first-child { text-align: left; width: 35%; }
+.speaker-table small { display: block; color: var(--text-muted); }
+.speaker-table input { width: 1.15rem; height: 1.15rem; accent-color: var(--primary); }
+.music-test div { display: flex; gap: .5rem; }
+.music-test input { min-width: 0; flex: 1; }
+#music-settings button { padding: .45rem .7rem; font-size: .85rem; }
+@media (max-width: 500px) {
+  .speaker-table { font-size: .75rem; }
+  .speaker-table :is(th,td):first-child { width: 26%; }
+}
 .language-select { margin: 0.3rem 0 0.7rem; }
 .language-picker { border: 1px solid var(--border); background: var(--bg); border-radius: 8px; }
 .language-picker > summary { display: flex; align-items: center; gap: 0.5rem; cursor: pointer;
@@ -369,6 +384,10 @@ audio { width: 100%; margin-top: 0.75rem; }
 .settings-card .settings-icon { flex: none; width: 2.25rem; height: 2.25rem; border-radius: .7rem; background: color-mix(in srgb, var(--primary) 12%, var(--surface)); font-size: 1.2rem; }
 .settings-card .cbody { padding: .6rem .25rem .35rem; }
 .settings-section-intro { margin: 0 0 .8rem; color: var(--text-muted); font-size: .85rem; }
+.settings-card[data-section="Proactive Learning"] { scroll-margin-top: 4rem; }
+.proactive-settings .checkbox-row { margin: .75rem 0 0; font-weight: 600; }
+.proactive-settings input[type="checkbox"] { accent-color: var(--primary); flex: none; }
+.proactive-settings .help { margin-bottom: 0; }
 .preset-panel { padding: 1.25rem; margin-bottom: 1rem; border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border)); border-radius: 16px; background: linear-gradient(135deg, color-mix(in srgb, var(--primary) 8%, var(--surface)), var(--surface)); }
 .preset-heading { display: flex; align-items: center; gap: .5rem; }
 .preset-heading h3 { margin: 0; font-size: 1.15rem; }

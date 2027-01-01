@@ -8,6 +8,7 @@ restart-only on Qwen).
 
 import queue
 import sys
+import time
 import types
 from unittest.mock import MagicMock
 
@@ -106,6 +107,40 @@ def _make_assistant(backend="kokoro-onnx"):
     # Stub the (threaded) cache re-render so the test doesn't synthesise.
     obj._rerender_phrase_caches = MagicMock()
     return obj
+
+
+def test_proactive_thresholds_and_fact_opt_out_apply_live(monkeypatch):
+    from core.proactive import ProactiveEngine
+    from core.relevance import relevance_floor
+
+    obj = _make_assistant()
+    monkeypatch.setattr("tools._config.config", {"proactive": None})
+    changes = [
+        {"path": "proactive.min_relevance", "value": 0.76},
+        {"path": "proactive.min_confidence", "value": 0.97},
+        {"path": "proactive.suggest_facts", "value": False},
+    ]
+    assert obj.apply_hot_config(changes) == {c["path"] for c in changes}
+    assert relevance_floor() == 0.76
+    assert ProactiveEngine._settings()["min_confidence"] == 0.97
+    assert not ProactiveEngine._settings()["suggest_facts"]
+    obj.apply_hot_config([{"path": "proactive.suggest_facts", "value": None}])
+    assert ProactiveEngine._settings()["suggest_facts"]
+
+
+def test_proactive_interval_change_reschedules_but_enable_requires_restart(monkeypatch):
+    from core.proactive import ProactiveEngine
+
+    obj = _make_assistant()
+    monkeypatch.setattr("tools._config.config", {"proactive": {"enabled": True}})
+    obj._proactive_engine = ProactiveEngine(obj)
+    applied = obj.apply_hot_config([
+        {"path": "proactive.investigate_min_hours", "value": 2},
+        {"path": "proactive.enabled", "value": False},
+    ])
+    assert applied == {"proactive.investigate_min_hours"}
+    assert obj._proactive_engine._settings()["enabled"]
+    assert 7199 <= obj._proactive_engine._next_run - time.monotonic() <= 10800
 
 
 def test_hot_apply_endpointing_knobs():

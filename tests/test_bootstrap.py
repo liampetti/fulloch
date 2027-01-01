@@ -141,6 +141,24 @@ def test_migrate_fastpath_commands_and_preserve_existing_routes(tmp_path):
     ]}
 
 
+def test_upgrade_music_before_play_preserves_disabled_route(tmp_path):
+    from ruamel.yaml import YAML
+
+    from core.bootstrap import _merge_fastpath_defaults
+
+    source = tmp_path / "seed.yaml"
+    target = tmp_path / "existing.yaml"
+    play = "  - {extractor: play, operation: play}\n"
+    source.write_text("routes:\n  - {extractor: music, operation: music}\n" + play)
+    target.write_text("routes:\n" + play)
+    _merge_fastpath_defaults(source, target)
+    routes = YAML(typ="safe").load(target.read_text())["routes"]
+    assert [r["operation"] for r in routes] == ["music", "play"]
+    target.write_text("routes:\n  - {extractor: music, operation: music, enabled: false}\n" + play)
+    _merge_fastpath_defaults(source, target)
+    assert len(YAML(typ="safe").load(target.read_text())["routes"]) == 2
+
+
 def test_upgrade_stock_english_brightness_routes(tmp_path):
     from pathlib import Path
 

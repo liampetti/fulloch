@@ -43,6 +43,7 @@ async function doInstall() {
       updates['general.wakeword_pattern'] = wakeword.pattern;
     }
     if (sel.ha.url || sel.clear_integrations) updates['home_assistant.url'] = sel.ha.url;
+    if (sel.ha.player !== undefined) updates['home_assistant.music_entity'] = sel.ha.player;
     if (sel.search_url || sel.clear_integrations) updates['search.searxng_url'] = sel.search_url;
     const saveConfig = await putJSON('/config', { updates });
     if (!saveConfig.ok) throw new Error('Could not save setup settings. Please try again.');

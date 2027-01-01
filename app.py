@@ -149,9 +149,6 @@ for _noisy in (
     "datasets",
     "filelock",
     "urllib3",
-    # Spotipy logs complete API responses, including bearer tokens, at DEBUG.
-    # Never allow those payloads into normal application logs.
-    "spotipy",
     # The OpenAI SDK logs full request options and HTTP lifecycle events at
     # DEBUG. Keep those payload-sized lines opt-in while preserving Fulloch's
     # own debug output.

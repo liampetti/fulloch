@@ -114,8 +114,15 @@ responses:
   notes_daily_write_denied: {success: ["{title}은(는) 날짜가 지정된 일기입니다. 과거 날짜의 기록에는 작성하지 않습니다."]}
   notes_append_target_missing: {success: ["추가할 기존 노트 {title}을(를) 찾을 수 없습니다. 기존 노트: {existing}."]}
   ha_invalid_service_data: {success: ["{service} 호출에 대한 데이터가 유효한 JSON이 아니었습니다."]}
-  spotify_unconfigured: {success: ["Spotify가 아직 설정되지 않았습니다. data/credentials.json에 spotify_client_id, spotify_client_secret 및 spotify_refresh_token을 추가하세요."]}
-  spotify_no_match: {success: ["{query}에 대한 확신 있는 Spotify 매칭을 찾을 수 없습니다."]}
+  music_unavailable: {success: ["Music Assistant를 사용할 수 없습니다. Home Assistant 연동을 확인하세요."]}
+  music_target: {success: ["어떤 스피커나 그룹을 사용할까요?"]}
+  music_no_match: {success: ["{query}에 대한 정확한 결과를 찾지 못했어요."]}
+  music_playing_artist: {success: ["{name} 재생 중입니다."]}
+  music_sent: {success: ["요청을 보냈지만 재생을 확인하지 못했어요."]}
+  music_idle: {success: ["재생 중인 곡이 없어요."]}
+  music_no_queue: {success: ["활성 대기열이 없어요."]}
+  music_queue: {success: ["총 {count}개. 현재: {current}. 다음: {following}."]}
+  music_transfer: {success: ["대기열을 {target}에 보냈어요."]}
   busy_phrase: {success: ["현재 다른 방에서 도와주고 있습니다."]}
   notes_search_result_item: {success: ["'{title}'에서: {snippet}"]}
   notes_search_results: {success: ["'{query}'에 대한 사용자 메모에서 {count}개의 후보를 찾았습니다(키워드 또는 주제에 따라 매칭되므로 '{query}'가 문자 그대로 포함되지 않은 항목도 있을 수 있습니다). {items}."]}
@@ -226,6 +233,7 @@ responses:
   agent_live_lookup_unavailable: {success: ["사용 가능한 도구로 이 정보를 확인할 수 없었습니다."]}
   agent_sports_score_unverified: {success: ["그 점수를 확인할 수 없습니다. 최신 결과는 리그 공식 스코어보드나 팀 경기 센터를 확인해 주세요."]}
   agent_no_progress: {success: ["한 번의 교정 후에도 진전을 이룰 수 없었습니다. 현재 계획이 새로운 결과 없이 반복되었습니다."]}
+  agent_search_exhausted: {success: ["검색어를 다듬어 다시 검색했지만 출처에서 확실한 답변을 찾지 못했습니다. 다음을 찾았습니다:"]}
   agent_failed: {success: ["죄송합니다. 그 작업을 완료하지 못했습니다."]}
   agent_research_unavailable: {success: ["현재 배경 조사가 불가능합니다. 조사를 예약하지 않았습니다."]}
   research_request_clarification: {success: ["배경 조사 보고서를 원하셨나요? 그렇다면 조사하고 싶은 내용을 알려 주세요."]}
@@ -420,14 +428,11 @@ responses:
   calc_days_between: {success: ["두 날짜 사이에는 {count}개의 {unit}가 있습니다."]}
   calc_date_of: {success: ["{date}입니다."]}
   calc_conversion: {success: ["{source}는 {result}입니다."]}
-  spotify_playing_music: {success: ["spotify에서 음악을 재생 중입니다."]}
   sing_song_as_lyrics: {success: ["조금 노래 읽어줄게: 달이 떠 있고, 거리는 고요해. 별들이 언덕 위 춤을 추네. 따라서 흥얼거리며 조용한 작은 선율을 즐겨."]}
-  spotify_playing_playlist: {success: ["재생목록 '{name}'을(를) 재생 중입니다."]}
-  spotify_playing_artist: {success: ["Spotify에서 '{name}'을(를) 재생 중입니다."]}
-  spotify_playing_track: {success: ["{artist}의 '{name}'을(를) 재생 중입니다."]}
-  spotify_missing_query: {success: ["아티스트와 곡, 재생목록 이름 또는 검색어를 입력해 주세요."]}
-  spotify_play_failed: {success: ["요청을 Spotify에서 재생할 수 없습니다."]}
-  spotify_shuffle_failed: {success: ["셔플 재생을 켤 수 없었습니다."]}
+  music_playing_track: {success: ["{artist}의 '{name}'을(를) 재생 중입니다."]}
+  music_playing_closest: {success: ["{name} 재생 중입니다 — 요청과 가장 가까운 일치입니다."]}
+  music_missing_query: {success: ["아티스트와 곡, 재생목록 이름 또는 검색어를 입력해 주세요."]}
+  music_shuffle_failed: {success: ["셔플 재생을 켤 수 없었습니다."]}
   obsidian_insert_empty: {success: ["무엇을 삽입해드릴까요?"]}
   obsidian_disabled: {success: ["안전상 대시보드에서 Obsidian 편집이 비활성화되어 있습니다."]}
   obsidian_insert_disconnected: {success: ["Obsidian이 연결되어 있지 않아 커서 위치에 텍스트를 삽입할 수 없습니다."]}
@@ -549,11 +554,6 @@ responses:
   media_previous: {success: ["{target} 이전 곡으로"]}
   media_muted: {success: ["{target} 소리를 끌었습니다"]}
   media_unmuted: {success: ["{target} 소리를 켰습니다"]}
-  spotify_paused: {success: ["Spotify를 일시정지했습니다."]}
-  spotify_resumed: {success: ["Spotify를 계속 재생합니다."]}
-  spotify_skipped: {success: ["Spotify에서 다음 곡으로 건너뛰었습니다."]}
-  spotify_previous: {success: ["Spotify에서 이전 곡으로"]}
-  spotify_no_device: {success: ["Spotify를 제어하지 못했습니다. 활성 장치가 없습니다."]}
   media_no_pause: {success: ["어느 재생기를 일시정지하는지 알 수 없습니다."]}
   media_no_resume: {success: ["어느 재생기를 계속 재생하는지 알 수 없습니다."]}
   media_no_skip: {success: ["어느 재생기를 건너뛰는지 알 수 없습니다."]}
@@ -603,3 +603,5 @@ responses:
   light_on: {success: ["조명을 켜는 명령을 보냈습니다."]}
   light_off: {success: ["조명을 끄는 명령을 보냈습니다."]}
   operation_failed: {error: ["죄송합니다. 요청을 완료하지 못했습니다."]}
+  proactive_announcement_single: {success: ["새로운 발견이 하나 있어요. 읽어 드릴까요, 아니면 앱에서 확인하실래요?"]}
+  proactive_announcement_many: {success: ["새로운 발견이 {count}개 있어요. 읽어 드릴까요, 아니면 앱에서 확인하실래요?"]}

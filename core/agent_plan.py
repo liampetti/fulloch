@@ -6,6 +6,7 @@ them after seeing the prerequisite observation.
 """
 
 import json
+import logging
 from copy import deepcopy
 from dataclasses import dataclass, field
 
@@ -25,6 +26,8 @@ from .agent_search import normalise_search_query
 # key means the plan is repeating instead of exploring, so the no-progress
 # guard stops it before another provider call.
 _MAX_REDUNDANT_DISPATCHES = 2
+
+logger = logging.getLogger(__name__)
 
 
 def action_key(action, registry) -> str:
@@ -322,18 +325,54 @@ class TurnPlan:
 
         return response("agent_not_completed", tasks=", ".join(labels))
 
-    def finish(self, text="", *, include_results=False, composed=False, report_unfinished=True):
-        parts = self.output(include_findings=not composed) if include_results else []
+    def _failure_text(self, step) -> str:
+        """The spoken form of a failed step's result, when it has one."""
+        result = step.result
+        if result is None:
+            return ""
+        return reactive_to_speech(result.text) if result.kind is StepKind.REACTIVE else result.text.strip()
+
+    def _log_step_failures(self) -> None:
+        """Diagnostic trail for failed steps kept out of the user-facing reply.
+
+        Every dispatched result already reaches the turn trace (the info
+        dropdown) and tool errors are logged at dispatch; this adds the plan
+        view — which step failed and why — for turns where the failure is
+        deliberately not repeated in the response.
+        """
         for step in self.steps:
-            if step.status == "blocked" and step.result is not None and step.result.in_output:
-                failure = reactive_to_speech(step.result.text) if step.result.kind is StepKind.REACTIVE else step.result.text.strip()
-                if failure and failure not in " ".join([*parts, text]):
-                    parts.append(failure)
-        # The unfinished-work suffix is only key to the answer when an
-        # operation the user requested never happened. Callers that already
-        # speak the grounded findings can suppress it for optional lookups.
-        suffix = self.unfinished() if report_unfinished else ""
-        for part in (text.strip(), suffix):
+            if step.status != "blocked":
+                continue
+            detail = self._failure_text(step) or step.reason or "no result recorded"
+            logger.info(
+                "Step %d (%s) failed; omitted from composed reply: %s",
+                step.id, self.name(step.action), detail[:300],
+            )
+
+    def finish(self, text="", *, include_results=False, composed=False):
+        parts = self.output(include_findings=not composed) if include_results else []
+        if composed:
+            # The model answered the user from the successful tools. Failure
+            # detail is diagnostic, not part of the answer: keep it in the log
+            # and the turn trace instead of tagging it onto the reply. The
+            # reply itself can still mention a failure — that is the model's
+            # choice, informed by the observations in its history.
+            self._log_step_failures()
+        else:
+            for step in self.steps:
+                if step.status == "blocked" and step.result is not None and step.result.in_output:
+                    failure = self._failure_text(step)
+                    if failure and failure not in " ".join([*parts, text]):
+                        parts.append(failure)
+        # Bookkeeping about unfinished work is diagnostic, never part of the
+        # answer: the user hears the best reply the agent found, and expands
+        # the trace or reads the log when they want the details. A reply is
+        # still expected to address unfinished work itself — that is the
+        # model's choice, informed by the observations in its history.
+        pending_work = self.unfinished()
+        if pending_work:
+            logger.info("Unfinished work omitted from reply: %s", pending_work)
+        for part in (text.strip(),):
             if part and part not in parts:
                 parts.append(part)
         return " ".join(parts)

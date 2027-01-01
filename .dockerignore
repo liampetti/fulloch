@@ -76,6 +76,12 @@ data/voices/*
 !data/voices/*.wav
 !data/voices/*.txt
 data/cache/
+data/people/
+data/household-insights/
+data/*.json*
+data/conversations.sqlite3*
+data/thinking-jobs/
+data/thinking-sources/
 # Runtime packs and custom files must never enter the build context.
 data/intents/*/*
 !data/intents/*/fulloch-responses.yaml

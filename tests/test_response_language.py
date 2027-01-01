@@ -145,7 +145,7 @@ def test_todo_list_uses_localized_join_and_preserves_artifact(monkeypatch):
     from tools import ha_calendar
 
     monkeypatch.setattr(ha_calendar.client, "TODO_ENTITY", "todo.test")
-    monkeypatch.setattr(ha_calendar, "_fetch_pending_todo_items", lambda: [
+    monkeypatch.setattr(ha_calendar, "_fetch_pending_todo_items", lambda entity=None: [
         {"summary": "pain"}, {"summary": "lait"},
     ])
     language_token = current_response_language.set("fr")
@@ -335,8 +335,10 @@ def test_bundled_response_packs_match_english_placeholders():
 def test_note_search_translates_the_result_wrapper(monkeypatch):
     from tools import notes
 
-    monkeypatch.setattr(notes, "_keyword_search", lambda _query: [("Cuisine", "pain", "Cuisine.md"), ("Liste", "lait", "Liste.md")])
-    monkeypatch.setattr(notes, "_semantic_search", lambda _query: [])
+    monkeypatch.setattr(notes, "_keyword_search", lambda _query: [])
+    monkeypatch.setattr(notes, "_semantic_search", lambda _query: [
+        (0.8, "Cuisine", "pain", "Cuisine.md"), (0.7, "Liste", "lait", "Liste.md"),
+    ])
     language_token = current_response_language.set("fr")
     dir_token = current_response_intents_dir.set(str(ROOT))
     try:

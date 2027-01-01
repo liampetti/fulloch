@@ -88,8 +88,15 @@ responses:
   ha_weather_entity_not_found: {success: ["No encontré la entidad meteorológica {entity} en Home Assistant."]}
   ha_entity_unresolved: {success: ["No pude asociar «{entity}» con una entidad de Home Assistant."]}
   ha_invalid_service_data: {success: ["Los datos de la llamada {service} no son JSON válido."]}
-  spotify_unconfigured: {success: ["Spotify no está configurado. Añade spotify_client_id, spotify_client_secret y spotify_refresh_token a data/credentials.json."]}
-  spotify_no_match: {success: ["No encontré un resultado fiable en Spotify para {query}."]}
+  music_unavailable: {success: ["Music Assistant no está disponible. Revisa la integración en Home Assistant."]}
+  music_target: {success: ["¿Qué altavoz o grupo debo usar?"]}
+  music_no_match: {success: ["No hay una coincidencia clara para {query}."]}
+  music_playing_artist: {success: ["Reproduciendo {name}."]}
+  music_sent: {success: ["Envié la solicitud, pero no pude confirmar la reproducción."]}
+  music_idle: {success: ["No se está reproduciendo nada."]}
+  music_no_queue: {success: ["No hay una cola activa."]}
+  music_queue: {success: ["{count} elementos. Actual: {current}. Siguiente: {following}."]}
+  music_transfer: {success: ["Cola enviada a {target}."]}
   busy_phrase: {success: ["Estoy ayudando en otra habitación en este momento."]}
   report_memory_stop: {success: ["Detuve la investigación porque la memoria del sistema estaba saturada. Espera cinco minutos antes de pedirme que lo intente de nuevo."]}
   report_partial_saved: {success: ["Informe parcial guardado"]}
@@ -126,6 +133,7 @@ responses:
   agent_live_lookup_unavailable: {success: ["No pude verificar esa información con las herramientas disponibles."]}
   agent_sports_score_unverified: {success: ["No pude verificar ese marcador. Consulta los resultados oficiales de la liga o el seguimiento del partido en la web del equipo."]}
   agent_no_progress: {success: ["No pude avanzar después de una corrección; el plan se repitió sin nuevos resultados."]}
+  agent_search_exhausted: {success: ["Busqué esto y refiné la consulta, pero las fuentes no me dieron una respuesta sólida. Esto es lo que sí encontré:"]}
   agent_failed: {success: ["Lo siento, no pude terminar."]}
   agent_research_unavailable: {success: ["La investigación en segundo plano no está disponible; no he iniciado ninguna tarea."]}
   research_request_clarification: {success: ["¿Querías un informe de investigación? Si es así, dime qué tema quieres que investigue."]}
@@ -262,14 +270,11 @@ responses:
   calc_days_between: {success: ["Hay {count} {unit} entre esas fechas."]}
   calc_date_of: {success: ["Es el {date}."]}
   calc_conversion: {success: ["{source} equivale a {result}."]}
-  spotify_playing_music: {success: ["Reproduciendo música en Spotify."]}
   sing_song_as_lyrics: {success: ["Puedo leerte una canción: La luna brilla sobre el mar y las estrellas quieren bailar. Tararea esta melodía y que la noche te dé alegría."]}
-  spotify_playing_playlist: {success: ["Reproduciendo tu lista «{name}»."]}
-  spotify_playing_artist: {success: ["Reproduciendo {name} en Spotify."]}
-  spotify_playing_track: {success: ["Reproduciendo {name} de {artist}."]}
-  spotify_missing_query: {success: ["Indica un artista y una canción, una lista o un término de búsqueda."]}
-  spotify_play_failed: {success: ["No pude reproducir tu solicitud en Spotify."]}
-  spotify_shuffle_failed: {success: ["No pude activar la reproducción aleatoria."]}
+  music_playing_track: {success: ["Reproduciendo {name} de {artist}."]}
+  music_playing_closest: {success: ["Reproduciendo {name} — la coincidencia más cercana a tu solicitud."]}
+  music_missing_query: {success: ["Indica un artista y una canción, una lista o un término de búsqueda."]}
+  music_shuffle_failed: {success: ["No pude activar la reproducción aleatoria."]}
   temperature_missing: {success: ["No encontré una lectura de temperatura para {target}."]}
   temperature_unreadable: {success: ["No pude leer la temperatura de {target}."]}
   temperature_current: {success: ["{target} está a {value} {unit}."]}
@@ -342,11 +347,6 @@ responses:
   media_previous: {success: ["Pista anterior en {target}."]}
   media_muted: {success: ["Sonido silenciado en {target}."]}
   media_unmuted: {success: ["Sonido restablecido en {target}."]}
-  spotify_paused: {success: ["Spotify en pausa."]}
-  spotify_resumed: {success: ["Reproducción reanudada en Spotify."]}
-  spotify_skipped: {success: ["Siguiente pista en Spotify."]}
-  spotify_previous: {success: ["Pista anterior en Spotify."]}
-  spotify_no_device: {success: ["No pude controlar Spotify: no encontré ningún dispositivo activo."]}
   media_no_pause: {success: ["No sé qué reproductor pausar."]}
   media_no_resume: {success: ["No sé en qué reproductor reanudar."]}
   media_no_skip: {success: ["No sé en qué reproductor pasar a la siguiente pista."]}
@@ -605,3 +605,5 @@ responses:
   finance_no_timestamp: {success: ["el proveedor no ha facilitado la marca de tiempo"]}
   finance_cache_bypass: {success: ["solicitud de omisión de caché"]}
   finance_cache_allowed: {success: ["caché del proveedor permitida (hasta una hora)"]}
+  proactive_announcement_single: {success: ["Tienes una nueva información — ¿quieres que te la lea, o prefieres mirarla en la aplicación?"]}
+  proactive_announcement_many: {success: ["Tienes {count} nuevas informaciones — ¿quieres que te las lea, o prefieres mirarla en la aplicación?"]}

@@ -22,9 +22,7 @@ from typing import Iterable
 #   - ha_lock / ha_unlock : security — a wrong early unlock is unacceptable.
 #   - play_song           : wrong media mid-sentence is jarring and not silent.
 #   - start_countdown     : commits a timer that then has to be cancelled.
-# Reversible (lights, colour, volume, toggle) and read-only (time, list timers,
- # summaries, skip/resume/pause) intents are absent — they're safe to commit on a
- # deterministic regex match.
+# Transport commands wait for the final speaker or room qualifier.
 SPECULATION_UNSAFE_INTENTS: frozenset[str] = frozenset(
     {
         "ha_lock",
@@ -35,6 +33,13 @@ SPECULATION_UNSAFE_INTENTS: frozenset[str] = frozenset(
         "ha_set_climate",
         "ha_hassil_area",
         "play_song",
+        "pause",
+        "resume",
+        "skip",
+        "previous",
+        "queue_music",
+        "transfer_music",
+        "announce_music",
         "start_countdown",
         "cancel_timer",
         "send_satellite_message",
@@ -47,7 +52,7 @@ SPECULATION_UNSAFE_INTENTS: frozenset[str] = frozenset(
 SPECULATION_SAFE_INTENTS: frozenset[str] = frozenset({
     "turn_on", "turn_off", "ha_set_brightness", "ha_adjust_light_brightness", "ha_set_color",
     "ha_volume_up", "ha_volume_down", "ha_volume_set", "ha_mute",
-    "pause", "resume", "skip", "previous", "ha_stop_cover",
+    "ha_stop_cover",
     "get_current_time", "get_weather_forecast", "get_exchange_rate",
     "get_timer_status", "get_entities_in_area_state",
 })

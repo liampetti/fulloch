@@ -24,7 +24,7 @@ from core.slm import ContextExhaustedError
 def _import_assistant_module():
     """Import core.assistant with audio/asr/tts stubbed (core.slm stays real)."""
     fake = {
-        "core.audio": ["AudioCapture"],
+        "core.audio": ["AudioCapture", "SAMPLE_RATE"],
         "core.asr": ["load_asr_pipeline"],
         "core.tts": [
             "set_voice",

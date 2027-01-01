@@ -3,6 +3,7 @@
 # =============================================================================
 .venv/
 .venv-ci-*/
+.venv-bench-*/
 venv/
 env/
 .venv-wakeword-train
@@ -41,6 +42,12 @@ ha_test/
 data/thinking-jobs
 data/thinking-sources
 data/research-tasks.json
+data/notifications.json
+data/household-insights/
+data/following.json*
+data/routines.json*
+data/playbooks.json*
+data/corrections.json*
 /data/intents/*
 !/data/intents/*/
 /data/intents/*/*
@@ -48,6 +55,11 @@ data/research-tasks.json
 !/data/intents/*/fulloch-fastpath.yaml
 data/conversations.sqlite3
 data/mobile-pairing
+data/notes_index/
+data/people/
+data/profiles.json
+data/profile_sessions.json
+data/dashboard_sessions.json
 
 # =============================================================================
 # IDE and Editors
@@ -139,3 +151,6 @@ scripts/gen_kokoro_demos.py
 searxng_data/settings.yml.new
 data/credentials.backup.json
 data/config.cpu.yml
+
+# Downloaded speaker-embedding weights (Phase 3 benchmark scratch).
+models/

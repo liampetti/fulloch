@@ -35,7 +35,7 @@ from core.language_learning import (
 )
 from core.learning_languages import LANGUAGES, SPEECH_BACKENDS, Language, voice_languages
 from core.learning_stickers import CATALOGUE
-from core.satellite_context import current_conversation_id
+from core.satellite_context import current_conversation_id, current_user_identity
 from core.tts_session import TtsSession
 
 from .chat_attachments import prepare_chat_image, read_image_form
@@ -121,10 +121,13 @@ img {{ max-width: 100%; height: auto; }}
 .document-action {{ position: fixed; top: 14px; right: 16px; width: 34px; height: 34px; display: grid; place-items: center; border: 0; border-radius: 7px; background: transparent; color: inherit; cursor: pointer; }}
 .document-action:hover {{ background: #8882; }} .document-action:disabled {{ opacity: .5; cursor: wait; }}
 .document-action svg {{ width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }}
+#document-speak {{ right: 58px; }} #document-speak.speaking {{ color: #c44; }}
 #document-editor {{ box-sizing: border-box; width: 100%; min-height: 75vh; resize: vertical; border: 1px solid #8885; border-radius: 8px; padding: 16px; background: transparent; color: inherit; font: .95rem/1.6 ui-monospace, monospace; }}
 #document-error {{ color: #c44; font-size: .9rem; }}
 @media (prefers-color-scheme: dark) {{ body {{ background: #121a16; color: #e5eee8; }} pre, code {{ background: #202b25; }} blockquote {{ color: #b7c6bd; }} th, td {{ border-color: #3b4b42; }} a {{ color: #62c9af; }} }}
-</style><script src="/static/js/document-viewer.js" defer></script></head><body>
+</style><script type="module" src="/static/js/document-viewer.js"></script></head><body>
+<button class="document-action" id="document-speak" type="button" aria-label="Read document aloud" title="Read document aloud">
+<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M11 5 6 9H3v6h3l5 4V5Z"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/><path d="M18.6 5.4a9.5 9.5 0 0 1 0 13.2"/></svg></button>
 <button class="document-action" id="document-action" type="button" aria-label="Edit document" title="Edit document">
 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m16 3 5 5L8 21H3v-5ZM14 5l5 5"/></svg></button>
 <main><p id="document-error" role="alert" hidden></p><article id="document-content">{body}</article>
@@ -189,6 +192,13 @@ class ExclusiveEnd(BaseModel):
 
 class SpeakRequest(BaseModel):
     text: str
+    # Read-aloud from a document should not dump the whole text into the
+    # conversation; callers that want the transcript keep the default.
+    emit: bool = True
+    # Single-speaker targeting, like /replay: the read-aloud client connects
+    # a playback satellite and names it. Omitted keeps the legacy
+    # household-wide broadcast.
+    satellite_id: Optional[str] = Field(default=None, min_length=1, max_length=256)
 
 
 class ReplayRequest(SpeakRequest):
@@ -206,6 +216,12 @@ class StopRequest(BaseModel):
 
 class FactRequest(BaseModel):
     text: str
+
+
+class FactImportRequest(BaseModel):
+    """Bounded Markdown paste for the one-time facts import."""
+    markdown: str
+    confirmed: list[int] = []
 
 
 class NoteRequest(BaseModel):
@@ -239,6 +255,34 @@ class ThinkingTaskRequest(BaseModel):
     task: str
 
 
+class _ChatSession:
+    """One person's live conversation state.
+
+    A single-user installation has exactly one session (``key is None``)
+    backed by the legacy shared database. In household mode every profile
+    resolves (lazily) to its own session: a private conversation store,
+    transcript mirror, SSE subscribers and learning slot — so two people
+    can never read, search, broadcast or overwrite each other's history.
+    """
+
+    def __init__(self, key, store):
+        self.key = key  # user_id, or None for the shared/guest session
+        self.store = store
+        self.history_log, self.restored_context = store.active()
+        self.active_chat_id = store.chat_id()
+        self.active_is_learning = store.learning(self.active_chat_id) is not None
+        self.reopened_at = None
+        self.conversation_revision = 0
+        self.history_lock = threading.RLock()
+        self.pending_titles: dict = {}
+        self.title_worker_running = False
+        self.subscribers: list = []
+        self.browser_streams: dict = {}
+        self.startup_greeting_seeded = bool(self.history_log)
+        self.conversation_storage_healthy = True
+        self.active_learning = None
+
+
 def register_chat_routes(
     app: FastAPI,
     context: AppContext,
@@ -256,34 +300,95 @@ def register_chat_routes(
     lifecycle = context.lifecycle
     from .conversations import NEW_CHAT_TITLE, ConversationStore, conversation_title
 
-    store = ConversationStore(os.environ.get(
-        "FULLOCH_CONVERSATION_DB", str(Path(context.config_path).parent / "conversations.sqlite3"),
-    ))
-    history_log, restored_context = store.active()
-    active_chat_id = store.chat_id()
-    active_is_learning = store.learning(active_chat_id) is not None
-    reopened_at = None
-    conversation_revision = 0
-    history_lock = threading.RLock()
+    # One chat session per person. The shared session (key None) keeps the
+    # legacy single-user store and doubles as the guest fallback in household
+    # mode; per-profile sessions are created lazily on first use. Identity is
+    # resolved server-side (dashboard middleware or the turn worker) — never
+    # from prompts, tool arguments or client headers.
+    _sessions: dict = {}
+    _sessions_lock = threading.Lock()
+
+    def _shared_db_path() -> str:
+        """Conversation database for the key-None (general household) session.
+
+        Always the shared database beside config.yml — the same store a
+        single-user install uses. In household mode unidentified context
+        (no PIN session, unmatched voice) falls back to it, so enabling
+        profiles never partitions the household's own chat history away
+        from guests; it only adds per-profile databases on top.
+        """
+        return os.environ.get(
+            "FULLOCH_CONVERSATION_DB",
+            str(Path(context.config_path).parent / "conversations.sqlite3"),
+        )
+
+    def _session_for(key) -> _ChatSession:
+        with _sessions_lock:
+            session = _sessions.get(key)
+            if session is None:
+                if key is None:
+                    store = ConversationStore(_shared_db_path())
+                else:
+                    from .household import user_db_path
+
+                    store = ConversationStore(user_db_path(key))
+                session = _ChatSession(key, store)
+                _sessions[key] = session
+            return session
+
+    def current_session() -> _ChatSession:
+        """The session for the identity bound to this request or turn."""
+        identity = current_user_identity.get()
+        return _session_for(identity.user_id if identity is not None else None)
+
+    def _session_with_learning(session_id: str):
+        """Find the session owning a learning reservation.
+
+        Learning turns arrive from satellite threads, which carry no request
+        identity; the reservation id itself is the lookup key.
+        """
+        with _sessions_lock:
+            sessions = list(_sessions.values())
+        return next(
+            (s for s in sessions if s.active_learning and s.active_learning["id"] == session_id),
+            None,
+        )
+
     conversation_gate = threading.Lock()
-    pending_titles: dict[str, tuple[int, list[str]]] = {}
-    title_worker_running = False
-    subscribers: list[queue.Queue] = []
-    browser_streams: dict[str, int] = {}
     subscribers_lock = threading.Lock()
     proactive_slots = threading.BoundedSemaphore(PROACTIVE_REQUEST_LIMIT)
-    startup_greeting_seeded = bool(history_log)
-    conversation_storage_healthy = True
     learn_enabled = False
-    active_learning = None
+
+    # Eagerly open the legacy store so schema errors surface at startup and
+    # first-run setup can attach history to the shared session.
+    _session_for(None)
+
+    # Assistant history views that follow the bound identity in household
+    # mode (per-owner buckets) and the shared lists otherwise. Tests and
+    # lightweight hosts may attach a stub assistant; fall back gracefully.
+    def _dashboard_history(assistant):
+        view = getattr(assistant, "dashboard_history", None)
+        if callable(view):
+            return view()
+        history = getattr(assistant, "_history", None)
+        return history if isinstance(history, list) else []
+
+    def _satellite_histories_view(assistant):
+        view = getattr(assistant, "satellite_histories", None)
+        if callable(view):
+            return view()
+        histories = getattr(assistant, "_satellite_histories", None)
+        return histories if isinstance(histories, dict) else {}
 
     def browser_tab(request):
         tab = request.headers.get("x-fulloch-tab", "")
         return tab if re.fullmatch(r"[0-9a-f]{32}", tab) else None
 
     def exclusive_owner():
-        if active_learning:
-            return ("learn", active_learning["tab"], active_learning["id"], "Dashboard browser", None)
+        session = current_session()
+        learning = session.active_learning
+        if learning:
+            return ("learn", learning["tab"], learning["id"], "Dashboard browser", None)
         assistant = context.assistant
         owner = getattr(assistant, "conversation_owner_id", None)
         if not isinstance(owner, str):
@@ -307,13 +412,13 @@ def register_chat_routes(
         if not learn_enabled:
             raise HTTPException(status_code=403, detail="Language practice is disabled.")
 
-    def stop_learning(session_id=None, *, tab=None):
-        nonlocal active_learning
-        with history_lock:
-            session = active_learning
+    def stop_learning(session_id=None, *, tab=None, s=None):
+        s = s if s is not None else current_session()
+        with s.history_lock:
+            session = s.active_learning
             if not session or (session_id and session["id"] != session_id) or (tab and session["tab"] != tab):
                 return False
-            active_learning = None
+            s.active_learning = None
             if session["turn"]:
                 session["turn"].stop()
             if session["timer"]:
@@ -322,14 +427,33 @@ def register_chat_routes(
             broadcast_event({"role": "exclusive_changed"})
             return True
 
-    def arm_learning_idle(session, playback_seconds=0):
+    def end_learning_for_user(user_id):
+        """Teardown hook installed on the context for the profile routes.
+
+        Locking or switching a profile must not leave that person's lesson
+        running — or still writable — under the new session: the reservation
+        is released here, so later practice turns (HTTP or satellite) find no
+        active lesson and are refused.
+        """
+        if not user_id:
+            return
+        with _sessions_lock:
+            session = _sessions.get(user_id)
+        if session is None:
+            return
+        with session.history_lock:
+            stop_learning(s=session)
+
+    context.end_learning_for_user = end_learning_for_user
+
+    def arm_learning_idle(s, session, playback_seconds=0):
         if session["timer"]:
             session["timer"].cancel()
 
         def expire():
-            with history_lock:
-                if active_learning is session and session["timer"] is timer and not session["turn"]:
-                    stop_learning(session["id"])
+            with s.history_lock:
+                if s.active_learning is session and session["timer"] is timer and not session["turn"]:
+                    stop_learning(session["id"], s=s)
 
         timer = threading.Timer(LEARNING_IDLE_SECONDS + playback_seconds, expire)
         timer.daemon = True
@@ -345,15 +469,14 @@ def register_chat_routes(
             raise HTTPException(status_code=409, detail="End the current exclusive session before starting Learn.")
         return session_id, tab
 
-    def activate_learning(session_id, tab):
-        nonlocal active_learning
-        active_learning = {
-            "id": session_id, "tab": tab, "chat": active_chat_id, "timer": None, "turn": None,
+    def activate_learning(s, session_id, tab):
+        s.active_learning = {
+            "id": session_id, "tab": tab, "chat": s.active_chat_id, "timer": None, "turn": None,
             "pending": None, "notice": "", "unlocks": [],
         }
-        arm_learning_idle(active_learning)
+        arm_learning_idle(s, s.active_learning)
         assistant = context.assistant
-        state = store.learning(active_chat_id)
+        state = s.store.learning(s.active_chat_id)
         assistant.set_learning_phrases(session_id, learning_phrases(state))
         settings = state["settings"]
         if getattr(assistant, "_tts_backend", None) == "pocket-tts-pytorch" and supports_lesson(settings):
@@ -363,10 +486,11 @@ def register_chat_routes(
                 logger.exception("Could not prepare Pocket TTS lesson languages")
         broadcast_event({"role": "exclusive_changed"})
 
-    def assistant_context():
-        history = getattr(context.assistant, "_history", None)
-        satellite_histories = getattr(context.assistant, "_satellite_histories", {})
-        visible_satellites = {event.get("satellite_id") for event in history_log if event.get("source") == "voice"}
+    def assistant_context(s):
+        assistant = context.assistant
+        history = _dashboard_history(assistant)
+        satellite_histories = _satellite_histories_view(assistant)
+        visible_satellites = {event.get("satellite_id") for event in s.history_log if event.get("source") == "voice"}
         return {
             "dashboard": list(history[-50:]) if isinstance(history, list) else [],
             "satellites": {key: list(value[-50:]) for key, value in satellite_histories.items()
@@ -375,7 +499,8 @@ def register_chat_routes(
         }
 
     def apply_context(events, saved, *, restore_satellites=False):
-        history = getattr(context.assistant, "_history", None)
+        assistant = context.assistant
+        history = _dashboard_history(assistant)
         if not isinstance(history, list):
             return
         dashboard = saved.get("dashboard", []) if isinstance(saved, dict) else saved
@@ -385,31 +510,38 @@ def register_chat_routes(
                          and event.get("source") == "text" and isinstance(event.get("content"), str)]
         history[:] = dashboard[-50:]
         if restore_satellites and isinstance(saved, dict):
-            satellite_histories = getattr(context.assistant, "_satellite_histories", None)
+            satellite_histories = _satellite_histories_view(assistant)
             if isinstance(satellite_histories, dict):
-                restored_at = getattr(context.assistant, "_restored_voice_context", None)
+                restored_at = getattr(assistant, "_restored_voice_context", None)
                 if not isinstance(restored_at, dict):
                     restored_at = {}
                 for satellite_id, entries in saved.get("satellites", {}).items():
                     if isinstance(satellite_id, str) and isinstance(entries, list):
                         satellite_histories[satellite_id] = entries[-50:]
                         restored_at[satellite_id] = time.monotonic()
-                context.assistant._restored_voice_context = restored_at
-        if hasattr(context.assistant, "_laya_context"):
-            context.assistant._laya_context = None
+                assistant._restored_voice_context = restored_at
+        if hasattr(assistant, "_laya_context"):
+            assistant._laya_context = None
 
     def clear_voice_context():
-        histories = getattr(context.assistant, "_satellite_histories", None)
-        if isinstance(histories, dict):
-            histories.clear()
-        restored = getattr(context.assistant, "_restored_voice_context", None)
-        if isinstance(restored, dict):
-            restored.clear()
-        for satellite in getattr(context.assistant, "satellites", {}).values():
+        assistant = context.assistant
+        clear = getattr(assistant, "clear_owner_voice_context", None)
+        if callable(clear):
+            # The assistant clears the bound identity's satellite histories,
+            # restore markers and Laya context itself.
+            clear()
+        else:
+            histories = getattr(assistant, "_satellite_histories", None)
+            if isinstance(histories, dict):
+                histories.clear()
+            restored = getattr(assistant, "_restored_voice_context", None)
+            if isinstance(restored, dict):
+                restored.clear()
+        for satellite in getattr(assistant, "satellites", {}).values():
             satellite.fastpath_light_context = None
             satellite.pending_light_clarification = None
-        if hasattr(context.assistant, "_startup_greeting_response"):
-            context.assistant._startup_greeting_response = None
+        if hasattr(assistant, "_startup_greeting_response"):
+            assistant._startup_greeting_response = None
 
     @contextmanager
     def manage_conversation():
@@ -442,28 +574,41 @@ def register_chat_routes(
                 arbiter.release("dashboard-management")
             conversation_gate.release()
 
-    def broadcast_event(event: dict) -> None:
-        with subscribers_lock:
-            dead = []
-            for q in subscribers:
-                try:
-                    q.put_nowait(event)
-                except queue.Full:
-                    dead.append(q)
-                except Exception:
-                    dead.append(q)
-            for q in dead:
-                subscribers.remove(q)
+    def broadcast_event(event: dict, session=None) -> None:
+        """Fan out one event to a session's subscribers, or to every session.
 
-    def generate_titles() -> None:
-        nonlocal title_worker_running
+        Conversation events name their session so a household member never
+        receives another person's transcript updates; app-level events
+        (exclusive changes, satellite changes, setup) go to everyone.
+        """
+        with _sessions_lock:
+            sessions = [session] if session is not None else list(_sessions.values())
+        with subscribers_lock:
+            for target in sessions:
+                dead = []
+                for q in target.subscribers:
+                    try:
+                        q.put_nowait(event)
+                    except queue.Full:
+                        dead.append(q)
+                    except Exception:
+                        dead.append(q)
+                for q in dead:
+                    target.subscribers.remove(q)
+
+    # Share the fan-out with other route families (notifications, etc.).
+    context.sse_broadcast = broadcast_event
+
+    def generate_titles(s) -> None:
+        # Runs on a background thread: the session is captured at enqueue
+        # time because threads carry no request identity.
         while True:
-            with history_lock:
-                if not pending_titles:
-                    title_worker_running = False
+            with s.history_lock:
+                if not s.pending_titles:
+                    s.title_worker_running = False
                     return
-                chat_id = next(iter(pending_titles))
-                request = pending_titles[chat_id]
+                chat_id = next(iter(s.pending_titles))
+                request = s.pending_titles[chat_id]
             message_chars, messages = request
             token = current_conversation_id.set(chat_id)
             try:
@@ -474,56 +619,54 @@ def register_chat_routes(
                     raw = None
                 lines = raw.strip().splitlines() if isinstance(raw, str) else []
                 title = " ".join(lines[0].strip("`\"' ").split())[:80].rstrip() if lines else ""
-                with history_lock:
-                    if pending_titles.get(chat_id) is not request:
+                with s.history_lock:
+                    if s.pending_titles.get(chat_id) is not request:
                         continue
                     if not any(char.isalnum() for char in title) or title.casefold() == NEW_CHAT_TITLE.casefold():
-                        current_title, _ = store.title_info(chat_id) or (None, 0)
+                        current_title, _ = s.store.title_info(chat_id) or (None, 0)
                         if current_title and current_title != NEW_CHAT_TITLE:
                             continue
                         title = " ".join(messages[0].split())[:80].rstrip()
-                    if store.set_title(chat_id, title, message_chars):
+                    if s.store.set_title(chat_id, title, message_chars):
                         broadcast_event({
                             "role": "conversation_title", "conversation_id": chat_id,
-                            "title": title, "revision": conversation_revision,
-                        })
+                            "title": title, "revision": s.conversation_revision,
+                        }, s)
             except Exception:
                 logger.exception("Could not save conversation title")
             finally:
                 current_conversation_id.reset(token)
-                with history_lock:
-                    if pending_titles.get(chat_id) is request:
-                        del pending_titles[chat_id]
+                with s.history_lock:
+                    if s.pending_titles.get(chat_id) is request:
+                        del s.pending_titles[chat_id]
 
-    def queue_conversation_title() -> None:
-        # Called with history_lock held, after the reply has been persisted.
-        nonlocal title_worker_running
+    def queue_conversation_title(s) -> None:
+        # Called with s.history_lock held, after the reply has been persisted.
         assistant = context.assistant
         if getattr(assistant, "llm_enabled", True) is False or not callable(
             getattr(assistant, "generate_conversation_title", None)
         ):
             return
-        messages = [event["content"].strip() for event in history_log
+        messages = [event["content"].strip() for event in s.history_log
                     if event.get("role") == "user" and event.get("source") in {"text", "voice"}
                     and isinstance(event.get("content"), str) and event["content"].strip()]
         message_chars = sum(map(len, messages))
         if not messages:
             return
-        if active_chat_id in pending_titles:
-            previous_chars = pending_titles[active_chat_id][0]
+        if s.active_chat_id in s.pending_titles:
+            previous_chars = s.pending_titles[s.active_chat_id][0]
         else:
-            previous_chars = (store.title_info(active_chat_id) or (None, 0))[1]
+            previous_chars = (s.store.title_info(s.active_chat_id) or (None, 0))[1]
         if previous_chars and message_chars - previous_chars < CONVERSATION_TITLE_UPDATE_CHARS:
             return
         if len(messages) > 6:
             messages = messages[:1] + messages[-5:]
-        pending_titles[active_chat_id] = (message_chars, [text[:240] for text in messages])
-        if not title_worker_running:
-            title_worker_running = True
-            threading.Thread(target=generate_titles, name="conversation-title", daemon=True).start()
+        s.pending_titles[s.active_chat_id] = (message_chars, [text[:240] for text in messages])
+        if not s.title_worker_running:
+            s.title_worker_running = True
+            threading.Thread(target=generate_titles, args=(s,), name="conversation-title", daemon=True).start()
 
     def on_turn(event: dict) -> None:
-        nonlocal conversation_storage_healthy
         # Native lifecycle events have no chat role and aren't dashboard messages.
         if not event.get("role"):
             if event.get("type") == "satellites.changed":
@@ -531,128 +674,139 @@ def register_chat_routes(
             elif event.get("type") == "learn.transcript":
                 on_learning_transcript(event)
             return
-        with history_lock:
+        # Dashboard turns run on a request thread (identity bound by the
+        # middleware and copied into the threadpool); voice satellites carry
+        # no identity until a confident match exists, so their events land in
+        # the shared/guest session. Proactive speech rebinds the identity
+        # inside its worker thread (see _start_proactive).
+        s = current_session()
+        with s.history_lock:
             chat_id = event.get("conversation_id")
             if event["role"] == "thinking" and not chat_id:
                 return
             proactive_text = event["role"] == "assistant" and event.get("source") == "proactive"
-            if chat_id and chat_id != active_chat_id:
-                if proactive_text and store.title_info(chat_id) is None:
+            if chat_id and chat_id != s.active_chat_id:
+                if proactive_text and s.store.title_info(chat_id) is None:
                     # The conversation it targeted is gone; keep the text in
                     # the active one instead of dropping it.
                     chat_id = None
                 else:
                     try:
-                        if store.append_archived(chat_id, event):
-                            broadcast_event({"role": "conversation_history_changed"})
+                        if s.store.append_archived(chat_id, event):
+                            broadcast_event({"role": "conversation_history_changed"}, s)
                     except Exception:
                         logger.exception("Could not persist an event for an archived conversation")
                     return
-            event = {**event, "conversation_id": active_chat_id}
-            if active_is_learning:
+            event = {**event, "conversation_id": s.active_chat_id}
+            if s.active_is_learning:
                 if proactive_text:
                     # Learning owns the voice, so the announcement cannot be
                     # spoken. Persist it as text — live and across reloads —
                     # so it is readable when the lesson ends.
                     try:
-                        store.append_learning(active_chat_id, [event], store.learning(active_chat_id))
+                        s.store.append_learning(s.active_chat_id, [event], s.store.learning(s.active_chat_id))
                     except Exception:
                         logger.exception("Could not persist proactive speech during a lesson")
-                        conversation_storage_healthy = False
-                    history_log.append(event)
-                    broadcast_event({**event, "revision": conversation_revision})
+                        s.conversation_storage_healthy = False
+                    s.history_log.append(event)
+                    broadcast_event({**event, "revision": s.conversation_revision}, s)
                 return
-            history_log.append(event)
+            s.history_log.append(event)
             history_changed = False
             if event.get("role") != "reset":
-                saved = assistant_context() if event.get("role") == "assistant" and event.get("source") in {"text", "voice"} else None
+                saved = assistant_context(s) if event.get("role") == "assistant" and event.get("source") in {"text", "voice"} else None
                 try:
-                    history_changed = store.append(event, saved)
+                    history_changed = s.store.append(event, saved)
                 except Exception:
                     logger.exception("Could not persist the active conversation")
-                    conversation_storage_healthy = False
+                    s.conversation_storage_healthy = False
             broadcast_event({
-                **event, "revision": conversation_revision,
+                **event, "revision": s.conversation_revision,
                 **({"conversation_history_changed": True} if history_changed else {}),
-            })
-            if not conversation_storage_healthy:
+            }, s)
+            if not s.conversation_storage_healthy:
                 broadcast_event({"role": "conversation_storage_error", "ts": time.time(),
-                                 "revision": conversation_revision})
+                                 "revision": s.conversation_revision}, s)
             elif event["role"] == "assistant" and event.get("source") in {"text", "voice"}:
-                queue_conversation_title()
+                queue_conversation_title(s)
 
-    def conversation_changed(role):
-        # Called with history_lock held, so no turn can be broadcast between
+    def conversation_changed(s, role):
+        # Called with s.history_lock held, so no turn can be broadcast between
         # the transcript change and its notification.
-        nonlocal active_chat_id, active_is_learning, conversation_revision
-        nonlocal startup_greeting_seeded, conversation_storage_healthy, reopened_at
-        active_chat_id = store.chat_id()
-        active_is_learning = store.learning(active_chat_id) is not None
-        reopened_at = time.time() if role == "conversation_loaded" else None
-        conversation_revision += 1
-        startup_greeting_seeded = True
-        conversation_storage_healthy = True
-        broadcast_event({"role": role, "ts": time.time(), "revision": conversation_revision})
-        return {"ok": True, "revision": conversation_revision}
+        s.active_chat_id = s.store.chat_id()
+        s.active_is_learning = s.store.learning(s.active_chat_id) is not None
+        s.reopened_at = time.time() if role == "conversation_loaded" else None
+        s.conversation_revision += 1
+        s.startup_greeting_seeded = True
+        s.conversation_storage_healthy = True
+        broadcast_event({"role": role, "ts": time.time(), "revision": s.conversation_revision}, s)
+        return {"ok": True, "revision": s.conversation_revision}
 
-    def clear_chat():
+    def clear_chat(s):
         clear_voice_context()
-        history_log.clear()
+        s.history_log.clear()
         apply_context([], [])
 
     def begin_chat_turn() -> str:
-        """Roll over before a foreground turn reads or appends any chat context."""
-        with history_lock:
-            if active_is_learning or not conversation_storage_healthy:
-                return active_chat_id
+        """Apply the idle timeout to turns without a pinned conversation."""
+        s = current_session()
+        with s.history_lock:
+            if s.active_is_learning or not s.conversation_storage_healthy:
+                return s.active_chat_id
             last_request = next((
-                event["ts"] for event in reversed(history_log)
+                event["ts"] for event in reversed(s.history_log)
                 if event.get("role") == "user" and event.get("source") in {"text", "voice"}
                 and not event.get("busy") and isinstance(event.get("ts"), (int, float))
             ), None)
             if last_request is None:
-                return active_chat_id
-            idle_seconds = time.time() - max(last_request, reopened_at or last_request)
+                return s.active_chat_id
+            idle_seconds = time.time() - max(last_request, s.reopened_at or last_request)
             if idle_seconds <= CHAT_SESSION_TIMEOUT_S:
-                return active_chat_id
+                return s.active_chat_id
             try:
-                store.start_new(assistant_context())
+                s.store.start_new(assistant_context(s))
             except Exception:
-                logger.exception("Could not archive idle conversation %s", active_chat_id)
-                return active_chat_id
-            logger.info("Archived conversation %s after %.0fs of inactivity", active_chat_id, idle_seconds)
-            clear_chat()
-            conversation_changed("reset")
-            return active_chat_id
+                logger.exception("Could not archive idle conversation %s", s.active_chat_id)
+                return s.active_chat_id
+            logger.info("Archived conversation %s after %.0fs of inactivity", s.active_chat_id, idle_seconds)
+            clear_chat(s)
+            conversation_changed(s, "reset")
+            return s.active_chat_id
 
     def _start_proactive(*args, **kwargs) -> bool:
         """Bound pending speech work rather than growing request threads."""
         if not proactive_slots.acquire(blocking=False):
             return False
+        # Carry the requester's identity into the worker thread so emitted
+        # events persist to (and broadcast on) that person's session.
+        identity = current_user_identity.get()
 
         def run() -> None:
+            token = current_user_identity.set(identity) if identity is not None else None
             try:
                 context.assistant.speak_proactive(*args, **kwargs)
             finally:
+                if token is not None:
+                    current_user_identity.reset(token)
                 proactive_slots.release()
 
         threading.Thread(target=run, daemon=True, name="dashboard-proactive").start()
         return True
 
-    def _seed_startup_greeting(assistant) -> None:
-        nonlocal startup_greeting_seeded
+    def _seed_startup_greeting(assistant, s) -> None:
         greeting = getattr(assistant, "greeting_text", "").strip() if assistant else ""
         if not greeting:
             return
-        with history_lock:
-            if startup_greeting_seeded or active_is_learning:
+        with s.history_lock:
+            if s.startup_greeting_seeded or s.active_is_learning:
                 return
-            startup_greeting_seeded = True
+            s.startup_greeting_seeded = True
             on_turn({"role": "assistant", "content": greeting, "ts": time.time(), "source": "startup"})
 
     def chat_events(chat_id):
-        with history_lock:
-            return list(history_log) if chat_id == active_chat_id else store.events_for_chat(chat_id)
+        s = current_session()
+        with s.history_lock:
+            return list(s.history_log) if chat_id == s.active_chat_id else s.store.events_for_chat(chat_id)
 
     def _attach_turn_listener(assistant) -> None:
         nonlocal learn_enabled
@@ -663,13 +817,16 @@ def register_chat_routes(
             config = {}
         learning_config = config.get("language_learning") if isinstance(config, dict) else None
         learn_enabled = isinstance(learning_config, dict) and learning_config.get("enabled") is True
-        assistant._chat_id_provider = lambda: active_chat_id
+        # Resolve per turn: dashboard turns see the requester's session,
+        # unidentified voice turns the shared one.
+        assistant._chat_id_provider = lambda: current_session().active_chat_id
         assistant._chat_events_provider = chat_events
         assistant._chat_turn_start = begin_chat_turn
-        if history_log and not active_is_learning:
-            apply_context(history_log, restored_context, restore_satellites=True)
+        shared = _session_for(None)
+        if shared.history_log and not shared.active_is_learning:
+            apply_context(shared.history_log, shared.restored_context, restore_satellites=True)
         assistant.register_turn_listener(on_turn)
-        _seed_startup_greeting(assistant)
+        _seed_startup_greeting(assistant, shared)
 
     context.on_attach(_attach_turn_listener)
 
@@ -712,19 +869,20 @@ def register_chat_routes(
 
     @app.get("/history")
     def get_history(state: bool = False) -> JSONResponse:
-        _seed_startup_greeting(context.assistant)
-        with history_lock:
+        s = current_session()
+        _seed_startup_greeting(context.assistant, s)
+        with s.history_lock:
             if state:
-                title_info = store.title_info(active_chat_id)
+                title_info = s.store.title_info(s.active_chat_id)
                 return JSONResponse({
-                    "events": [event for event in history_log if event.get("role") != "reset"],
-                    "active_id": active_chat_id if title_info else None,
-                    "conversation_id": active_chat_id,
-                    "title": (title_info[0] or conversation_title(history_log)) if title_info else None,
-                    "revision": conversation_revision,
-                    "persisted": conversation_storage_healthy,
+                    "events": [event for event in s.history_log if event.get("role") != "reset"],
+                    "active_id": s.active_chat_id if title_info else None,
+                    "conversation_id": s.active_chat_id,
+                    "title": (title_info[0] or conversation_title(s.history_log)) if title_info else None,
+                    "revision": s.conversation_revision,
+                    "persisted": s.conversation_storage_healthy,
                 })
-            return JSONResponse(list(history_log))
+            return JSONResponse(list(s.history_log))
 
     def resolve_document(document_path: str) -> Path:
         """Resolve a visible Markdown document without exposing the filesystem."""
@@ -781,6 +939,7 @@ def register_chat_routes(
 
     @app.post("/api/documents/search")
     def search_documents(req: DocumentSearchRequest) -> JSONResponse:
+        from core.relevance import relevance_floor
         from tools import notes
         from tools.notes_root import get_notes_root
 
@@ -793,7 +952,7 @@ def register_chat_routes(
             return JSONResponse({"results": []})
         try:
             matches = notes._get_index().search_documents(
-                query, allowed_files=set(documents), k=50, min_score=notes.SEMANTIC_MIN_SCORE,
+                query, allowed_files=set(documents), k=50, min_score=relevance_floor(),
             )
         except Exception as error:
             logger.exception("Document semantic search failed")
@@ -854,45 +1013,49 @@ def register_chat_routes(
     @app.post("/reset")
     def reset_chat(request: Request) -> dict:
         require_ready()
-        with manage_conversation(), history_lock:
+        s = current_session()
+        with manage_conversation(), s.history_lock:
             guard_chat(request)
-            stop_learning()
-            store.clear()
-            pending_titles.pop(active_chat_id, None)
-            clear_chat()
+            stop_learning(s=s)
+            s.store.clear()
+            s.pending_titles.pop(s.active_chat_id, None)
+            clear_chat(s)
             # Keep the marker in the legacy /history response.
-            history_log.append({"role": "reset", "ts": time.time()})
-            conversation_changed("reset")
+            s.history_log.append({"role": "reset", "ts": time.time()})
+            conversation_changed(s, "reset")
         return {"ok": True}
 
     @app.post("/conversations/new")
     def new_conversation(request: Request) -> dict:
         require_ready()
-        with manage_conversation(), history_lock:
+        s = current_session()
+        with manage_conversation(), s.history_lock:
             guard_chat(request)
-            if not conversation_storage_healthy:
+            if not s.conversation_storage_healthy:
                 raise HTTPException(status_code=503, detail="The active conversation could not be fully persisted")
-            store.start_new(assistant_context())
-            stop_learning()
-            clear_chat()
-            return conversation_changed("reset")
+            s.store.start_new(assistant_context(s))
+            stop_learning(s=s)
+            clear_chat(s)
+            return conversation_changed(s, "reset")
 
     @app.get("/learn/stickers")
     def sticker_book(target: Language, request: Request) -> dict:
         require_ready()
         require_learn_enabled()
-        with history_lock:
+        s = current_session()
+        with s.history_lock:
             guard_chat(request)
-            return store.stickers(target, full=True)
+            return s.store.stickers(target, full=True)
 
     @app.post("/learn/goal")
     def sticker_goal(req: StickerGoal, request: Request) -> dict:
         require_ready()
         require_learn_enabled()
-        with history_lock:
+        s = current_session()
+        with s.history_lock:
             guard_chat(request)
             try:
-                store.set_sticker_goal(req.target, req.sticker)
+                s.store.set_sticker_goal(req.target, req.sticker)
             except ValueError as error:
                 raise HTTPException(status_code=422, detail=str(error)) from error
             return {"ok": True}
@@ -901,15 +1064,17 @@ def register_chat_routes(
     def saved_lessons(request: Request, offset: int = Query(0, ge=0, le=2**63 - 1)) -> dict:
         require_ready()
         require_learn_enabled()
-        with history_lock:
+        s = current_session()
+        with s.history_lock:
             guard_chat(request)
-            return store.lessons(offset)
+            return s.store.lessons(offset)
 
     @app.post("/learn/start")
     def start_learning(settings: LearningSettings, request: Request) -> dict:
         require_ready()
         require_learn_enabled()
-        with manage_conversation(), history_lock:
+        s = current_session()
+        with manage_conversation(), s.history_lock:
             guard_chat(request)
             assistant = context.assistant
             available = voice_languages(assistant)
@@ -917,21 +1082,21 @@ def register_chat_routes(
                 raise HTTPException(status_code=422, detail="Choose languages supported by the current speech models.")
             if not assistant.llm_enabled or getattr(assistant, "active_model", assistant.slm_model) is None:
                 raise HTTPException(status_code=503, detail="Language practice needs an available AI model.")
-            if not conversation_storage_healthy:
+            if not s.conversation_storage_healthy:
                 raise HTTPException(status_code=503, detail="The active conversation could not be fully persisted.")
             reservation = reserve_learning(request)
             try:
-                store.start_new(
-                    assistant_context(), title=f"{LANGUAGES[settings.target]} practice",
+                s.store.start_new(
+                    assistant_context(s), title=f"{LANGUAGES[settings.target]} practice",
                     learning={"settings": settings.model_dump(exclude_none=True), "task": "",
                               "completed": 0, "turn_number": 0},
                 )
             except Exception:
                 assistant.release_learning(reservation[0])
                 raise
-            clear_chat()
-            change = conversation_changed("reset")
-            activate_learning(*reservation)
+            clear_chat(s)
+            change = conversation_changed(s, "reset")
+            activate_learning(s, *reservation)
             return {**change, "session": reservation[0]}
 
     @app.post("/learn/stop")
@@ -943,13 +1108,14 @@ def register_chat_routes(
     def learning_turn(req: LearningTurn, request: Request) -> dict:
         require_ready()
         require_learn_enabled()
-        with history_lock:
-            session = active_learning
+        s = current_session()
+        with s.history_lock:
+            session = s.active_learning
             if not session or session["tab"] != browser_tab(request) or session["id"] != req.session:
                 raise HTTPException(status_code=409, detail="This learning session has ended or is open elsewhere.")
             text = (req.text or "").strip()
-            work = begin_learning_turn(session, text, req.turn_number, resume=req.resume)
-        return run_learning_turn(session, text, work, resume=req.resume) if work else {"ok": True}
+            work = begin_learning_turn(s, session, text, req.turn_number, resume=req.resume)
+        return run_learning_turn(s, session, text, work, resume=req.resume) if work else {"ok": True}
 
     def _start_learning_speech(text: str, language: str, satellite_id: str) -> bool:
         """Replay one learning bubble without growing request threads."""
@@ -970,8 +1136,9 @@ def register_chat_routes(
     def learning_replay(req: LearningReplay, request: Request) -> dict:
         require_ready()
         require_learn_enabled()
-        with history_lock:
-            session = active_learning
+        s = current_session()
+        with s.history_lock:
+            session = s.active_learning
             if not session or session["tab"] != browser_tab(request) or session["id"] != req.session:
                 raise HTTPException(status_code=409, detail="This learning session has ended or is open elsewhere.")
             sat = learning_satellite(session)
@@ -997,10 +1164,10 @@ def register_chat_routes(
             None,
         )
 
-    def begin_learning_turn(session, text, turn_number=None, *, resume=False):
+    def begin_learning_turn(s, session, text, turn_number=None, *, resume=False):
         if session["turn"]:
             raise HTTPException(status_code=409, detail="Wait for the current practice turn to finish.")
-        state = store.learning(session["chat"])
+        state = s.store.learning(session["chat"])
         if not state:
             raise HTTPException(status_code=409, detail="This learning chat no longer exists.")
         if turn_number is not None and turn_number != state.get("turn_number", 0):
@@ -1016,17 +1183,22 @@ def register_chat_routes(
         session["timer"].cancel()
         broadcast_event({"role": "exclusive_changed"})
         # Snapshot under the lock; the tutor fits this to the active model.
-        return turn, state, history_log.copy()
+        return turn, state, s.history_log.copy()
 
     def on_learning_transcript(event):
-        with history_lock:
-            session = active_learning
+        # Satellite threads carry no identity: the reservation id locates the
+        # session that started this lesson.
+        s = _session_with_learning(event["session"])
+        if s is None:
+            return
+        with s.history_lock:
+            session = s.active_learning
             if not session or session["id"] != event["session"]:
                 return
             sat = learning_satellite(session)
             if not sat or sat.id != event["satellite_id"] or sat.user_muted:
                 return
-            state = store.learning(session["chat"])
+            state = s.store.learning(session["chat"])
             if not state or not state["task"] or not learning_voice_available(state["settings"]):
                 return
             session["pending"] = (event["text"][:4000], sat.id)
@@ -1036,20 +1208,20 @@ def register_chat_routes(
                 context.assistant._tts_module.force_cancel_playback(sat.tts_sink)
                 sat.last_turn_end = 0.0
             if not session["turn"]:
-                start_pending_learning_voice(session)
+                start_pending_learning_voice(s, session)
 
-    def start_pending_learning_voice(session):
+    def start_pending_learning_voice(s, session):
         pending = session["pending"]
         session["pending"] = None
         sat = learning_satellite(session)
         if not pending or not sat or sat.id != pending[1] or sat.user_muted:
             return False
         text, _ = pending
-        work = begin_learning_turn(session, text)
+        work = begin_learning_turn(s, session, text)
 
         def respond():
             try:
-                run_learning_turn(session, text, work, voice=True)
+                run_learning_turn(s, session, text, work, voice=True)
             except HTTPException:
                 pass  # The status card already shows the tutor error.
 
@@ -1072,7 +1244,7 @@ def register_chat_routes(
         if not all_spoken and not turn.cancelled:
             session["notice"] = "Some speech audio is unavailable in the selected language. Read the reply in chat."
 
-    def run_learning_turn(session, text, work, *, voice=False, resume=False):
+    def run_learning_turn(s, session, text, work, *, voice=False, resume=False):
         assistant = context.assistant
         turn, state, events = work
         try:
@@ -1091,12 +1263,12 @@ def register_chat_routes(
                 logger.warning("Practice generation failed: %s", type(error).__name__)
                 session["notice"] = "The tutor couldn't reply. Try again or stop practice."
                 raise HTTPException(status_code=503, detail=session["notice"]) from error
-            with history_lock:
-                if active_learning is not session or turn.cancelled:
+            with s.history_lock:
+                if s.active_learning is not session or turn.cancelled:
                     return {"ok": False}
                 now = time.time()
-                if history_log:
-                    now = max(now, nextafter(history_log[-1]["ts"], inf))
+                if s.history_log:
+                    now = max(now, nextafter(s.history_log[-1]["ts"], inf))
                 metadata = {"source": "learn", "conversation_id": session["chat"]}
                 messages = []
                 if text:
@@ -1117,7 +1289,7 @@ def register_chat_routes(
                                      "content": part, "language": language})
                     now = nextafter(now, inf)
                 state["turn_number"] = state.get("turn_number", 0) + 1
-                history_changed, awards = store.append_learning(
+                history_changed, awards = s.store.append_learning(
                     session["chat"], messages, state, outcome=reply.outcome,
                 )
                 # Ephemeral: reloading a saved chat starts with an empty notification list.
@@ -1126,25 +1298,25 @@ def register_chat_routes(
                     for key in awards
                 )
                 assistant.set_learning_phrases(session["id"], learning_phrases(state))
-                history_log.extend(messages)
+                s.history_log.extend(messages)
                 for event in messages:
                     broadcast_event({
-                        **event, "revision": conversation_revision,
+                        **event, "revision": s.conversation_revision,
                         **({"conversation_history_changed": True}
                            if history_changed and event["role"] == "user" else {}),
-                    })
+                    }, s)
                 broadcast_event({"role": "exclusive_changed"})
                 sat = learning_satellite(session)
             speak_turn(session, turn, sat, parts, state["settings"])
             return {"ok": not turn.cancelled}
         finally:
-            with history_lock:
-                if active_learning is session:
+            with s.history_lock:
+                if s.active_learning is session:
                     session["turn"] = None
-                    if not start_pending_learning_voice(session):
+                    if not start_pending_learning_voice(s, session):
                         sat = learning_satellite(session)
                         seconds = max(0, sat.last_turn_end - time.monotonic()) if sat else 0
-                        arm_learning_idle(session, seconds)
+                        arm_learning_idle(s, session, seconds)
                         broadcast_event({"role": "exclusive_changed"})
 
     def supports_lesson(settings):
@@ -1163,12 +1335,21 @@ def register_chat_routes(
         require_ready()
         if not context.dashboard_password_hash:
             raise HTTPException(status_code=403, detail="Set a dashboard password to end another client's session.")
-        with history_lock:
+        # The operator may not hold a profile session, so search every session
+        # for the learning reservation rather than only the caller's own.
+        with _sessions_lock:
+            sessions = list(_sessions.values())
+        target = next((s for s in sessions if s.active_learning and s.active_learning["id"] == req.session), None)
+        if target is not None:
+            learning = target.active_learning
+            if not learning or learning["id"] != req.session:
+                raise HTTPException(status_code=409, detail="That exclusive session has already changed.")
+            return {"ok": stop_learning(req.session, s=target)}
+        s = current_session()
+        with s.history_lock:
             owner = exclusive_owner()
             if not owner or owner[2] != req.session:
                 raise HTTPException(status_code=409, detail="That exclusive session has already changed.")
-            if owner[0] == "learn":
-                return {"ok": stop_learning(req.session)}
             result = update_satellite_mode(owner[4], False, expected_token=owner[2])
             if not result["ok"]:
                 raise HTTPException(status_code=409, detail=result["message"])
@@ -1177,26 +1358,27 @@ def register_chat_routes(
     @app.post("/conversations")
     def save_conversation(request: Request) -> dict:
         require_ready()
-        with manage_conversation(), history_lock:
+        s = current_session()
+        with manage_conversation(), s.history_lock:
             guard_chat(request)
-            if not conversation_storage_healthy:
+            if not s.conversation_storage_healthy:
                 raise HTTPException(status_code=503, detail="The active conversation could not be fully persisted")
             try:
-                saved = store.save(assistant_context())
+                saved = s.store.save(assistant_context(s))
             except ValueError as error:
                 raise HTTPException(status_code=400, detail=str(error)) from error
-            broadcast_event({"role": "conversation_history_changed"})
+            broadcast_event({"role": "conversation_history_changed"}, s)
             return saved
 
     @app.get("/conversations")
     def list_conversations(offset: int = Query(0, ge=0)) -> dict:
         require_ready()
-        return store.list(offset=offset)
+        return current_session().store.list(offset=offset)
 
     @app.get("/conversations/status")
     def conversation_status() -> dict:
         require_ready()
-        return {"persisted": conversation_storage_healthy}
+        return {"persisted": current_session().conversation_storage_healthy}
 
     @app.post("/conversations/search")
     def search_conversations(req: ConversationSearchRequest) -> dict:
@@ -1205,33 +1387,33 @@ def register_chat_routes(
         if not query:
             raise HTTPException(status_code=400, detail="Search query is empty")
         try:
-            return store.list(offset=req.offset, query=query)
+            return current_session().store.list(offset=req.offset, query=query)
         except Exception as error:
             logger.exception("Conversation semantic search failed")
             raise HTTPException(status_code=503, detail="Conversation search is unavailable") from error
 
     @app.post("/conversations/{identifier}/load")
     def load_conversation(identifier: str, req: ConversationLoadRequest, request: Request) -> dict:
-        nonlocal reopened_at
         require_ready()
-        with manage_conversation(), history_lock:
+        s = current_session()
+        with manage_conversation(), s.history_lock:
             guard_chat(request)
-            learning = store.learning(identifier)
+            learning = s.store.learning(identifier)
             resume_learning = learn_enabled and learning is not None
-            if resume_learning and active_learning and active_learning["chat"] == identifier:
-                return {"ok": True, "revision": conversation_revision, "saved": None}
-            if not resume_learning and req.current == "archive" and identifier == active_chat_id and store.title_info(identifier) is not None:
-                reopened_at = time.time()
-                return {"ok": True, "revision": conversation_revision, "saved": None}
+            if resume_learning and s.active_learning and s.active_learning["chat"] == identifier:
+                return {"ok": True, "revision": s.conversation_revision, "saved": None}
+            if not resume_learning and req.current == "archive" and identifier == s.active_chat_id and s.store.title_info(identifier) is not None:
+                s.reopened_at = time.time()
+                return {"ok": True, "revision": s.conversation_revision, "saved": None}
             preserve_current = req.current != "clear"
-            if preserve_current and not conversation_storage_healthy:
+            if preserve_current and not s.conversation_storage_healthy:
                 raise HTTPException(status_code=503, detail="The active conversation could not be fully persisted")
-            if resume_learning and active_learning:
-                stop_learning()
+            if resume_learning and s.active_learning:
+                stop_learning(s=s)
             reservation = reserve_learning(request) if resume_learning else None
             try:
-                loaded = store.load(identifier, save_context=assistant_context() if preserve_current else None,
-                                    archive=req.current == "archive")
+                loaded = s.store.load(identifier, save_context=assistant_context(s) if preserve_current else None,
+                                      archive=req.current == "archive")
             except Exception as error:
                 if reservation:
                     context.assistant.release_learning(reservation[0])
@@ -1243,44 +1425,45 @@ def register_chat_routes(
                     context.assistant.release_learning(reservation[0])
                 raise HTTPException(status_code=404, detail="Conversation not found")
             if not preserve_current:
-                pending_titles.pop(active_chat_id, None)
+                s.pending_titles.pop(s.active_chat_id, None)
             events, saved, snapshot = loaded
-            stop_learning()
+            stop_learning(s=s)
             clear_voice_context()
-            history_log[:] = events
+            s.history_log[:] = events
             if learning:
                 apply_context([], [])
             else:
                 apply_context(events, saved, restore_satellites=True)
-            change = conversation_changed("conversation_loaded")
+            change = conversation_changed(s, "conversation_loaded")
             if reservation:
-                activate_learning(*reservation)
+                activate_learning(s, *reservation)
             return {**(change if req.current == "archive" else {"ok": True}), "saved": snapshot}
 
     @app.delete("/conversations/{identifier}")
     def delete_conversation(identifier: str, request: Request) -> dict:
         require_ready()
+        s = current_session()
 
         def delete_saved():
-            if not store.delete(identifier):
+            if not s.store.delete(identifier):
                 raise HTTPException(status_code=404, detail="Conversation not found")
-            pending_titles.pop(identifier, None)
-            broadcast_event({"role": "conversation_history_changed"})
+            s.pending_titles.pop(identifier, None)
+            broadcast_event({"role": "conversation_history_changed"}, s)
             return {"ok": True}
 
-        with history_lock:
+        with s.history_lock:
             guard_chat(request)
-            if identifier != active_chat_id:
+            if identifier != s.active_chat_id:
                 return delete_saved()
-        with manage_conversation(), history_lock:
+        with manage_conversation(), s.history_lock:
             guard_chat(request)
-            if identifier != active_chat_id:
+            if identifier != s.active_chat_id:
                 return delete_saved()
-            store.delete(identifier)
-            stop_learning()
-            pending_titles.pop(identifier, None)
-            clear_chat()
-            return conversation_changed("reset")
+            s.store.delete(identifier)
+            stop_learning(s=s)
+            s.pending_titles.pop(identifier, None)
+            clear_chat(s)
+            return conversation_changed(s, "reset")
 
     @app.get("/ready")
     def ready() -> JSONResponse:
@@ -1308,11 +1491,12 @@ def register_chat_routes(
             return JSONResponse(payload)
         last_utterance = ""
         last_response = ""
-        with history_lock:
-            chat_id = active_chat_id
+        s = current_session()
+        with s.history_lock:
+            chat_id = s.active_chat_id
             owner = exclusive_owner()
             own_exclusive = bool(owner and owner[1] and owner[1] == browser_tab(request))
-            learning = store.learning(chat_id) if active_is_learning else None
+            learning = s.store.learning(chat_id) if s.active_is_learning else None
             if learning:
                 learning["session"] = owner[2] if own_exclusive and owner[0] == "learn" else None
                 learning["voice"] = learn_enabled and learning_voice_available(learning["settings"])
@@ -1321,15 +1505,15 @@ def register_chat_routes(
                     learning["replay_languages"] = sorted(SPEECH_BACKENDS[context.assistant._tts_backend])
                 if learn_enabled and (not owner or own_exclusive):
                     settings = learning["settings"]
-                    learning["stickers"] = store.stickers(
+                    learning["stickers"] = s.store.stickers(
                         settings["target"], level=settings["level"], voice=learning["voice"],
                         scenario=learning.get("scenario"),
                     )
                 if learning["session"]:
-                    learning["unlocks"] = active_learning["unlocks"].copy()
-                    learning["busy"] = bool(active_learning["turn"])
-                    learning["notice"] = active_learning["notice"]
-            for event in reversed(history_log):
+                    learning["unlocks"] = s.active_learning["unlocks"].copy()
+                    learning["busy"] = bool(s.active_learning["turn"])
+                    learning["notice"] = s.active_learning["notice"]
+            for event in reversed(s.history_log):
                 role = event.get("role")
                 if role == "user" and not last_utterance:
                     last_utterance = event.get("content", "")
@@ -1388,7 +1572,7 @@ def register_chat_routes(
         text = (req.text or "").strip()
         if not text:
             raise HTTPException(status_code=400, detail="empty text")
-        if not _start_proactive(text):
+        if not _start_proactive(text, emit_event=req.emit, satellite_id=req.satellite_id):
             raise HTTPException(status_code=429, detail="too many pending speech requests")
         return {"ok": True}
 
@@ -1396,7 +1580,7 @@ def register_chat_routes(
     def replay(req: ReplayRequest, request: Request) -> dict:
         require_ready()
         guard_chat(request)
-        if active_is_learning:
+        if current_session().active_is_learning:
             raise HTTPException(status_code=409, detail="Replay is unavailable in a learning chat.")
         text = (req.text or "").strip()
         if not text:
@@ -1419,10 +1603,13 @@ def register_chat_routes(
         require_ready()
         if not conversation_gate.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="Wait for the current turn to finish")
-        token = current_conversation_id.set(active_chat_id)
+        s = current_session()
+        with s.history_lock:
+            chat_id = s.active_chat_id
+        token = current_conversation_id.set(chat_id)
         try:
             guard_chat(request)
-            if active_is_learning:
+            if s.active_is_learning:
                 raise HTTPException(status_code=409, detail="Thinking jobs are unavailable in a learning chat.")
             return context.assistant.run_thinking_task(req.task)
         except ValueError as exc:
@@ -1434,28 +1621,31 @@ def register_chat_routes(
             conversation_gate.release()
 
     def current_chat_job(job_id: str) -> dict:
+        # Jobs are looked up by origin conversation, which lives in exactly
+        # one person's store — a guessed job id from another profile 404s.
+        chat_id = current_session().active_chat_id
         status = context.assistant.thinking_task_status(job_id)
-        if not isinstance(status, dict) or status.get("origin_conversation_id") != active_chat_id:
+        if not isinstance(status, dict) or status.get("origin_conversation_id") != chat_id:
             raise HTTPException(status_code=404, detail="thinking job not found")
         return status
 
     @app.get("/thinking/{job_id}")
     def thinking_task_status(job_id: str) -> dict:
         require_ready()
-        with history_lock:
-            return current_chat_job(job_id)
+        return current_chat_job(job_id)
 
     @app.post("/thinking/{job_id}/cancel")
     def cancel_thinking_task(job_id: str) -> dict:
         require_ready()
-        with history_lock:
+        s = current_session()
+        with s.history_lock:
             current_chat_job(job_id)
-            chat_id = active_chat_id
+            chat_id = s.active_chat_id
         # Cancellation publishes a turn event, so do not hold history_lock.
         if not context.assistant.cancel_thinking_task(job_id):
             raise HTTPException(status_code=404, detail="thinking job not found or already finished")
         status = context.assistant.thinking_task_status(job_id)
-        return {"ok": True, "job": status} if chat_id == active_chat_id else {"ok": True}
+        return {"ok": True, "job": status} if chat_id == current_session().active_chat_id else {"ok": True}
 
     @app.post("/stop")
     def stop_turn(request: Request, req: StopRequest = StopRequest()) -> dict:  # noqa: B008
@@ -1489,6 +1679,11 @@ def register_chat_routes(
                 "muted": session.user_muted,
                 "state": state,
                 "server_vad": session.server_vad,
+                # Household voice ID (Phase 5): the per-satellite recognition
+                # switch, and whether this connection carries an unlocked
+                # profile session (which supersedes matching).
+                "recognise_speakers": session.recognise_speakers,
+                "profile_session": bool(session.profile_session_token),
             })
         items.sort(key=lambda item: (not item["conversation_owner"], item["label"].lower()))
         return {"satellites": items, "conversation_owner_id": owner_id}
@@ -1522,14 +1717,44 @@ def register_chat_routes(
         ok, message = context.assistant.set_satellite_user_muted(satellite_id, req.enabled)
         return {"ok": ok, "muted": req.enabled if ok else False, "message": message}
 
+    @app.post("/satellites/{satellite_id}/recognise-speakers")
+    def set_satellite_recognise_speakers(
+        satellite_id: str, req: SatelliteSettingRequest, request: Request
+    ) -> dict:
+        """Toggle household speaker recognition for one satellite (Phase 5).
+
+        Operator-only dashboard control; requires household mode. Only
+        profiles that explicitly allowed shared-mic use are ever matched,
+        and a connection with an unlocked profile session never needs it.
+        """
+        require_ready()
+        guard_chat(request)
+        from .household import household_enabled
+
+        if not household_enabled():
+            raise HTTPException(
+                status_code=409,
+                detail="Speaker recognition requires household mode (household.enabled)",
+            )
+        ok, message = context.assistant.set_satellite_recognise_speakers(satellite_id, req.enabled)
+        session = context.assistant.satellites.get(satellite_id)
+        active = bool(session and session.recognise_speakers)
+        return {
+            "ok": ok,
+            "recognise_speakers": active,
+            "message": message,
+        }
+
     @app.post("/chat")
     async def chat(request: Request) -> dict:
         require_ready()
         if not conversation_gate.acquire(blocking=False):
             raise HTTPException(status_code=409, detail="Wait for the current turn to finish")
+        token = None
         try:
+            s = current_session()
             guard_chat(request)
-            if active_is_learning:
+            if s.active_is_learning:
                 raise HTTPException(status_code=409, detail="Use the learning session or open another chat.")
             has_image = request.headers.get("content-type", "").split(";", 1)[0].lower() == "multipart/form-data"
             try:
@@ -1544,8 +1769,12 @@ def register_chat_routes(
                 raise HTTPException(status_code=422, detail="Invalid chat request.") from exc
             except ClientDisconnect:
                 return {"answer": ""}
-            if req.conversation_revision is not None and req.conversation_revision != conversation_revision:
-                raise HTTPException(status_code=409, detail="The active chat changed. Check it before sending again.")
+            # A dashboard send continues the open transcript even after a long
+            # pause. Voice turns still use begin_chat_turn's idle timeout.
+            with s.history_lock:
+                if req.conversation_revision is not None and req.conversation_revision != s.conversation_revision:
+                    raise HTTPException(status_code=409, detail="The active chat changed. Check it before sending again.")
+                token = current_conversation_id.set(s.active_chat_id)
             if not has_image:
                 return await run_in_threadpool(_handle_chat, req)
             if not req.text.strip() or len(req.text) > 8000:
@@ -1556,6 +1785,8 @@ def register_chat_routes(
                 return {"answer": ""}
             return await run_in_threadpool(_handle_image_chat, req.text, image)
         finally:
+            if token is not None:
+                current_conversation_id.reset(token)
             conversation_gate.release()
 
     def _handle_image_chat(text, image):
@@ -1610,44 +1841,74 @@ def register_chat_routes(
             raise HTTPException(status_code=404, detail="artwork unavailable")
         return Response(content=response.content, media_type=content_type, headers={"Cache-Control": "no-cache"})
 
+    def _facts_payload() -> dict:
+        """Facts plus prompt-block capacity, so the UI warning stays current."""
+        from tools.notes import facts_capacity, list_facts
+
+        return {"facts": list_facts(), "capacity": facts_capacity()}
+
     @app.get("/facts")
     def facts_list() -> JSONResponse:
         require_ready()
-        from tools.notes import list_facts
 
-        return JSONResponse({"facts": list_facts()})
+        return JSONResponse(_facts_payload())
 
     @app.post("/facts")
     def facts_add(req: FactRequest) -> JSONResponse:
         require_ready()
-        from tools.notes import list_facts, remember_fact
+        from tools.notes import remember_fact
 
         text = (req.text or "").strip()
         if not text:
             raise HTTPException(status_code=400, detail="empty fact")
         remember_fact(text)
-        return JSONResponse({"facts": list_facts()})
+        return JSONResponse(_facts_payload())
 
     @app.put("/facts/{idx}")
     def facts_update(idx: int, req: FactRequest) -> JSONResponse:
         require_ready()
-        from tools.notes import list_facts, update_fact
+        from tools.notes import update_fact
 
         text = (req.text or "").strip()
         if not text:
             raise HTTPException(status_code=400, detail="empty fact")
         if not update_fact(idx, text):
             raise HTTPException(status_code=404, detail="fact not found")
-        return JSONResponse({"facts": list_facts()})
+        return JSONResponse(_facts_payload())
 
     @app.delete("/facts/{idx}")
     def facts_delete(idx: int) -> JSONResponse:
         require_ready()
-        from tools.notes import delete_fact, list_facts
+        from tools.notes import delete_fact
 
         if not delete_fact(idx):
             raise HTTPException(status_code=404, detail="fact not found")
-        return JSONResponse({"facts": list_facts()})
+        return JSONResponse(_facts_payload())
+
+    def _check_import_size(markdown: str) -> None:
+        from tools.notes_storage import IMPORT_MAX_BYTES
+
+        if len((markdown or "").encode("utf-8")) > IMPORT_MAX_BYTES:
+            raise HTTPException(status_code=413, detail=f"Import limited to {IMPORT_MAX_BYTES // 1024} KB of Markdown")
+
+    @app.post("/facts/import/preview")
+    def facts_import_preview(req: FactImportRequest) -> JSONResponse:
+        """Parse pasted facts Markdown; show candidates, duplicates and invalid lines."""
+        require_ready()
+        from tools.notes import preview_fact_import
+
+        _check_import_size(req.markdown)
+        return JSONResponse(preview_fact_import(req.markdown))
+
+    @app.post("/facts/import")
+    def facts_import(req: FactImportRequest) -> JSONResponse:
+        """Merge only the confirmed indices; the existing facts file is never overwritten."""
+        require_ready()
+        from tools.notes import import_facts
+
+        _check_import_size(req.markdown)
+        result = import_facts(req.markdown, req.confirmed)
+        return JSONResponse({**result, **_facts_payload()})
 
     @app.get("/entities")
     def entities_list() -> JSONResponse:
@@ -1717,12 +1978,15 @@ def register_chat_routes(
 
     @app.get("/stream")
     async def stream(request: Request, state: bool = False, tab: str = "") -> StreamingResponse:
+        # Subscribe on the requester's own session: another person's turn
+        # events never reach this browser.
+        s = current_session()
         q: queue.Queue = queue.Queue(maxsize=SSE_SUBSCRIBER_QUEUE_SIZE)
         tab = tab if re.fullmatch(r"[0-9a-f]{32}", tab) else ""
         with subscribers_lock:
-            subscribers.append(q)
+            s.subscribers.append(q)
             if tab:
-                browser_streams[tab] = browser_streams.get(tab, 0) + 1
+                s.browser_streams[tab] = s.browser_streams.get(tab, 0) + 1
 
         async def gen():
             try:
@@ -1747,17 +2011,18 @@ def register_chat_routes(
                         event = {key: value for key, value in event.items() if key != "revision"}
                     yield f"data: {json.dumps(event)}\n\n"
             finally:
+                count = 0
                 with subscribers_lock:
-                    if q in subscribers:
-                        subscribers.remove(q)
+                    if q in s.subscribers:
+                        s.subscribers.remove(q)
                     if tab:
-                        count = browser_streams[tab] - 1
+                        count = s.browser_streams[tab] - 1
                         if count:
-                            browser_streams[tab] = count
+                            s.browser_streams[tab] = count
                         else:
-                            browser_streams.pop(tab)
+                            s.browser_streams.pop(tab)
                 if tab and not count:
-                    stop_learning(tab=tab)
+                    stop_learning(tab=tab, s=s)
 
         return StreamingResponse(
             gen(), media_type="text/event-stream",

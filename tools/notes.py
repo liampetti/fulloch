@@ -15,6 +15,7 @@ Optional config under `notes:` overrides defaults — `path` (default
 daily notes in the top-level folder).
 """
 
+import hashlib
 import logging
 import queue
 import re
@@ -56,12 +57,6 @@ DAILY_SUBDIR: Optional[str] = _notes_config.get("daily_subdir", "daily")
 MAX_READ_CHARS = 2000
 MAX_SEARCH_MATCHES = 5
 SEMANTIC_TOP_K = 5
-# Semantic-search score threshold: BGE-small cosine similarities tend to
-# sit around 0.4–0.7 for genuine matches and below ~0.25 for irrelevant ones.
-# Kept deliberately loose: `search_notes` hands its hits back through the agent
-# loop with a "may not actually contain X" caveat, so the SLM filters false
-# positives — a missed real match (silent "found nothing") is the worse error.
-SEMANTIC_MIN_SCORE = 0.25
 # Total hits the hybrid search surfaces after fusing keyword + semantic lists.
 MAX_HYBRID_MATCHES = 5
 INDEX_BASENAME = "notes_index"
@@ -208,7 +203,7 @@ def _is_daily_note(path: Path) -> bool:
 
 def _find_note_semantic(
     query: str,
-    min_score: float = SEMANTIC_MIN_SCORE,
+    min_score: float = 0.0,
     exclude_daily: bool = False,
 ) -> Optional[Path]:
     """Resolve a note by topic via the embedding index when literal title
@@ -220,8 +215,7 @@ def _find_note_semantic(
     so fall through to the semantic index and take the top hit if it clears
     the relevance bar.
 
-    Reads use the default (loose) bar and accept any note — a wrong guess just
-    reads the wrong thing aloud. Writes (`append_to_note`) pass a stricter
+    Reads use the configured relevance floor. Writes (`append_to_note`) pass a stricter
     `min_score` and `exclude_daily=True`: a loose semantic match would silently
     *write* into the nearest-by-meaning note (a date-like title once landed an
     append in an unrelated daily journal), so the write path takes the first
@@ -234,15 +228,20 @@ def _find_note_semantic(
         # mask a valid named note below it.
         file_filter = notes_storage.chat_note_filter()
         results = _get_index().search(
-            query, k=5 if exclude_daily else 1, **({"file_filter": file_filter} if file_filter else {}),
+            query, k=SEMANTIC_TOP_K, **({"file_filter": file_filter} if file_filter else {}),
         )
     except Exception as e:
-        logger.error(f"Semantic note lookup failed for '{query}': {e}")
+        logger.error("Semantic note lookup failed: %s", type(e).__name__)
         return None
+    from core.relevance import qualifies, relevance_floor
+
+    minimum = max(min_score, relevance_floor())
     for score, chunk in results:
-        if score < min_score:
-            break  # index results are score-sorted; nothing further qualifies
+        if not qualifies(score, minimum):
+            continue
         path = notes_root.get_notes_root() / chunk.file
+        if path.name == f"{FACTS_NOTE}.md" or not _document_path(path):
+            continue  # a single match never authorises reading the entire file
         if not path.exists():
             continue
         if exclude_daily and _is_daily_note(path):
@@ -253,8 +252,8 @@ def _find_note_semantic(
 
 
 # A named append resolved only by topic is a *write*, so demand real confidence
-# (well above the loose read-time `SEMANTIC_MIN_SCORE`) before touching a file.
-WRITE_SEMANTIC_MIN_SCORE = 0.5
+# before touching a file.
+WRITE_SEMANTIC_MIN_SCORE = 0.60
 
 
 def _appendable_titles() -> list[str]:
@@ -296,12 +295,23 @@ def _to_spoken(md: str) -> str:
 # with disk — fine for personal-note counts (sub-second per file).
 # ---------------------------------------------------------------------------
 
-_index = None  # type: ignore[var-annotated]
+# One index per vault root. In household mode each person's vault gets its
+# own index and its own `.npy`/`.json` pair under data/notes_index/<digest>/;
+# only the embedding model weights are shared between vaults. Outside
+# household mode there is exactly one entry (the global root), matching the
+# previous singleton behaviour.
+_indexes: dict = {}
 _index_init_lock = threading.Lock()
-_index_queue: "queue.Queue[Path]" = queue.Queue(maxsize=32)
-_index_pending: set[Path] = set()
+_index_queue: "queue.Queue[tuple[Path, Path]]" = queue.Queue(maxsize=32)
+_index_pending: set = set()
 _index_pending_lock = threading.Lock()
 _index_worker_started = False
+
+
+def _index_stem(root: Path) -> Path:
+    """Stable per-vault index path so each vault's cache stays separate."""
+    digest = hashlib.sha1(str(root).encode("utf-8")).hexdigest()[:12]
+    return INDEX_PATH / digest / INDEX_BASENAME
 
 
 def set_obsidian_cmd_q(q: "Optional[queue.Queue]") -> None:
@@ -318,32 +328,49 @@ def _obsidian_edit_allowed() -> bool:
     return bool((config.get("obsidian") or {}).get("allow_edit_delete", False))
 
 
-def _get_index():
-    """Return a singleton `NotesIndex`, constructing it on first call."""
-    global _index
-    if _index is not None:
-        return _index
+def _index_for(root: Path):
+    """Return the `NotesIndex` for one vault, constructing it on first use."""
+    index = _indexes.get(root)
+    if index is not None:
+        return index
     with _index_init_lock:
-        if _index is not None:
-            return _index
+        index = _indexes.get(root)
+        if index is not None:
+            return index
         from .notes_index import NotesIndex
 
-        _index = NotesIndex(
-            notes_root=notes_root.get_notes_root(),
-            index_path=INDEX_PATH,
+        index = NotesIndex(
+            notes_root=root,
+            index_path=_index_stem(root),
             spoken_filter=_to_spoken,
+            # Only the global-root index follows vault overrides; a
+            # household vault is pinned for the process lifetime.
+            listen_for_root_changes=(root == notes_root.global_root()),
         )
-        return _index
+        _indexes[root] = index
+        return index
+
+
+def _get_index():
+    """Return the index for the current context's notes root."""
+    return _index_for(notes_root.get_notes_root())
 
 
 def _after_write(path: Path) -> None:
-    """Queue one coalesced background re-index after a successful write."""
+    """Queue one coalesced background re-index after a successful write.
+
+    The vault root is captured at enqueue time: the indexer worker thread
+    has no request/turn identity of its own, and must never resolve the
+    index from whatever context happens to be bound when it runs.
+    """
     global _index_worker_started
+    root = notes_root.get_notes_root()
+    entry = (root, path)
     with _index_pending_lock:
-        if path not in _index_pending:
+        if entry not in _index_pending:
             try:
-                _index_queue.put_nowait(path)
-                _index_pending.add(path)
+                _index_queue.put_nowait(entry)
+                _index_pending.add(entry)
             except queue.Full:
                 logger.warning("Skipping note re-index; queue is full: %s", path)
         if not _index_worker_started:
@@ -351,14 +378,14 @@ def _after_write(path: Path) -> None:
 
             def _run():
                 while True:
-                    queued_path = _index_queue.get()
+                    queued_root, queued_path = _index_queue.get()
                     try:
-                        _get_index().index_file(queued_path)
+                        _index_for(queued_root).index_file(queued_path)
                     except Exception as e:
                         logger.error(f"Failed to re-index {queued_path}: {e}")
                     finally:
                         with _index_pending_lock:
-                            _index_pending.discard(queued_path)
+                            _index_pending.discard((queued_root, queued_path))
 
             threading.Thread(target=_run, daemon=True, name="notes-indexer").start()
 
@@ -681,6 +708,9 @@ def _keyword_search(query: str) -> list[tuple[str, str, str | None]]:
         return []
     hits: list[tuple[str, str, str | None]] = []
     for path in _iter_notes():
+        relative = _document_path(path)
+        if not relative:
+            continue
         try:
             content = notes_storage.read_markdown(path, errors="ignore")
         except OSError:
@@ -689,20 +719,22 @@ def _keyword_search(query: str) -> list[tuple[str, str, str | None]]:
             continue
         best_line, best_score = "", 0
         for line in content.splitlines():
+            if path.stem == FACTS_NOTE and not fact_is_current(line.strip()):
+                continue
             line_lower = line.lower()
             score = sum(1 for t in terms if _term_in(t, line_lower))
             if score > best_score:
                 best_line, best_score = line, score
         snippet = _to_spoken(best_line).strip()
         if snippet:
-            hits.append((path.stem.replace("-", " "), snippet, _document_path(path)))
+            hits.append((path.stem.replace("-", " "), snippet, relative))
         if len(hits) >= MAX_SEARCH_MATCHES:
             break
     return hits
 
 
-def _semantic_search(query: str) -> list[tuple[str, str, str | None]]:
-    """Embedding search → `(title, snippet, path)` hits clearing `SEMANTIC_MIN_SCORE`."""
+def _semantic_search(query: str) -> list[tuple[float, str, str, str | None]]:
+    """Preserve raw cosine scores until keyword and semantic hits are ranked."""
     try:
         file_filter = notes_storage.chat_note_filter()
         results = _get_index().search(
@@ -711,13 +743,34 @@ def _semantic_search(query: str) -> list[tuple[str, str, str | None]]:
     except Exception as e:
         logger.error(f"Semantic search failed: {e}")
         return []
-    out: list[tuple[str, str, str | None]] = []
-    for score, chunk in results:
-        if score < SEMANTIC_MIN_SCORE:
+    return [
+        (score, Path(chunk.file).stem.replace("-", " "), chunk.text.strip(), relative)
+        for score, chunk in results
+        if (relative := _document_path(notes_root.get_notes_root() / chunk.file))
+    ]
+
+
+def ranked_hits(query: str) -> list[tuple[float, str, str, str | None]]:
+    """Rank exact and semantic evidence independently, before dedup and caps."""
+    from core.relevance import investigating, overlap, qualifies, relevance_floor, terms
+
+    floor = relevance_floor()
+    tokens = terms(query)
+    hits = [
+        (overlap(tokens, snippet), title, snippet, path)
+        for title, snippet, path in _keyword_search(query)
+    ]
+    hits.extend(_semantic_search(query))
+    kept = []
+    for score, title, snippet, path in hits:
+        if not qualifies(score, floor) or not snippet.strip():
             continue
-        out.append((Path(chunk.file).stem.replace("-", " "), chunk.text.strip(),
-                    _document_path(notes_root.get_notes_root() / chunk.file)))
-    return out
+        if title == FACTS_NOTE and not fact_is_current(snippet):
+            continue
+        if investigating.get() and (title == FACTS_NOTE or (path or "").startswith(f"{notes_storage.REPORT_DIR}/")):
+            continue  # don't feed saved facts or earlier generated reports back as discoveries
+        kept.append((score, title, snippet, path))
+    return sorted(kept, key=lambda hit: hit[0], reverse=True)
 
 
 @tool(
@@ -741,13 +794,10 @@ def search_notes(query: str) -> str:
     if not query:
         return response("notes_search_empty")
 
-    # Fuse both backends. Keyword hits lead (an exact term match is the
-    # strongest signal); semantic hits fill in reworded / topical matches the
-    # keyword pass can't reach. Dedupe so a paragraph that also satisfied the
-    # keyword match isn't surfaced twice.
+    # Dedupe a keyword line also returned inside a semantic paragraph.
     fused: list[tuple[str, str, str | None]] = []
     seen: set[tuple[str, str]] = set()
-    for title, snippet, path in _keyword_search(query) + _semantic_search(query):
+    for _score, title, snippet, path in ranked_hits(query):
         if not snippet:
             continue
         key = ((path or title).lower(), snippet.lower())
@@ -796,12 +846,9 @@ def remember_fact(content: str) -> str:
     fact = (content or "").strip()
     if not fact:
         return response("fact_empty")
-    path = notes_root.get_notes_root() / f"{FACTS_NOTE}.md"
     timestamp = _local_time.now().strftime("%Y-%m-%d")
     try:
-        if not path.exists():
-            notes_storage.write_markdown(path, "# Long-term facts\n\n")
-        notes_storage.append_markdown(path, f"- [{timestamp}] {fact}\n")
+        path = notes_storage.append_fact(fact, timestamp)
     except OSError as e:
         logger.error(f"Failed to append fact: {e}")
         return response("fact_save_failed")
@@ -809,10 +856,50 @@ def remember_fact(content: str) -> str:
     return response("fact_saved")
 
 
-# Long-term facts are injected into every non-conversation prompt, so a
-# growing facts file must never crowd out conversation history or the
-# tool signatures. Newest facts win (the file is append-only).
+def fact_is_current(text: str) -> bool:
+    expiry = re.match(r"^(?:-?\s*\[\d{4}-\d\d-\d\d\]\s*)?\[until (\d{4}-\d\d-\d\d)\]", text)
+    return not expiry or expiry[1] >= _local_time.today().isoformat()
+
+
+# Bound explicit requests for a summary of all remembered facts. The cap is
+# the default; `facts.block_max_chars` in config.yml raises or lowers it for
+# power users (clamped between FACTS_BLOCK_MIN_CHARS and FACTS_BLOCK_HARD_MAX).
 FACTS_BLOCK_MAX_CHARS = 1600
+FACTS_BLOCK_MIN_CHARS = 400
+FACTS_BLOCK_HARD_MAX = 20_000
+# The dashboard warns once the block passes this share of the cap: the oldest
+# facts are about to start falling out of the assistant's context. The
+# weekly investigation nudge uses the same threshold.
+FACTS_WARN_RATIO = 0.8
+
+
+def facts_block_max_chars() -> int:
+    """Configured prompt-block cap, read fresh so config edits apply live."""
+    try:
+        from tools._config import config
+
+        cfg = config.get("facts")
+        raw = (cfg if isinstance(cfg, dict) else {}).get("block_max_chars", FACTS_BLOCK_MAX_CHARS)
+        value = int(raw)
+    except Exception:
+        return FACTS_BLOCK_MAX_CHARS
+    return max(FACTS_BLOCK_MIN_CHARS, min(value, FACTS_BLOCK_HARD_MAX))
+
+
+def _facts_body_lines() -> list[str]:
+    """Current (unexpired) fact lines, markdown headers and blanks dropped."""
+    path = notes_root.get_notes_root() / f"{FACTS_NOTE}.md"
+    if not path.exists():
+        return []
+    try:
+        content = notes_storage.read_markdown(path)
+    except OSError as e:
+        logger.error(f"Failed to read facts: {e}")
+        return []
+    return [
+        line for line in content.splitlines()
+        if line.strip() and not line.lstrip().startswith("#") and fact_is_current(line.strip())
+    ]
 
 
 def recall_facts() -> str:
@@ -822,31 +909,38 @@ def recall_facts() -> str:
     is rebuilt per turn, so edits via the dashboard or a new `remember_fact`
     are picked up on the next agent call without a restart.
     """
-    path = notes_root.get_notes_root() / f"{FACTS_NOTE}.md"
-    if not path.exists():
-        return ""
-    try:
-        content = notes_storage.read_markdown(path)
-    except OSError as e:
-        logger.error(f"Failed to read facts: {e}")
-        return ""
-    # Drop the markdown header(s) so the system prompt doesn't double up
-    # on the "Long-term facts" framing.
-    body_lines = [
-        line for line in content.splitlines() if line.strip() and not line.lstrip().startswith("#")
-    ]
+    body_lines = _facts_body_lines()
     if not body_lines:
         return ""
     body = "\n".join(body_lines)
-    if len(body) > FACTS_BLOCK_MAX_CHARS:
+    max_chars = facts_block_max_chars()
+    if len(body) > max_chars:
         # Keep the most recent tail on a line boundary so a truncated fact
         # never claims partial context, and mark that earlier facts exist.
-        tail = body[-FACTS_BLOCK_MAX_CHARS:]
+        tail = body[-max_chars:]
         cut = tail.find("\n")
         if cut != -1:
             tail = tail[cut + 1:]
         body = "(earlier facts omitted)\n" + tail
     return f"## Known facts about the user\n{body}"
+
+
+def facts_capacity() -> dict:
+    """Prompt-block usage for the dashboard warning and the weekly nudge.
+
+    `used` measures the full body before truncation — the number that
+    decides whether facts are falling out of the assistant's context — so
+    it can exceed `max`. `warn` is the 80% threshold; `full` means the
+    oldest facts are already being left out of the block.
+    """
+    used = len("\n".join(_facts_body_lines()))
+    max_chars = facts_block_max_chars()
+    return {
+        "used": used,
+        "max": max_chars,
+        "warn": used >= max_chars * FACTS_WARN_RATIO,
+        "full": used > max_chars,
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -875,6 +969,43 @@ def update_fact(index: int, text: str) -> bool:
 def delete_fact(index: int) -> bool:
     """Remove the indexed fact line."""
     return notes_storage.edit_fact(index, None, after_write=_after_write)
+
+
+# ---------------------------------------------------------------------------
+# Fact import — dashboard "import facts" flow (household Phase 2).
+#
+# Preview parses bounded Markdown into candidates plus duplicates and invalid
+# lines; commit re-parses and merges only the confirmed indices, so the client
+# can't inject fact text that wasn't previewed. Never overwrites the file.
+# ---------------------------------------------------------------------------
+
+
+def preview_fact_import(markdown: str) -> dict:
+    """Parse pasted facts Markdown and flag duplicates against stored facts."""
+    today = _local_time.today().isoformat()
+    parsed = notes_storage.parse_facts_markdown(markdown, today)
+    existing = notes_storage.list_facts()
+    existing_norm = {notes_storage._fact_key(f["text"]) for f in existing}
+    duplicates = [f for f in parsed["facts"] if notes_storage._fact_key(f["text"]) in existing_norm]
+    return {
+        "facts": parsed["facts"],
+        "invalid": parsed["invalid"],
+        "truncated": parsed["truncated"],
+        "duplicates": duplicates,
+    }
+
+
+def import_facts(markdown: str, confirmed: list[int]) -> dict:
+    """Merge confirmed parsed indices into the facts file; returns the merge result."""
+    today = _local_time.today().isoformat()
+    parsed = notes_storage.parse_facts_markdown(markdown, today)
+    chosen = [
+        parsed["facts"][i] for i in (confirmed or [])
+        if isinstance(i, int) and 0 <= i < len(parsed["facts"])
+    ]
+    result = notes_storage.merge_facts(chosen, after_write=_after_write)
+    result["truncated"] = parsed["truncated"]
+    return result
 
 
 # ---------------------------------------------------------------------------

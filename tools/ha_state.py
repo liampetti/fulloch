@@ -61,7 +61,7 @@ def get_temperature(entity: str) -> str:
         # Last resort: trust the SLM and assume the name matches an entity_id
         entity_id = client._resolve_entity(entity, domain="climate")
 
-    state = client._get_state(entity_id)
+    state = None if entity_id in client.get_denylist() else client._get_state(entity_id)
     if state is None:
         return localized_response("temperature_missing", target=entity)
 
@@ -338,6 +338,8 @@ def get_energy_overview() -> str:
     metrics = {}
     for item in states if isinstance(states, list) else []:
         entity_id = item.get("entity_id") or ""
+        if entity_id in client._DENIED_ENTITIES:
+            continue
         attrs = item.get("attributes") or {}
         kind = _energy_sensor_kind(entity_id, attrs)
         if kind is None or kind in metrics:
@@ -466,7 +468,7 @@ def get_entity_state(entity: str) -> str:
         entity: Entity name or ID
     """
     entity_id = client._resolve_entity(entity)
-    state = client._get_state(entity_id)
+    state = None if entity_id in client.get_denylist() else client._get_state(entity_id)
 
     if state is None:
         # Reactive sentinel (not a plain string) so a multi-guess batch —
@@ -1202,6 +1204,8 @@ def get_entity_history(
         else:
             return "Reactive question: " + localized_response("ha_entity_unresolved", entity=entity) + " Ask the user for the exact entity ID (e.g. 'light.kitchen', 'sensor.outdoor_temperature')."
 
+    if entity_id in client.get_denylist():
+        return "Reactive question: This device is blocked. No history was requested."
     if not start or not start.strip():
         # No date given — default to a recent window so "when was X last on"
         # answers in one agent call instead of a replan just to pick a start.
@@ -1378,6 +1382,15 @@ def get_conversation_history(start: str, end: Optional[str] = None) -> str:
             events.append(({"state": message["content"], "last_changed": when.isoformat()}, speaker))
         return _format_conversation_history(events, start, end)
 
+    # The HA sensors are household-scoped: outside a conversation they carry
+    # whoever last spoke near any satellite. In household mode that would
+    # expose another person's words, so personal recall must stay in-chat.
+    from server.household import household_enabled
+
+    if household_enabled():
+        return ("Reactive question: Conversation recall is only available inside the "
+                "current chat in household mode. Tell the user to ask about this conversation.")
+
     try:
         user_states = _fetch_history_states("sensor.fulloch_last_utterance", start_dt, end_dt)
         bot_states = _fetch_history_states("sensor.fulloch_last_response", start_dt, end_dt)
@@ -1391,6 +1404,15 @@ def get_conversation_history(start: str, end: Optional[str] = None) -> str:
     return _format_conversation_history(events, start, end)
 
 
+class _Transcript(str):
+    """Keep source roles separate from the text that a speaker can dictate."""
+
+    def __new__(cls, text, user_statements):
+        result = super().__new__(cls, text)
+        result.user_statements = user_statements
+        return result
+
+
 def _format_conversation_history(events, start, end):
     events.sort(
         key=lambda it: client._normalise_ha_timestamp(
@@ -1402,11 +1424,15 @@ def _format_conversation_history(events, start, end):
     today = _local_tz.today()
     yesterday = today - _dt.timedelta(days=1)
     lines: list = []
+    statements = []
+    user_label = localized_response("history_user")
     for s, speaker in events:
         state_val = (s.get("state") or "").strip()
         if state_val.lower() in _SKIP:
             continue
         ts_str = s.get("last_changed") or s.get("last_updated") or ""
+        if speaker == user_label and ts_str:
+            statements.append((len(lines), ts_str, state_val))
         try:
             ts = client._normalise_ha_timestamp(ts_str)
             ts_date = ts.date()
@@ -1441,13 +1467,11 @@ def _format_conversation_history(events, start, end):
     # Keep the most recent exchanges if the window is busy — the tail is what
     # "what did we talk about" usually means, and caps the replan payload.
     MAX_RESULTS = 30
-    if len(lines) > MAX_RESULTS:
-        lines = lines[-MAX_RESULTS:]
-
-    transcript = "\n".join(lines)
-    return (
+    transcript = "\n".join(lines[-MAX_RESULTS:])
+    return _Transcript(
         "Reactive question: " + localized_response("history_transcript_intro") + " Summarise for the user what "
         "was discussed, grouped by topic, in a sentence or two. If asked for specific wording, "
         "quote the relevant message. Do NOT re-research those topics with another "
-        "tool.\n" + transcript
+        "tool.\n" + transcript,
+        [(ts, speech) for i, ts, speech in statements if i >= len(lines) - MAX_RESULTS],
     )

@@ -2,14 +2,14 @@
 
 import threading
 from types import SimpleNamespace
-from unittest.mock import Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 
 from core import agent_loop
 from core.assistant import SUMMARY_MAX_NEW_TOKENS, Assistant
 from core.backends import resolve_models
-from core.model_cascade import ModelCascade, Tier
+from core.model_cascade import ModelCascade, Tier, research_prefer
 from core.slm import ContextExhaustedError, RemoteUnreachable
 from core.turn_stats import TurnStats
 from server.config_store import read_config, write_models
@@ -347,3 +347,162 @@ def test_failed_over_calls_are_counted_per_tier(assistant):
 def test_tier_capability_defaults_to_compact():
     # The scaling label is declared in config, never inferred from names.
     assert Tier("t", "local", "Some 35B Model").capability == "compact"
+
+
+# --- Query-aware routing to a capable tier ----------------------------------
+
+
+def _capable_cascade():
+    """Two ready API tiers: a compact first in list order, a capable second."""
+    compact = client("compact", 12000)
+    capable = client("capable", 32000)
+    compact.generate.return_value = "compact answer"
+    capable.generate.return_value = "capable answer"
+    cascade = ModelCascade([
+        Tier("first", "api", "First", compact, ok=True),
+        Tier("cap", "api", "Capable", capable, capability="capable", ok=True),
+    ])
+    return cascade, compact, capable
+
+
+def test_prefer_capable_tries_capable_tier_first():
+    cascade, compact, capable = _capable_cascade()
+    # Default ordering is untouched: first ready tier serves.
+    assert cascade.generate(lambda m: m.generate()) == "compact answer"
+    compact.generate.assert_called_once()
+    # A research-shaped caller prefers the declared capable tier.
+    assert cascade.generate(lambda m: m.generate(), prefer="capable") == "capable answer"
+    capable.generate.assert_called_once()
+    assert cascade.capable_active is capable
+
+
+def test_prefer_capable_falls_back_when_capable_tier_is_down():
+    cascade, compact, capable = _capable_cascade()
+    cascade.models[1].ok = False
+    # Availability failover is unchanged: the ready compact tier still answers.
+    assert cascade.generate(lambda m: m.generate(), prefer="capable") == "compact answer"
+    capable.generate.assert_not_called()
+    assert cascade.capable_active is None
+
+
+def test_prefer_capable_is_a_no_op_with_a_single_tier():
+    # Graceful degradation: one tier configured, behaviour unchanged.
+    only = client("only", 12000)
+    only.generate.return_value = "only answer"
+    cascade = ModelCascade([Tier("solo", "api", "Solo", only, ok=True, capability="capable")])
+    assert cascade.capable_active is only
+    assert cascade.generate(lambda m: m.generate(), prefer="capable") == "only answer"
+
+
+def test_research_prefer_classification():
+    # Explicit research requests upgrade; quick single-domain turns do not.
+    assert research_prefer("research the history of fiji tourism") == "capable"
+    assert research_prefer("turn off the hallway lights") is None
+    assert research_prefer("what's the weather like today") is None
+    # A continuation of an active plan counts as research-shaped work.
+    assert research_prefer(None, plan_active=True) == "capable"
+    assert research_prefer("any further thoughts on that?", plan_active=True) == "capable"
+    # The research prompt profile upgrades too.
+    assert research_prefer("and the conclusion?", profile="research") == "capable"
+    # Ambiguous turns stay on the compact tier.
+    assert research_prefer(None) is None
+
+
+def test_agent_reply_routes_research_turns_to_capable_tier(assistant):
+    cascade = assistant.model_cascade
+    capable = client("capable", 32000)
+    capable.generate.return_value = '{"reply": "From capable."}'
+    cascade.models.append(Tier("cap", "api", "Capable", capable, capability="capable", ok=True))
+    stats = TurnStats()
+    loop = agent_loop.AgentLoop(assistant, source="text", stats=stats)
+
+    # A quick conversational turn keeps the first-ready compact tier.
+    assert loop._generate_agent_reply(
+        [], cascade, plan_active=False, user_prompt="tell me a story about the sea",
+    ) == '{"reply": "From Strata."}'
+    capable.generate.assert_not_called()
+
+    # An explicit research request prefers the capable tier.
+    assert loop._generate_agent_reply(
+        [], cascade, plan_active=False, user_prompt="research the history of fiji tourism",
+    ) == '{"reply": "From capable."}'
+    capable.generate.assert_called_once()
+
+
+def test_research_model_prefers_capable_tier(assistant):
+    cascade = assistant.model_cascade
+    capable = client("capable", 32000)
+    cascade.models.append(Tier("cap", "api", "Capable", capable, capability="capable", ok=True))
+    # Research work prefers the capable tier…
+    assert assistant._research_model() is capable
+    # …unless the caller requires a local model (proactive origin).
+    assert assistant._research_model(local_only=True) is cascade.remote
+    # With no capable tier ready, the normal active model serves.
+    cascade.models[-1].ok = False
+    assert assistant._research_model() is cascade.remote
+
+
+def test_capable_remote_timeouts_widen_only_when_unpinned(assistant, monkeypatch):
+    from core import llm_openai
+
+    def fake_load(**kwargs):
+        # Mirror load_openai's timeout handling so config-pinned values land
+        # on the client the way they do in production; absent values keep the
+        # client's own defaults.
+        timeouts = {}
+        if kwargs.get("read_timeout"):
+            timeouts["read_timeout"] = float(kwargs["read_timeout"])
+        if kwargs.get("generation_timeout") is not None:
+            timeouts["generation_timeout"] = float(kwargs["generation_timeout"])
+        return object(), llm_openai.OpenAIClient(
+            model="m", base_url="http://x/v1", api_key="k", **timeouts)
+
+    # A capable tier gets roomier default timeouts than the compact 9B-sized
+    # ones — only when config pinned nothing.
+    with patch("core.llm_openai.load_openai", side_effect=fake_load):
+        assistant._load_language_models(
+            resolve_models({"llm": {**PRIMARY, "capability": "capable"}})["llm"])
+    remote = assistant.model_cascade.remote
+    assert remote._read_timeout == llm_openai.CAPABLE_DEFAULT_READ_TIMEOUT
+    assert remote._generation_timeout == llm_openai.CAPABLE_DEFAULT_GENERATION_TIMEOUT
+
+    # Config-pinned values always win.
+    with patch("core.llm_openai.load_openai", side_effect=fake_load):
+        assistant._load_language_models(
+            resolve_models({"llm": {**PRIMARY, "capability": "capable",
+                                    "read_timeout": 7, "generation_timeout": 9}})["llm"])
+    remote = assistant.model_cascade.remote
+    assert remote._read_timeout == 7.0
+    assert remote._generation_timeout == 9.0
+
+    # Compact tiers keep the defaults untouched.
+    with patch("core.llm_openai.load_openai", side_effect=fake_load):
+        assistant._load_language_models(resolve_models({"llm": dict(PRIMARY)})["llm"])
+    remote = assistant.model_cascade.remote
+    assert remote._read_timeout == llm_openai.DEFAULT_READ_TIMEOUT
+    assert remote._generation_timeout == llm_openai.DEFAULT_GENERATION_TIMEOUT
+
+
+def test_report_followup_prefers_capable_tier(assistant, monkeypatch):
+    from core import thinking_reports
+
+    assistant._completed_thinking_reports = {"satellite": {"note_id": "fulloch-reports/x-1"}}
+    assistant.satellites = {"satellite": object()}
+    monkeypatch.setattr(thinking_reports, "read_report", lambda _entry: "## Summary\n\nResult.")
+    monkeypatch.setattr(thinking_reports, "read_evidence", lambda _entry: {})
+    generate = MagicMock(return_value="Grounded answer.")
+    import core.assistant as assistant_module
+    monkeypatch.setattr(assistant_module, "generate_slm", generate)
+    # Answering a completed report is research-shaped: prefer the capable tier.
+    seen = {}
+
+    def fake_generate(operation, **kwargs):
+        seen.update(kwargs)
+        return operation(assistant.model_cascade.remote)
+
+    monkeypatch.setattr(assistant.model_cascade, "generate", fake_generate)
+    assert (
+        assistant.answer_completed_thinking_report("satellite", "What did it say?", Mock(return_value=False), None)
+        == "Grounded answer."
+    )
+    assert seen.get("prefer") == "capable"

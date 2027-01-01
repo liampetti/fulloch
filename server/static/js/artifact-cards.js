@@ -1,5 +1,6 @@
 import { escapeHtml } from './browser-utils.js';
 import { createLifetime } from './browser-lifetime.js';
+import { mediaControlIcon, musicControl, renderMusicChoices } from './music.js';
 
 export function createArtifactCards({ submitCommand }) {
   const lifetime = createLifetime();
@@ -213,13 +214,6 @@ export function createArtifactCards({ submitCommand }) {
     return card;
   };
 
-  const mediaControlIcon = (action) => {
-    if (action === 'previous') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 6v12m10-12-8 6 8 6z"/></svg>';
-    if (action === 'skip') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 6 8 6-8 6zm10 0v12"/></svg>';
-    if (action === 'resume') return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m8 5 10 7-10 7z"/></svg>';
-    return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 6v12m8-12v12"/></svg>';
-  };
-
   const renderMediaCard = (data) => {
     if (!data || data.type !== 'media' || typeof data.title !== 'string' || typeof data.player !== 'string') return null;
     const card = document.createElement('section');
@@ -241,7 +235,7 @@ export function createArtifactCards({ submitCommand }) {
     const title = document.createElement('strong');
     title.textContent = data.title;
     const artist = document.createElement('span');
-    artist.textContent = data.artist || data.player;
+    artist.textContent = [data.artist, data.album].filter(Boolean).join(' · ') || data.player;
     const player = document.createElement('small');
     player.textContent = data.player;
     copy.append(title, artist, player);
@@ -266,6 +260,13 @@ export function createArtifactCards({ submitCommand }) {
       button.title = action;
       button.innerHTML = mediaControlIcon(action);
       button.addEventListener('click', async () => {
+        if (data.music_player) {
+          button.disabled = true;
+          try { await musicControl(data.music_player, action); }
+          catch (error) { player.textContent = error.message; }
+          finally { button.disabled = false; }
+          return;
+        }
         await submitCommand(`${action} ${data.player}`, button);
       });
       controls.append(button);
@@ -1210,6 +1211,7 @@ export function createArtifactCards({ submitCommand }) {
     if (artifact?.type === 'temperature_history') return renderTemperatureHistoryCard(artifact);
     if (artifact?.type === 'light_history') return renderLightHistoryCard(artifact);
     if (artifact?.type === 'media') return renderMediaCard(artifact);
+    if (artifact?.type === 'music_choices') return renderMusicChoices(artifact);
     if (artifact?.type === 'calendar') return renderCalendarCard(artifact);
     if (artifact?.type === 'timers') return renderTimersCard(artifact);
     if (artifact?.type === 'home_overview') return renderHomeOverviewCard(artifact);

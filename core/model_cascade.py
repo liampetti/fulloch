@@ -6,6 +6,7 @@ import time
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
+from .foreground_context import requests_research
 from .slm import RemoteUnreachable
 
 logger = logging.getLogger(__name__)
@@ -142,6 +143,16 @@ class ModelCascade:
         return next((t.client for t in self.models if t.ready), None)
 
     @property
+    def capable_active(self):
+        """Client of the first ready capable tier, or None when there is none.
+
+        Background research paths (Deep Think reporters, report follow-ups)
+        use this to prefer a declared capable model without reordering the
+        foreground cascade; a single-tier install gets None and is unchanged.
+        """
+        return next((t.client for t in self.models if t.ready and t.capability == "capable"), None)
+
+    @property
     def active_endpoint(self):
         tier = next((t for t in self.models if t.ready), None)
         return tier.client if tier and tier.kind == "api" and tier.ok else None
@@ -169,14 +180,22 @@ class ModelCascade:
             rows.append({"model": "Fast Commands", "state": "active"})
         return rows
 
-    def generate(self, operation, *, stats=None, cancel_check=None, allow_retry=True, image=False):
+    def generate(self, operation, *, stats=None, cancel_check=None, allow_retry=True, image=False,
+                 prefer=None):
         """Read cached health only. A real failure wins over any older probe."""
         def eligible(tier):
             return tier.ready and (not image or getattr(tier.client, "image_input", False))
 
         available = sum(eligible(t) for t in self.models)
         deadline = time.monotonic() + 30 if available > 1 and allow_retry else None
-        for tier in self.models:
+        # Research-shaped callers may prefer a declared capable tier: try
+        # capable-and-ready tiers first, then any ready tier. Availability
+        # failover is untouched, and a single-tier install never reorders.
+        tiers = self.models
+        if prefer == "capable":
+            tiers = ([t for t in tiers if t.capability == "capable"]
+                     + [t for t in tiers if t.capability != "capable"])
+        for tier in tiers:
             if cancel_check and cancel_check():
                 return ""
             if not eligible(tier):
@@ -233,3 +252,20 @@ class ModelCascade:
                 stats.model_route.append(tier.label)
             return answer
         raise RemoteUnreachable("No generative model available")
+
+
+def research_prefer(user_prompt: str | None, *, plan_active: bool = False, profile: str = "full") -> str | None:
+    """Whether a turn should prefer a declared capable tier.
+
+    Research-shaped work benefits from a larger model: explicit research
+    requests, continuations of an active plan (the plan may already span web
+    lookups), and the research prompt profile. Quick single-domain turns stay
+    on the first-ready compact tier. Conservative: a turn with no signal is
+    never upgraded, and with one configured tier the preference changes
+    nothing.
+    """
+    if plan_active or profile == "research":
+        return "capable"
+    if user_prompt and requests_research(user_prompt):
+        return "capable"
+    return None

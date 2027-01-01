@@ -38,3 +38,17 @@ def test_title_survives_checkpoint_and_matches_status_and_report(tmp_path, monke
 def test_title_fallback_does_not_display_approval():
     assert BackgroundJob("id", JobSnapshot("yes")).display_title() == "Research investigation"
     assert BackgroundJob("id", JobSnapshot("Compare solar options")).display_title() == "Compare solar options"
+
+
+def test_display_title_prefers_the_completed_reports_own_heading():
+    # The reporter's H1 is the descriptive title the LLM wrote for the topic;
+    # the brief's query-derived title is only the pre-completion fallback.
+    job = BackgroundJob(
+        "12345678abcdef",
+        JobSnapshot("Analyse my solar options", task_record={
+            "research_brief": {"title": "Compare solar options"},
+        }),
+    )
+    assert job.display_title() == "Compare solar options"
+    job.title = "Solar panel payback periods in 2026"
+    assert job.display_title() == "Solar panel payback periods in 2026"

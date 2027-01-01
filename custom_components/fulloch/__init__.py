@@ -4,8 +4,9 @@ Connects to Fulloch's token-authenticated integration API and
 exposes:
   - sensor.fulloch_status / sensor.fulloch_last_utterance / sensor.fulloch_last_response
   - switch.fulloch_mic
-  - fulloch.speak / fulloch.chat services
-  - fulloch_wakeword_detected / fulloch_turn_ended HA events (via SSE)
+  - fulloch.speak / fulloch.chat / fulloch.run_thinking_task services
+  - fulloch_wakeword_detected / fulloch_turn_ended / fulloch_notification_created
+    HA events (via SSE)
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from .const import (
     CONF_PORT,
     CONF_TOKEN,
     DOMAIN,
+    EVENT_NOTIFICATION_CREATED,
     EVENT_THINKING_TASK_UPDATED,
     EVENT_TURN_ENDED,
     EVENT_WAKEWORD_DETECTED,
@@ -212,6 +214,19 @@ async def _sse_listener(
 
                     if data.get("type") == "satellites.changed":
                         await coordinator.async_refresh()
+                        continue
+
+                    if data.get("type") == "notification_created":
+                        card = data.get("card") or {}
+                        hass.bus.async_fire(
+                            EVENT_NOTIFICATION_CREATED,
+                            {
+                                "card_id": card.get("id", ""),
+                                "kind": card.get("kind", ""),
+                                "title": card.get("title", ""),
+                                "unread": data.get("unread", 0),
+                            },
+                        )
                         continue
 
                     role = data.get("role")

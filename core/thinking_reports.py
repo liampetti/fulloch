@@ -263,11 +263,52 @@ def report_artifact(job: BackgroundJob) -> dict | None:
     }
 
 
+def _queue_report_card(job: BackgroundJob, artifact: dict, summary: str) -> None:
+    """File a notification card when a Deep Think report completes.
+
+    Purely additive: a card is a suggestion in the dashboard inbox, never an
+    action. Failures are logged and dropped — report delivery must not depend
+    on the notifications store.
+    """
+    try:
+        from . import notifications
+
+        store = notifications.get_store()
+        if job.snapshot.origin_source == "proactive":
+            # The investigation that queued this job already filed its own
+            # card; link the finished report onto it instead of filing a
+            # second one. Never revive a dismissed, expired or trimmed finding.
+            source_card = store.find_by_evidence("deep_think_queued", job.id)
+            if source_card is not None:
+                store.attach_report_url(source_card["id"], artifact.get("report_url") or "")
+            return
+        store.create_card(
+            kind="report",
+            title=artifact["title"],
+            body=summary,
+            evidence=[{
+                "source": "deep_think",
+                "ref": job.id,
+                "detail": job.snapshot.task[:300],
+            }],
+            actions=[{"type": "open_report"}, {"type": "read_aloud"}],
+            report_url=artifact.get("report_url"),
+            fingerprint=notifications.fingerprint_of("report", job.id),
+        )
+    except Exception:
+        logger.debug("Could not queue a report notification card", exc_info=True)
+
+
 def publish_status(
     job: BackgroundJob, *, completed_reports: dict, record_history, dispatch_event,
     emit_turn_event, speak_proactive,
 ) -> None:
     """Publish lifecycle events and attach the Vault document on completion."""
+    from .satellite_context import current_user_identity
+
+    identity = current_user_identity.get()
+    if job.owner_user_id and (not identity or identity.user_id != job.owner_user_id):
+        return
     satellite_id = job.snapshot.origin_satellite_id
     chat_id = job.snapshot.origin_conversation_id
     conversational = job.snapshot.origin_source == "conversation"
@@ -283,6 +324,10 @@ def publish_status(
                 notes._after_write(path)
             except Exception:
                 logger.exception("Failed to index thinking report %s", job.id)
+        if job.status == JobStatus.READY:
+            _queue_report_card(job, artifact, artifact.get("summary", ""))
+    if job.owner_user_id:
+        return  # profile inbox only; no shared events, history or announcements
     if job.status == JobStatus.FAILED:
         summary = _job_response(job, "report_failed_partial" if artifact is not None else "report_failed")
         reason = job.error
@@ -337,7 +382,7 @@ def publish_status(
             }
         if satellite_id and satellite_id != "dashboard-text":
             announcement += " " + _job_response(job, "report_summary_question")
-    if not announcement or (not conversational and artifact is None):
+    if job.snapshot.origin_source == "proactive" or not announcement or (not conversational and artifact is None):
         return
     if emit_turn_event is not None:
         emit_turn_event("assistant", announcement, "proactive", satellite_id=satellite_id, artifact=artifact)

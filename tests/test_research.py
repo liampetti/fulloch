@@ -171,14 +171,14 @@ def test_arxiv_rate_limit_is_not_retried_and_falls_back_to_another_provider(monk
     assert len(requests) == 1
 
 
-@pytest.mark.parametrize("task,allowed", [
-    ("a deep analysis of the upcoming Harbour 1000 race", False),
-    ("Research the best budget espresso machines", False),
-    ("Research and compare private photo backup services", False),
-    ("Compare recent arXiv papers on inference and product news", True),
-    ("Investigate scientific studies on efficient inference", True),
+@pytest.mark.parametrize("task", [
+    "a deep analysis of the upcoming Harbour 1000 race",
+    "Research the best budget espresso machines",
+    "Research and compare private photo backup services",
+    "Compare recent arXiv papers on inference and product news",
+    "Investigate scientific studies on efficient inference",
 ])
-def test_paper_capabilities_require_academic_intent_not_generic_research(task, allowed, monkeypatch):
+def test_paper_pool_is_not_narrowed_by_academic_intent(task, monkeypatch):
     _module(monkeypatch)
     from core.deep_think import Reporter
 
@@ -187,7 +187,10 @@ def test_paper_capabilities_require_academic_intent_not_generic_research(task, a
     reporter.listing = None
     selected = reporter.scope_tools(task)
 
-    assert selected == ({"external_information", "search_papers"} if allowed else {"external_information"})
+    # Topic detection may guide planning, but it must never narrow the tool
+    # pool: availability comes from configuration, not from query-based
+    # scoping. The planner decides whether paper tools fit the question.
+    assert selected == {"search_papers", "external_information"}
 
 
 def test_arxiv_atom_error_entry_is_not_promoted_to_a_paper(monkeypatch):

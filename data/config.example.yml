@@ -164,6 +164,15 @@ models:
 #         base_url: http://192.168.1.20:8080/v1
 #         model: strata
 #         health_interval: 30    # Seconds between background checks (10–3600).
+#       - id: research-capable   # Optional larger endpoint, e.g. a hosted API.
+#         backend: external
+#         base_url: https://api.example.org/v1
+#         model: some-large-model
+#         capability: capable    # Research-shaped turns (explicit research
+#                                # requests, plan continuations, Deep Think
+#                                # reports) prefer this tier when ready; quick
+#                                # turns still follow the list order. Unpinned
+#                                # timeouts/output ceilings widen for capable.
 #       - id: gpu                # One warm local model on the GPU image only.
 #         backend: local
 #         local_model: ornith
@@ -222,28 +231,31 @@ thinking:
 #   url: "http://192.168.1.50:8123"
 #   ca_cert: "/app/data/certs/fulloch-home-ca.crt" # optional private CA PEM for HA HTTPS (path inside container)
 #   timeout: 10
-#   spotify_entity: "media_player.sonos_living_room"  # default media_player; also the play_song target
+#   # Optional overrides. Music Assistant players are discovered through HA.
+#   music_entity: "media_player.sonos"        # default outside a recognized room
+#   music_everywhere: "media_player.sonos"    # one speaker or a synchronized MA group
+#   music_explicit_only: "media_player.bedroom_speaker"  # comma-separated IDs; must be named
 #   todo_entity: "Shopping list"   # HA todo list; auto-detected if blank
 #   calendar: "Fulloch"           # HA calendar Fulloch reads/writes reminders to
 #   reminder_poll: true            # set false if a HA automation calls fulloch.speak
 #   # To prefer a specific sensor or group helper, label the entity
 #   # "Fulloch Preferred" in Home Assistant and assign it to an area.
 
-# === Spotify (library search, Connect playback, Home Assistant fallback) ====
-# No spotify: block ⇒ no play_song tool. Run scripts/spotify_auth.py once for
-# the OAuth refresh token; put spotify_client_id/_secret/_refresh_token into
-# data/credentials.json. Spotify Connect control requires Premium. For Sonos,
-# also link Spotify in the Sonos app and set home_assistant.spotify_entity.
-# If Spotify hides or restricts that speaker, HA can play a full playlist link.
-#
-# spotify:
-#   redirect_uri: "http://127.0.0.1:8080/callback"
-#   device_id: "Living Room"      # optional exact Connect name or ID for the same speaker
-
 # === Notes (local markdown store) ===========================================
 # notes:
 #   path: "./data/notes"          # all normal notes and fulloch_facts.md; can point at an Obsidian vault
 #   daily_subdir: "daily"         # daily-journal notes land in <path>/<daily_subdir>/
+
+# === Household profiles (multi-user) ========================================
+# Opt-in. With household.enabled false (the default) Fulloch stays exactly as
+# before: one shared vault, one conversation history, no per-person identity.
+# When true, the dashboard gains People: each person signs in with a six-digit
+# PIN and gets a private vault (data/people/<id>/vault by default, or a vault
+# you bind), their own facts file, and their own chat history. A dashboard
+# password is required to manage people; PIN sessions never unlock settings,
+# satellite pairing or another person's data. Enabling this is a restart.
+# household:
+#   enabled: false
 
 # === Obsidian plugin bridge (Docker only) ==================================
 # Map host-prefix → container-prefix so vault paths reported by the host-side
@@ -255,6 +267,67 @@ thinking:
 #   allow_edit_delete: false       # Explicit active-note cursor insert, selected-text replacement, rename, or delete via plugin; keep off unless needed.
 # The plugin's host setting must use the HTTPS dashboard address, for example
 # https://192.168.1.50 (port 8765), not a bare host or http:// URL.
+
+# === Proactive awareness ==================================================
+# Per-turn recall ranks notes, saved facts, calendar and shopping list
+# items together and includes at most four. With HA and a local model,
+# Fulloch automatically runs idle-time checks across your entity history,
+# vault and conversations. Insights shows up to two supported findings per
+# day, including at most one proposed fact. Saving requires explicit approval.
+# See “Proactive awareness and notification cards” in TECHNICAL_DETAILS.md.
+#
+# proactive:
+#   turn_context: true          # quick per-turn recall (default on)
+#   turn_context_max_chars: 700
+#   min_relevance: 0.55         # similarity or keyword coverage; investigation searches require >= 0.65
+#   min_confidence: 0.80        # both confidence and usefulness; suggested facts require >= 0.90
+#   suggest_facts: true         # only within enabled investigations; never auto-save
+#   enabled: true               # set false to stop idle investigations; restart required
+#   investigate_min_hours: 6    # general discovery gap (up to 1.5x); saved checks use their own intervals
+#   max_runs_per_day: 4         # shared across discovery and saved checks; resets on restart
+#   quiet_hours: "23:00-07:00"  # local-time window when the engine never runs
+#   allow_web: false            # proactive Deep Think web access; external monitors also need per-query approval
+#   allow_remote_model: false   # run investigations, saved checks and their reports on a remote/capable model (default: local only)
+#   auto_deep_think: true       # findings may queue a read-only report
+#   create_automations: false   # permit reviewed HA automations, scripts and scenes (admin access; verified by read-back)
+#   announce_max: 2             # randomised voice check-ins per day (0 = cards only)
+#   announce_window: "08:00-21:00"
+#   max_cards: 40               # store trim limits
+#   retain_days: 14
+
+# === Facts (long-term memory) ==============================================
+# Personal facts live in fulloch_facts.md. By default the assistant also
+# learns them: explicit corrections and grounded investigation findings
+# save without a click behind strict gates (sensitive-content and
+# third-party filters, a conflict check against saved facts, a 5-per-day
+# cap) and every auto-save files a read-only "Remembered" card. The
+# bounded facts block then rides conversational turns, so short durable
+# facts (your name, where you live) are always in context; everything
+# else reaches the model via per-turn relevance recall. Quick Home
+# Automation fastpaths and Deep Think research never see facts.
+# The dashboard warns once the block passes 80% of its cap — the oldest
+# facts are about to fall out of context — and a weekly background review
+# nudges Insights about expiring or crowding facts.
+# Voice: "list your facts", "forget the fact about the boiler".
+#
+# facts:
+#   auto_save: true            # false = suggestions only, saved via the inbox card
+#   always: true               # false = facts reach prompts only via relevance recall
+#   block_max_chars: 1600      # prompt-block cap (400-20000); raise it to keep
+#                              # more facts in context; the UI warns at 80% of it
+
+# === Self-learning =========================================================
+# Completed multi-step work and Deep Think reports distil into reusable
+# playbooks when the machine is idle. By default a distilled playbook is
+# saved without a click, behind quality gates: schema validation, a
+# credentials/device-control rejection scan, a daily auto-save cap, and a
+# curator that archives playbooks unused for 30 days (never deletes them;
+# the archive lives in playbook_archive.json). Matched playbooks ride the
+# per-call prompt of conversational turns and Deep Think research only —
+# quick Home Automation fastpaths never see them.
+#
+# learning:
+#   write_approval: false       # true requires inbox approval for every distilled playbook
 
 # === Search (SearXNG) ======================================================
 search:

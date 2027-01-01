@@ -9,10 +9,7 @@ Credentials map to os.environ names injected at startup via inject_env():
   llm_api_key           → LLM_API_KEY
   dashboard_password    → DASHBOARD_PASSWORD
   obsidian_token        → OBSIDIAN_TOKEN
-  spotify_client_id     → SPOTIFY_CLIENT_ID
-    spotify_client_secret → SPOTIFY_CLIENT_SECRET
-    spotify_refresh_token → SPOTIFY_REFRESH_TOKEN
-    hf_token              → HF_TOKEN
+  hf_token              → HF_TOKEN
 
 `integration_tokens` is intentionally read directly by the integration API as
 a JSON list; it has no environment-variable equivalent.
@@ -46,9 +43,6 @@ _ENV_MAP: dict[str, str] = {
     "llm_api_key": "LLM_API_KEY",
     "dashboard_password": "DASHBOARD_PASSWORD",
     "obsidian_token": "OBSIDIAN_TOKEN",
-    "spotify_client_id": "SPOTIFY_CLIENT_ID",
-    "spotify_client_secret": "SPOTIFY_CLIENT_SECRET",
-    "spotify_refresh_token": "SPOTIFY_REFRESH_TOKEN",
     "hf_token": "HF_TOKEN",
     "semantic_scholar_api_key": "SEMANTIC_SCHOLAR_API_KEY",
     "wolfram_app_id": "WOLFRAM_APP_ID",

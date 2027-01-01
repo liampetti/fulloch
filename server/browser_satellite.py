@@ -53,6 +53,14 @@ def register_browser_satellite_route(
         conversation_mode = None if requested_mode is None else requested_mode == "1"
         ha_area = ws.query_params.get("area", "").strip() or None
         ha_area_name = ws.query_params.get("area_name", "").strip() or None
+        # Household voice ID (Phase 5): capture the profile-session cookie at
+        # the handshake so a personal browser microphone binds the unlocked
+        # person's identity. The token is re-validated on every turn, so
+        # locking, a PIN reset or a profile disable drops it automatically —
+        # and it never leaves the server (not echoed to the client).
+        from .profile_sessions import PROFILE_COOKIE
+
+        profile_session_token = ws.cookies.get(PROFILE_COOKIE, "") or None
         from core.assistant import ConversationModeUnavailable
 
         try:
@@ -61,6 +69,7 @@ def register_browser_satellite_route(
                 conversation_mode=conversation_mode,
                 ha_area=ha_area,
                 ha_area_name=ha_area_name,
+                profile_session_token=profile_session_token,
                 **({"browser_tab": tab} if (tab := ws.query_params.get("tab", "")) and len(tab) <= 64 else {}),
                 **({"learning_session": learning} if learning else {}),
             )

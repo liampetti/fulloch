@@ -3,9 +3,21 @@
 import datetime
 from unittest.mock import MagicMock, patch
 
+from core.satellite_context import UserIdentity, current_user_identity
 from tests.ha_fixtures import loaded_ha  # noqa: F401
 from tools import ha_calendar as calendar
 from tools import ha_client as client
+
+
+def _bind(calendar_entity=None, todo_entity=None, user_id="alice"):
+    """Bind a per-turn identity with optional entity overrides; returns the token."""
+    token = current_user_identity.set(UserIdentity(
+        user_id=user_id,
+        source="pin",
+        calendar_entity=calendar_entity,
+        todo_entity=todo_entity,
+    ))
+    return token
 
 
 def test_calendar_window_today_is_midnight_to_midnight():
@@ -426,7 +438,7 @@ def test_get_todo_items_attaches_checklist_artifact(monkeypatch):
     monkeypatch.setattr(
         calendar,
         "_fetch_pending_todo_items",
-        lambda: [{"summary": "Milk"}, {"summary": "Call the plumber"}],
+        lambda entity=None: [{"summary": "Milk"}, {"summary": "Call the plumber"}],
     )
 
     result = calendar.get_todo_items()
@@ -449,3 +461,153 @@ def test_complete_todo_item_no_match_is_spoken_directly():
         result = calendar.complete_todo_item("dentist appointment")
 
     assert "couldn't find" in result.lower()
+
+
+# ---------------------------------------------------------------------------
+# Per-person entity overrides (household mode)
+# ---------------------------------------------------------------------------
+
+
+def test_whats_on_prefers_personal_calendar_override():
+    response = {"calendar.alice": {"events": []}}
+    now = datetime.datetime(2026, 8, 26, 14, 30, tzinfo=datetime.timezone.utc)
+    token = _bind(calendar_entity="calendar.alice")
+    try:
+        with (
+            patch.object(client, "CALENDAR_ENTITY", "calendar.shared"),
+            patch.object(calendar, "_reminder_calendar_entity", return_value=None),
+            patch.object(client, "_call_service_with_response", return_value=response) as call,
+            patch.object(client._local_tz, "now", return_value=now),
+        ):
+            calendar.whats_on("tomorrow")
+    finally:
+        current_user_identity.reset(token)
+
+    assert call.call_args.args[2]["entity_id"] == ["calendar.alice"]
+
+
+def test_whats_on_without_identity_uses_shared_calendar():
+    response = {"calendar.shared": {"events": []}}
+    now = datetime.datetime(2026, 8, 26, 14, 30, tzinfo=datetime.timezone.utc)
+    with (
+        patch.object(client, "CALENDAR_ENTITY", "calendar.shared"),
+        patch.object(calendar, "_reminder_calendar_entity", return_value=None),
+        patch.object(client, "_call_service_with_response", return_value=response) as call,
+        patch.object(client._local_tz, "now", return_value=now),
+    ):
+        calendar.whats_on("tomorrow")
+
+    assert call.call_args.args[2]["entity_id"] == ["calendar.shared"]
+
+
+def test_create_calendar_event_writes_to_personal_override():
+    token = _bind(calendar_entity="calendar.alice")
+    try:
+        with (
+            patch.object(calendar, "_reminder_calendar_entity", return_value="calendar.fulloch"),
+            patch.object(client, "_call_service", return_value="Created") as call,
+        ):
+            calendar.create_calendar_event("Dentist", "2026-08-28", time="10:00")
+    finally:
+        current_user_identity.reset(token)
+
+    assert call.call_args.args[2] == "calendar.alice"
+
+
+def test_create_calendar_event_without_override_uses_reminder_calendar():
+    with (
+        patch.object(calendar, "_reminder_calendar_entity", return_value="calendar.fulloch"),
+        patch.object(client, "_call_service", return_value="Created") as call,
+    ):
+        calendar.create_calendar_event("Dentist", "2026-08-28", time="10:00")
+
+    assert call.call_args.args[2] == "calendar.fulloch"
+
+
+def test_get_upcoming_events_covers_profile_overrides(monkeypatch):
+    """The reminder poll (no bound identity) covers every enabled profile's
+    personal calendar, so reminders created on one still fire."""
+    import server.profile_store as profile_store_mod
+
+    monkeypatch.setattr(
+        profile_store_mod,
+        "load",
+        lambda path=None: {
+            "u1": {"calendar_entity": "calendar.alice", "enabled": True},
+            "u2": {"calendar_entity": "calendar.bob", "enabled": False},
+        },
+    )
+    soon = (
+        datetime.datetime.now(datetime.timezone.utc) + datetime.timedelta(minutes=5)
+    ).strftime("%Y-%m-%dT%H:%M:%S+00:00")
+    response = {
+        "calendar.fulloch": {"events": [{"start": soon, "summary": "Bin night"}]},
+        "calendar.alice": {"events": [{"start": soon, "summary": "Dentist"}]},
+    }
+    with (
+        patch.object(calendar, "_reminder_calendar_entity", return_value="calendar.fulloch"),
+        patch.object(client, "_call_service_with_response", return_value=response) as call,
+    ):
+        events = calendar.get_upcoming_events(window_seconds=90)
+
+    # Disabled profile Bob is excluded; dedup keeps one entry per calendar.
+    assert call.call_args.args[2]["entity_id"] == ["calendar.fulloch", "calendar.alice"]
+    assert sorted(e["summary"] for e in events) == ["Bin night", "Dentist"]
+
+
+def test_get_todo_items_uses_personal_override():
+    response = {"todo.alice": {"items": [{"summary": "Milk"}]}}
+    token = _bind(todo_entity="todo.alice")
+    try:
+        with (
+            patch.object(client, "TODO_ENTITY", "todo.shared"),
+            patch.object(client, "_call_service_with_response", return_value=response) as call,
+        ):
+            result = calendar.get_todo_items()
+    finally:
+        current_user_identity.reset(token)
+
+    assert call.call_args.args[2]["entity_id"] == "todo.alice"
+    assert "Milk" in str(result)
+
+
+def test_get_todo_items_without_identity_uses_shared_list():
+    response = {"todo.shared": {"items": [{"summary": "Eggs"}]}}
+    with (
+        patch.object(client, "TODO_ENTITY", "todo.shared"),
+        patch.object(client, "_call_service_with_response", return_value=response) as call,
+    ):
+        calendar.get_todo_items()
+
+    assert call.call_args.args[2]["entity_id"] == "todo.shared"
+
+
+def test_add_todo_item_uses_personal_override():
+    token = _bind(todo_entity="todo.alice")
+    try:
+        with (
+            patch.object(client, "TODO_ENTITY", "todo.shared"),
+            patch.object(client, "_call_service", return_value="Added") as call,
+        ):
+            calendar.add_todo_item("eggs")
+    finally:
+        current_user_identity.reset(token)
+
+    assert call.call_args.args[2] == "todo.alice"
+
+
+def test_complete_todo_item_uses_personal_override():
+    items = {"todo.alice": {"items": [{"summary": "Buy milk", "uid": "1"}]}}
+    token = _bind(todo_entity="todo.alice")
+    try:
+        with (
+            patch.object(client, "TODO_ENTITY", "todo.shared"),
+            patch.object(client, "_call_service_with_response", return_value=items) as read,
+            patch.object(client, "_call_service", return_value="Done") as call,
+        ):
+            calendar.complete_todo_item("milk")
+    finally:
+        current_user_identity.reset(token)
+
+    assert read.call_args.args[2]["entity_id"] == "todo.alice"
+    assert call.call_args.args[2] == "todo.alice"

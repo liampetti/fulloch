@@ -105,3 +105,37 @@ replay:
   description: Speak the last assistant response again on the selected satellite or all satellites.
   fields:
     satellite_id: *satellite_field
+
+run_thinking_task:
+  name: Run thinking task
+  description: Queue a bounded background research or planning task. Fulloch reports back when the report is ready.
+  fields:
+    task:
+      name: Task
+      description: The research or planning question to investigate in the background.
+      required: true
+      example: "Compare solar panel payback periods for this house."
+      selector:
+        text:
+
+cancel_thinking_task:
+  name: Cancel thinking task
+  description: Cancel a queued or running background thinking task by its job ID.
+  fields:
+    job_id:
+      name: Job ID
+      description: The ID of the thinking task to cancel (returned by run_thinking_task).
+      required: true
+      selector:
+        text:
+
+get_thinking_task_status:
+  name: Get thinking task status
+  description: Refresh the status of a background thinking task. The latest status is also published on the fulloch_thinking_task_updated event.
+  fields:
+    job_id:
+      name: Job ID
+      description: The ID of the thinking task to check.
+      required: true
+      selector:
+        text:

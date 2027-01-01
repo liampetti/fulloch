@@ -34,6 +34,12 @@ export function createBrowserSatellite({ onPlaybackChange = () => {}, onLearning
   let satPendingPcm = [];
   let satPendingSamples = 0;
   const SAT_PLAYBACK_BATCH_SECONDS = 0.24;
+  // A mid-stream quiet gap is normal — synthesis can fall briefly behind
+  // playback — so "playback ended" is only believed after tts_end (the
+  // server's last-chunk marker) or a sustained silence.
+  const SAT_PLAYBACK_QUIET_MS = 1500;
+  let satStreamEnded = false;
+  let satPlaybackQuietTimer = null;
   let satMicMuted = false;  // true during TTS playback — stops mic data to prevent echo
   let learningSession = null;
   let learningMic = true;
@@ -52,7 +58,8 @@ export function createBrowserSatellite({ onPlaybackChange = () => {}, onLearning
   let nativeStopping = false;
 
   const SAT_AREA_KEY = 'sat_ha_area';
-  let satHaArea = localStorage.getItem(SAT_AREA_KEY) || '';
+  let satHaArea = '';
+  try { satHaArea = localStorage.getItem(SAT_AREA_KEY) || ''; } catch { /* Storage blocked. */ }
   let satAreaName = '';   // display name for the pill, resolved once areas load
   const satAreaPill = document.getElementById('sat-area-pill');
   const locationPicker = document.getElementById('location-picker');
@@ -101,6 +108,9 @@ registerProcessor('fulloch-resample', ResampleTo16k);
   };
 
   const syncSatBtn = () => {
+    // The standalone document viewer reuses this module without the
+    // dashboard chrome; its control elements may be absent.
+    if (!satBtn) return;
     const active = nativeActive || nativeStarting || (!satPlaybackOnly && !!(satWs || satConnecting));
     satBtn.setAttribute('aria-pressed', String(active));
     satBtn.title = active ? 'Stop voice conversation' : 'Start voice conversation';
@@ -108,11 +118,35 @@ registerProcessor('fulloch-resample', ResampleTo16k);
 
   // Drive the character from scheduled audio, not tts_start/tts_end: generation
   // can start before any PCM arrives and end while queued audio is still playing.
-  const satSyncPlaybackState = () => {
+  // The second argument tells the consumer whether the server has sent its last
+  // chunk (tts_end). A quiet gap before that is a pause, not a finish — report
+  // it only after a sustained silence so consumers never mistake synthesis lag
+  // for the end of the reading.
+  const satReportPlayback = (immediate = false) => {
     const speaking = !!satAudioCtx && satAudioCtx.state === 'running' && satScheduledSources.length > 0;
+    if (satPlaybackQuietTimer !== null) {
+      lifetime.clearTimeout(satPlaybackQuietTimer);
+      satPlaybackQuietTimer = null;
+    }
     if (speaking === satSpeaking) return;
-    satSpeaking = speaking;
-    onPlaybackChange(speaking);
+    if (speaking) {
+      satSpeaking = true;
+      onPlaybackChange(true, satStreamEnded);
+      return;
+    }
+    if (!satStreamEnded && !immediate) {
+      satPlaybackQuietTimer = lifetime.setTimeout(() => {
+        satPlaybackQuietTimer = null;
+        const still = !!satAudioCtx && satAudioCtx.state === 'running' && satScheduledSources.length > 0;
+        if (!still && satSpeaking) {
+          satSpeaking = false;
+          onPlaybackChange(false, satStreamEnded);
+        }
+      }, SAT_PLAYBACK_QUIET_MS);
+      return;
+    }
+    satSpeaking = false;
+    onPlaybackChange(false, satStreamEnded);
   };
 
   const satSchedulePendingPcm = () => {
@@ -134,12 +168,12 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     src.onended = () => {
       const i = satScheduledSources.indexOf(src);
       if (i !== -1) satScheduledSources.splice(i, 1);
-      satSyncPlaybackState();
+      satReportPlayback();
     };
     satScheduledSources.push(src);
     src.start(start);
     satPlayAt = start + buf.duration;
-    satSyncPlaybackState();
+    satReportPlayback();
   };
 
   const satScheduleChunk = (f32) => {
@@ -162,7 +196,8 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     satPendingSamples = 0;
     satTtsActive = false;
     satPlayAt = satAudioCtx ? satAudioCtx.currentTime : 0;
-    satSyncPlaybackState();
+    // A cancel is definitive: consumers must hear "not playing" at once.
+    satReportPlayback(true);
   };
 
   const satMuteMicForPlayback = () => {
@@ -218,9 +253,11 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     learningSession = null;
     learningMic = true;
     if (satMicResumeTimer !== null) { lifetime.clearTimeout(satMicResumeTimer); satMicResumeTimer = null; }
+    if (satPlaybackQuietTimer !== null) { lifetime.clearTimeout(satPlaybackQuietTimer); satPlaybackQuietTimer = null; }
     satHalfDuplex = true;
     satPlaybackOnly = false;
     mySatelliteId = null;
+    satStreamEnded = false;
     syncSatBtn();
   };
 
@@ -245,7 +282,7 @@ registerProcessor('fulloch-resample', ResampleTo16k);
       // permission prompt, otherwise iOS can leave audio suspended or routed to
       // its call/earpiece path until a later interaction.
       satAudioCtx = new AudioContext({ latencyHint: 'interactive' });
-      satAudioCtx.onstatechange = satSyncPlaybackState;
+      satAudioCtx.onstatechange = () => satReportPlayback();
       const resumeAudio = satAudioCtx.resume().catch(() => {});
       try {
         // Pin the mic stream to mono and 16 kHz. Echo cancellation allows
@@ -278,7 +315,7 @@ registerProcessor('fulloch-resample', ResampleTo16k);
       if (!current()) return false;
     } else {
       satAudioCtx = new AudioContext({ latencyHint: 'interactive' });
-      satAudioCtx.onstatechange = satSyncPlaybackState;
+      satAudioCtx.onstatechange = () => satReportPlayback();
       // Replay is also user-initiated; unlock playback before opening the socket.
       await satAudioCtx.resume().catch(() => {});
       if (!current()) return false;
@@ -357,6 +394,7 @@ registerProcessor('fulloch-resample', ResampleTo16k);
           } else if (msg.type === 'tts_start') {
             satTtsSr = msg.sr || 24000;
             satTtsActive = true;
+            satStreamEnded = false;
             satPlayAt = satAudioCtx ? Math.max(satPlayAt, satAudioCtx.currentTime) : 0;
             satPendingPcm = [];
             satPendingSamples = 0;
@@ -365,6 +403,9 @@ registerProcessor('fulloch-resample', ResampleTo16k);
             if (msg.type === 'tts_cancel') {
               satCancelPlayback();
             } else {
+              // No more chunks will arrive: from here a quiet tail is a real
+              // finish, not a synthesis-lag pause.
+              satStreamEnded = true;
               satSchedulePendingPcm();
               satTtsActive = false;
             }
@@ -416,6 +457,7 @@ registerProcessor('fulloch-resample', ResampleTo16k);
   };
 
   const syncSatAreaPill = () => {
+    if (!satAreaPill) return;
     satAreaPill.textContent = satAreaName || satHaArea || 'Not set';
   };
 
@@ -424,7 +466,7 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     if (satHaArea === id && satAreaName === name) return;
     satHaArea = id;
     satAreaName = name;
-    localStorage.setItem(SAT_AREA_KEY, id);
+    try { localStorage.setItem(SAT_AREA_KEY, id); } catch { /* Keep the room for this page. */ }
     syncSatAreaPill();
     // The server binds the room at WebSocket connect.
     if (!satPlaybackOnly && satWs) {
@@ -448,29 +490,31 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     syncSatAreaPill();
   };
 
-  lifetime.listen(satAreaPill, 'click', async () => {
-    locationChoices.replaceChildren();
-    locationStatus.textContent = 'Loading rooms…';
-    locationPicker.showModal();
-    let areas = [];
-    try {
-      areas = await fetchHaAreas();
-      resolveAreaName(areas);
-      locationStatus.textContent = areas.length ? '' : 'No Home Assistant rooms available.';
-    } catch (_) {
-      locationStatus.textContent = 'Could not load rooms.';
-    }
-    if (!locationPicker.open || lifetime.destroyed) return;
-    const choices = [...areas, { id: '', name: 'No room' }].map(({ id, name }) => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = name;
-      if (id === satHaArea) button.setAttribute('aria-current', 'true');
-      button.addEventListener('click', () => chooseArea(id, id ? name : ''));
-      return button;
+  if (satAreaPill) {
+    lifetime.listen(satAreaPill, 'click', async () => {
+      locationChoices.replaceChildren();
+      locationStatus.textContent = 'Loading rooms…';
+      locationPicker.showModal();
+      let areas = [];
+      try {
+        areas = await fetchHaAreas();
+        resolveAreaName(areas);
+        locationStatus.textContent = areas.length ? '' : 'No Home Assistant rooms available.';
+      } catch (_) {
+        locationStatus.textContent = 'Could not load rooms.';
+      }
+      if (!locationPicker.open || lifetime.destroyed) return;
+      const choices = [...areas, { id: '', name: 'No room' }].map(({ id, name }) => {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = name;
+        if (id === satHaArea) button.setAttribute('aria-current', 'true');
+        button.addEventListener('click', () => chooseArea(id, id ? name : ''));
+        return button;
+      });
+      locationChoices.replaceChildren(...choices);
     });
-    locationChoices.replaceChildren(...choices);
-  });
+  }
 
   if (nativeVoice) {
     nativeVoice.onmessage = (event) => {
@@ -539,15 +583,19 @@ registerProcessor('fulloch-resample', ResampleTo16k);
     }));
   };
 
-  lifetime.listen(satBtn, 'click', () => {
-    if (nativeVoice) { toggleNative(); return; }
-    if (satWs || satConnecting) {
-      const speakerOnly = satPlaybackOnly;
-      satDisconnect();
-      if (!speakerOnly) return;
-    }
-    satConnect();
-  });
+  // The standalone document viewer reuses this module without the dashboard
+  // chrome; its voice button may be absent.
+  if (satBtn) {
+    lifetime.listen(satBtn, 'click', () => {
+      if (nativeVoice) { toggleNative(); return; }
+      if (satWs || satConnecting) {
+        const speakerOnly = satPlaybackOnly;
+        satDisconnect();
+        if (!speakerOnly) return;
+      }
+      satConnect();
+    });
+  }
 
   syncSatBtn();
   syncSatAreaPill();
@@ -569,6 +617,28 @@ registerProcessor('fulloch-resample', ResampleTo16k);
       satMicStream?.getAudioTracks().forEach(track => { track.enabled = enabled; });
       return true;
     },
+    setMicPaused(paused) {
+      // Pause browser mic streaming while another capture (the Voice ID
+      // wizard) owns the microphone: suspend the audio graph so no samples
+      // reach ASR, wakeword debugging, chat or TTS, and pin the tracks off
+      // as a second layer. Native (non-browser) satellites cannot be paused
+      // from here. Returns whether anything was paused.
+      if (nativeVoice) return false;
+      const tracks = satMicStream ? satMicStream.getAudioTracks() : [];
+      tracks.forEach(track => { track.enabled = !paused; });
+      if (satAudioCtx) {
+        if (paused) satAudioCtx.suspend().catch(() => {});
+        else satAudioCtx.resume().catch(() => {});
+      }
+      return tracks.length > 0 || !!satAudioCtx;
+    },
+    // Full teardown of this browser's satellite connection: closes the
+    // WebSocket (which carries the profile session token), stops the mic
+    // stream and playback. Profile lock/switch calls this so no audio,
+    // transcript or identity survives into the next session; reconnecting
+    // picks up the new profile cookie.
+    disconnect: satDisconnect,
+    get connected() { return !!satWs || satConnecting || (nativeVoice && (nativeActive || nativeStarting)); },
     get id() { return mySatelliteId; },
     get chatContext() { return { ha_area: satHaArea || null }; },
     destroy() {

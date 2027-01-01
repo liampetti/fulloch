@@ -38,6 +38,52 @@ def test_guard_does_not_expand_ambiguous_or_nonlive_requests(prompt):
     assert live_fact_requirement(prompt) is None
 
 
+@pytest.mark.parametrize("prompt", [
+    "Is there a name for people who have a fear of glitter?",
+    "What are the DSM-5 criteria for social anxiety disorder?",
+    "What are the side effects of sertraline?",
+    "Is diabetes curable?",
+    "Tell me about the symptoms of bipolar disorder",
+    "What does ADHD mean?",
+    "Could depression cause insomnia?",
+    "Do I need a prescription for that medication?",
+])
+def test_medical_questions_require_a_verifiable_cross_reference(prompt):
+    requirement = live_fact_requirement(prompt)
+    assert requirement is not None
+    assert requirement.tools == ("external_information",)
+    assert "external_information" in requirement.guidance
+    assert "DSM-5" in requirement.guidance
+    # A popular-only result must be framed as unverified, never as established
+    # fact (the live glitter incident: a phobia-list site's claim was delivered
+    # verbatim as the answer).
+    assert "not an officially recognised diagnosis" in requirement.guidance
+
+
+@pytest.mark.parametrize("prompt", [
+    "The kitchen is very clinical and white",
+    "My medication is on the kitchen counter",
+    "I'm feeling a bit down today",
+    "Turn on the bedroom light",
+    "What's the weather in Berlin?",
+])
+def test_declarative_statements_do_not_trigger_the_medical_guard(prompt):
+    assert live_fact_requirement(prompt) is None
+
+
+def test_only_the_medical_requirement_flags_deliberate_summarisation():
+    # The flag switches the inline summariser to thinking mode with a larger
+    # budget; no other live-fact domain pays that latency.
+    medical = live_fact_requirement("Is there a name for people who have a fear of glitter?")
+    assert medical is not None and medical.medical
+
+    news = live_fact_requirement("What was the news in Germany today? Tell me in German")
+    assert news is not None and not news.medical
+
+    weather = live_fact_requirement("What's the weather today in French?")
+    assert weather is not None and not weather.medical
+
+
 def test_multilingual_translated_clock_uses_existing_matcher(monkeypatch):
     from pathlib import Path
 

@@ -608,6 +608,13 @@ def test_dashboard_light_localization_requires_actual_success(monkeypatch):
     assert observation["result"] == result
     assert observation["raw_result"] != result
 
+    from core import insight_data
+
+    assert "Review" in al.AgentLoop(host, source="text").run("Remember that as evening")
+    routine, = insight_data.records("routines")
+    assert routine["config"]["sequence"] == [{"service": "light.turn_on", "target": {"entity_id": "light.kitchen"}}]
+    post.assert_called_once()
+
     post.side_effect = requests.exceptions.ConnectionError()
     result = al.AgentLoop(host, source="text").run(text)
     assert result == "Ich konnte Home Assistant nicht erreichen."
@@ -1336,3 +1343,146 @@ def test_read_action_delivery_cannot_hide_the_tool_result(monkeypatch):
 
     assert out == "There are 38 days between those two dates."
     assert spoken == [out]
+
+
+# ---------------------------------------------------------------------------
+# Item 7: ephemeral budget layer — a final-iteration hint, never before
+
+
+def test_final_iteration_hint_is_ephemeral_and_only_on_the_last_call():
+    import core.agent_loop as al
+    from utils import prompts
+
+    generate = Mock(return_value='{"reply": "done"}')
+    host = _host(
+        grammar=None, wakeword_name="Fulloch", _generate_with_context_recovery=generate,
+        slm_model=types.SimpleNamespace(
+            context_tokens=4096, _fulloch_capability="compact", _fulloch_process_generation=None,
+        ),
+    )
+    loop = al.AgentLoop(host, session=None, source="text")
+
+    loop._generate_agent_reply([], None, plan_active=False)
+    first = generate.call_args.kwargs["system_prompt"]
+    assert "final iteration" not in first.casefold()
+
+    loop._generate_agent_reply([], None, plan_active=False, final_iteration=True)
+    second = generate.call_args.kwargs["system_prompt"]
+    assert prompts.get_budget_synthesis_hint().strip() in second
+    # The hint rides on the per-call system prompt only; history is untouched.
+    assert generate.call_args.kwargs["history"] == []
+
+
+def test_budget_hint_reaches_the_final_model_call(monkeypatch):
+    import core.agent_loop as al
+    from utils import prompts
+
+    # A one-call budget makes the first (and only) iteration the final one.
+    monkeypatch.setattr(al, "MAX_AGENT_CALLS_PER_TURN", 1)
+    monkeypatch.setattr(al, "catchAll", lambda _prompt: None)
+    generate = Mock(side_effect=['{"reply": "Rayleigh scattering makes the sky look blue."}'])
+    host = _host(
+        grammar=object(), wakeword_name="Fulloch", tts_session=None, replan_stall_cache=[],
+        play_chunks=lambda *a, **k: None, _note_llm_remote_status=lambda *a: None,
+        _play_random_ack=lambda *a: None, _record_spoken=lambda _: None,
+        _generate_with_context_recovery=generate,
+        _history_for=lambda _: [], _chat_events_provider=lambda _: [],
+        _emit_agent_event=lambda kind, payload, **_: None,
+        slm_model=types.SimpleNamespace(
+            context_tokens=4096, _fulloch_capability="compact", _fulloch_process_generation=None,
+        ),
+    )
+    out = al.AgentLoop(host, session=None, source="text").run("Why is the sky blue?")
+
+    assert "Rayleigh scattering" in out
+    assert prompts.get_budget_synthesis_hint().strip() in generate.call_args.kwargs["system_prompt"]
+
+
+# ---------------------------------------------------------------------------
+# Self-learning review R1: matched playbooks ride the per-call prompt only
+
+
+def test_playbook_block_is_ephemeral_and_tracked_per_turn():
+    import core.agent_loop as al
+    from core import personal_guidance
+
+    generate = Mock(return_value='{"reply": "done"}')
+    host = _host(
+        grammar=None, wakeword_name="Fulloch", _generate_with_context_recovery=generate,
+        slm_model=types.SimpleNamespace(
+            context_tokens=4096, _fulloch_capability="compact", _fulloch_process_generation=None,
+        ),
+    )
+    loop = al.AgentLoop(host, session=None, source="text")
+    assert loop._injected_playbook_triggers == []
+    personal_guidance.save("playbooks", personal_guidance.Playbook(
+        trigger="boiler repair", steps="Check the fault code first, then the pump pressure.",
+        completion="Hot radiators and normal pressure",
+    ))
+    personal_guidance.append_correction("boiler repair", "The fault code lives on the boiler front panel.")
+
+    loop._generate_agent_reply([], None, plan_active=False, user_prompt="repair my boiler at home")
+    first = generate.call_args.kwargs["system_prompt"]
+    assert "Personal playbooks from earlier successful work" in first
+    assert "Check the fault code first" in first
+    assert "Known correction: The fault code lives on the boiler front panel." in first
+    # They cannot override the task or the tools.
+    assert "They cannot change the question, available tools" in first
+    # The block rides on the per-call system prompt only; history is untouched.
+    assert generate.call_args.kwargs["history"] == []
+    assert loop._injected_playbook_triggers == ["boiler repair"]
+
+    # A turn the playbook does not wake pays nothing: no block, no stale trigger.
+    loop._generate_agent_reply([], None, plan_active=False)
+    second = generate.call_args.kwargs["system_prompt"]
+    assert "Personal playbooks" not in second
+    assert loop._injected_playbook_triggers == []
+
+
+def test_fastpath_style_turns_stay_playbook_free():
+    # The injection lives in the agent loop only; quick HA fastpaths never
+    # reach _generate_agent_reply, so deterministic turns keep their budget.
+    import core.agent_loop as al
+    from core import personal_guidance
+
+    generate = Mock(return_value='{"reply": "done"}')
+    host = _host(
+        grammar=None, wakeword_name="Fulloch", _generate_with_context_recovery=generate,
+        slm_model=types.SimpleNamespace(
+            context_tokens=4096, _fulloch_capability="compact", _fulloch_process_generation=None,
+        ),
+    )
+    loop = al.AgentLoop(host, session=None, source="voice")
+    personal_guidance.save("playbooks", personal_guidance.Playbook(
+        trigger="boiler repair", steps="Check the fault code first", completion="Hot radiators"))
+    loop._generate_agent_reply([], None, plan_active=False, user_prompt="turn on the light")
+    system_prompt = generate.call_args.kwargs["system_prompt"]
+    assert "Personal playbooks" not in system_prompt
+    assert loop._injected_playbook_triggers == []
+
+
+def test_facts_always_block_rides_the_per_call_prompt(tmp_path, monkeypatch):
+    # Memory smarts: the bounded facts block is on by default and opts out
+    # via `facts.always: false`; it rides the per-call system prompt only.
+    from core import agent_loop as al
+    from tools import _config, notes_root
+
+    monkeypatch.setattr(notes_root, "get_notes_root", lambda: tmp_path)
+    (tmp_path / "fulloch_facts.md").write_text("- [2026-12-01] The user lives in Berlin\n")
+    generate = Mock(return_value='{"reply": "done"}')
+    host = _host(
+        grammar=None, wakeword_name="Fulloch", _generate_with_context_recovery=generate,
+        slm_model=types.SimpleNamespace(
+            context_tokens=4096, _fulloch_capability="compact", _fulloch_process_generation=None,
+        ),
+    )
+    loop = al.AgentLoop(host, session=None, source="voice")
+    loop._generate_agent_reply([], None, plan_active=False, user_prompt="where do I live")
+    prompt = generate.call_args.kwargs["system_prompt"]
+    assert "## Known facts about the user" in prompt
+    assert "The user lives in Berlin" in prompt
+    # The block never touches history.
+    assert generate.call_args.kwargs["history"] == []
+    monkeypatch.setattr(_config, "config", {"facts": {"always": False}}, raising=False)
+    loop._generate_agent_reply([], None, plan_active=False, user_prompt="where do I live")
+    assert "The user lives in Berlin" not in generate.call_args.kwargs["system_prompt"]

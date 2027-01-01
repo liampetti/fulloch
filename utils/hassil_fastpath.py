@@ -441,6 +441,11 @@ class HassilFastPath:
                 query = query.strip()
                 if query.casefold() in _GENERIC_MUSIC:
                     query = "music"
+                if media_class:
+                    args = {"artist_query": query, "media_type": media_class}
+                    if target:
+                        args["entity"] = target
+                    return {"intent": "play_song", "args": args}
                 return {"intent": "play_song", "args": [query, None, target] if target else [query]}
         return None
 

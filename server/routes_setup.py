@@ -354,6 +354,13 @@ def register_setup_routes(
                 hot = context.assistant.apply_hot_config(applied)
             except Exception as e:  # noqa: BLE001 — never fail the save on hot-apply
                 logger.warning("Hot-apply failed: %s", e)
+            if music := {a["path"] for a in applied if a["path"].startswith("home_assistant.music_")}:
+                from tools import ha_client
+
+                from .config_store import read_config
+
+                ha_client.apply_music_settings(read_config(context.config_path).get("home_assistant") or {})
+                hot.update(music)
         if any(a["path"] == "notes.path" for a in applied):
             from tools.notes_root import refresh_notes_root
 
@@ -680,9 +687,15 @@ def register_setup_routes(
             try:
                 import tools.ha_client as _ha
 
-                _ha.HA_TOKEN = value
+                from .config_store import read_config
+
+                settings = read_config(context.config_path)
+                _ha.connect(settings.get("home_assistant") or
+                            (settings.get("internal_tools") or {}).get("home_assistant") or {}, value)
+                if lifecycle.is_ready() and context.assistant is not None:
+                    context.assistant._start_proactive_engine()
             except Exception:  # noqa: BLE001
-                pass
+                logger.exception("Could not refresh Home Assistant after login")
         elif req.key == "llm_api_key" and context.assistant is not None:
             client = getattr(context.assistant, "slm_model", None)
             if (hasattr(client, "set_api_key") and not getattr(client, "_priority_id", None)

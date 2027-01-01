@@ -131,7 +131,8 @@ def test_ha_credentials_and_artwork_share_live_client_state(tmp_path, monkeypatc
     config = tmp_path / "config.yml"
     config.write_text("general: {}\n")
     context = AppContext(lifecycle=Lifecycle(phase=READY), config_path=str(config))
-    context.set_assistant(SimpleNamespace(greeting_text="", register_turn_listener=Mock()))
+    context.set_assistant(SimpleNamespace(greeting_text="", register_turn_listener=Mock(),
+                                          _start_proactive_engine=Mock()))
     response = Mock(content=b"image", headers={"content-type": "image/png"})
     fetch = Mock(return_value=response)
     monkeypatch.setattr(routes_chat.requests, "get", fetch)
@@ -141,6 +142,7 @@ def test_ha_credentials_and_artwork_share_live_client_state(tmp_path, monkeypatc
         assert result.status_code == 200
         assert credentials_store.get_credential("ha_token") == "new-token"
         assert ha_client.HA_TOKEN == "new-token"
+        context.assistant._start_proactive_engine.assert_called_once()
 
         artwork = client.get("/media-artwork/media_player.kitchen")
         assert artwork.status_code == 200

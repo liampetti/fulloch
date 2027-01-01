@@ -13,7 +13,7 @@ ACK_CACHE_ATTRS = (
     "replan_stall_cache",
 )
 
-# Spotify can make several remote calls before audio begins, so its delay is
+# Music Assistant can make several remote calls before audio begins, so its delay is
 # worth one explicit lead-in.
 MUSIC_SEARCH_PHRASES = ["Finding that.", "Putting that on."]
 # Searching can involve slow third-party engines followed by a second model
@@ -41,6 +41,19 @@ STARTUP_CACHE_SPECS = (
 )
 
 REMINDER_PREFIX_PHRASES = ["Just a reminder -", "Heads up -"]
+
+# Spoken proposal templates for proactive voice check-ins about unread
+# notification cards. The intents YAML (data/intents/*/fulloch-responses.yaml)
+# is the primary, localised source; these are the no-resource fallback so a
+# check-in still proposes cleanly when no response template rendered.
+ANNOUNCEMENT_PROPOSAL_SINGULAR = (
+    "You've got a new insight — want me to read it, or would you rather "
+    "look in the app?"
+)
+ANNOUNCEMENT_PROPOSAL = (
+    "You've got {count} new insights — want me to read them, or would you "
+    "rather look in the app?"
+)
 
 # A compact, varied startup rotation. These topics are used to warm-up the LLM on start-up.
 GREETING_TOPICS = [

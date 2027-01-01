@@ -1,8 +1,9 @@
-"""Web search via a local SearXNG instance."""
+"""Web search via a local SearXNG instance, with a SerpApi fallback."""
 
 import json
 import logging
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timezone
 from urllib.parse import urljoin, urlparse
 
@@ -223,6 +224,53 @@ def searxng_search(query, num_results=NUM_RESULTS, *, category="general", time_r
         logger.warning("SearXNG search failed after three attempts (%s)", type(last_error).__name__)
         raise ConnectionError("SearXNG search endpoint failed after three attempts") from last_error
     return []
+
+
+def serpapi_search(query, num_results=NUM_RESULTS, *, category="general", time_range=None, page: int = 1):
+    """Top results as `{url, content}` dicts from SerpApi (Google engine).
+
+    Used only when no SearXNG instance is configured, so a SerpApi-key
+    installation still gets working web search instead of a dead tool.
+    """
+    from . import _serpapi
+
+    params = {"q": query, "num": num_results}
+    if page > 1:
+        params["page"] = page
+    if category == "news":
+        params["tbm"] = "nws"
+    tbs = {"day": "qdr:d", "week": "qdr:w", "month": "qdr:m", "year": "qdr:y"}.get(time_range or "")
+    if tbs:
+        params["tbs"] = tbs
+    data = _serpapi.search("google", params)
+    results = []
+    for item in list(data.get("news_results") or []) + list(data.get("organic_results") or []):
+        url = _serpapi.public_url(item.get("link"))
+        if not url:
+            continue
+        results.append({"url": url, "content": _snippet_text(item.get("snippet") or item.get("title") or "")})
+        if len(results) >= num_results:
+            break
+    return results
+
+
+def serpapi_ready() -> bool:
+    """Whether SerpApi can serve searches (key configured and enabled)."""
+    from . import _serpapi
+
+    try:
+        return _serpapi.available()
+    except Exception:
+        return False
+
+
+def web_search(query, **kwargs):
+    """Dispatch to the configured backend: SearXNG first, SerpApi otherwise."""
+    if SEARXNG_URL:
+        return searxng_search(query, **kwargs)
+    if serpapi_ready():
+        return serpapi_search(query, **kwargs)
+    raise ConnectionError("No web search backend configured")
 
 
 def extract_main_text(html: str) -> str:
@@ -675,6 +723,60 @@ def fetch_website_summary(url: str, fallback: str = "", max_length: int = SNIPPE
     return str(fetch_website_record(url, fallback, max_length).get("evidence") or "")
 
 
+# Page fetches are IO-bound; a small per-call fan-out overlaps them without
+# hammering one site. Deep Think can run several searches at once, so this
+# bounds each search's burst rather than the global page-fetch count.
+FETCH_PARALLELISM = 4
+
+
+def _fetch_candidate(candidate, research: bool, max_chars: int) -> dict:
+    """Fetch one candidate page into a source record.
+
+    A page that cannot be fetched degrades to the search engine's own
+    snippet instead of discarding every other candidate.
+    """
+    _scope, url, fallback = candidate
+    try:
+        if research:
+            return fetch_website_record(url, fallback=fallback, max_length=max_chars)
+        snippet = fetch_website_summary(url, fallback=fallback, max_length=max_chars)
+        return {
+            "url": url, "canonical_url": url, "host": urlparse(url).netloc,
+            "title": "", "evidence": snippet,
+            "retrieved_at": _local_time.now().astimezone(timezone.utc).isoformat(),
+            "published_at": "", "updated_at": "", "date_provenance": "",
+            "mentioned_dates": extract_dates(snippet),
+            "extraction": "conversation_summary", "eligible": bool(snippet), "rejection_reason": "",
+        }
+    except Exception:
+        logger.warning("Page fetch failed for %s; keeping the search snippet.", url, exc_info=True)
+        # Same bounding as fetch_website_record's own fallback, plus a
+        # hard-truncate last resort: sentence-aware bounding keeps nothing
+        # when one sentence outruns the cap, and discarding the engine's
+        # snippet would lose the only evidence this source has.
+        snippet = _snippet_text(fallback)
+        evidence = bounded_source_text(snippet, max_chars) or snippet[:max_chars]
+        return {
+            "url": url, "canonical_url": url, "host": urlparse(url).netloc,
+            "title": "", "evidence": evidence,
+            "retrieved_at": _local_time.now().astimezone(timezone.utc).isoformat(),
+            "published_at": "", "updated_at": "", "date_provenance": "",
+            "mentioned_dates": extract_dates(evidence),
+            "assertion_dates": extract_dates(evidence),
+            "extraction": "search_snippet", "eligible": bool(evidence), "rejection_reason": "fetch_failed",
+        }
+
+
+def _fetch_candidates(candidates, research: bool, max_chars: int) -> list[dict]:
+    """Fetch candidate pages concurrently, preserving the engine's result order."""
+    if len(candidates) <= 1:
+        return [_fetch_candidate(candidate, research, max_chars) for candidate in candidates]
+    with ThreadPoolExecutor(max_workers=min(len(candidates), FETCH_PARALLELISM),
+                            thread_name_prefix="web-fetch") as pool:
+        return list(pool.map(lambda candidate: _fetch_candidate(candidate, research, max_chars),
+                             candidates))
+
+
 # Leading "summarise/recap/give me a summary of …" directive. external_information
 # summarises its own results, so this verb must not reach SearXNG (it returns
 # pages about summarising rather than the topic). Anchored at the start only.
@@ -772,18 +874,18 @@ def _retrieval_argument_error(message: str, scope: str, parameter: str, allowed_
         "jokes, or anything the assistant can answer from its own training."
     ),
     aliases=["web_search", "current_events", "fact_search"],
-    available=lambda: bool(SEARXNG_URL),
+    available=lambda: bool(SEARXNG_URL) or serpapi_ready(),
     thinking_outcome=True,
 )
 def external_information(
     query: str = "get me the latest news stories", profile: str = "conversation",
     category: str = "auto", time_range: str = "", page: int = 1,
 ) -> str:
-    """Fetch top SearXNG snippets and wrap them with a `User question:` sentinel
-    that `_handle_wakeword` routes to the chat fallback."""
-    if not SEARXNG_URL:
+    """Fetch top web-search snippets and wrap them with a `User question:`
+    sentinel that `_handle_wakeword` routes to the chat fallback."""
+    if not SEARXNG_URL and not serpapi_ready():
         return ThinkingResult(localized_response("agent_live_lookup_unavailable"), status="unavailable",
-                              scope="SearXNG has no configured search URL.")
+                              scope="No web search backend is configured (searxng_url or SerpApi key).")
     # Search the TOPIC, not a meta-instruction. The model often phrases the query
     # as "summarize today's news" — but this tool does its own summarising, so
     # searching that verbatim pulls articles *about summarising news* instead of
@@ -833,7 +935,7 @@ def external_information(
             selected_time_range = time_range or ("day" if category == "news" and not research else None)
 
         seen_candidate_urls = set()
-        seen_canonical_urls = set()
+        candidates = []  # (scope, canonical candidate url, snippet fallback) in engine order
         for scope, scoped_query in searches:
             result_limit = (
                 profile_limits["result_limit"]
@@ -847,42 +949,26 @@ def external_information(
                 search_kwargs["time_range"] = selected_time_range
             if page > 1:
                 search_kwargs["page"] = page
-            for result in searxng_search(scoped_query, **search_kwargs):
-                url = result["url"]
-                candidate_url = canonical_source_url(url)
+            for result in web_search(scoped_query, **search_kwargs):
+                candidate_url = canonical_source_url(result["url"])
                 if not candidate_url or candidate_url in seen_candidate_urls:
                     continue
                 seen_candidate_urls.add(candidate_url)
-                if research:
-                    source = fetch_website_record(
-                        candidate_url,
-                        fallback=result["content"],
-                        max_length=profile_limits["source_text_chars"],
-                    )
-                else:
-                    snippet = fetch_website_summary(
-                        candidate_url,
-                        fallback=result["content"],
-                        max_length=profile_limits["source_text_chars"],
-                    )
-                    source = {
-                        "url": candidate_url, "canonical_url": candidate_url, "host": urlparse(candidate_url).netloc,
-                        "title": "", "evidence": snippet,
-                        "retrieved_at": _local_time.now().astimezone(timezone.utc).isoformat(),
-                        "published_at": "", "updated_at": "", "date_provenance": "",
-                        "mentioned_dates": extract_dates(snippet),
-                        "extraction": "conversation_summary", "eligible": bool(snippet), "rejection_reason": "",
-                    }
-                canonical_url = canonical_source_url(source.get("canonical_url") or source.get("url") or "")
-                if not canonical_url or canonical_url in seen_canonical_urls:
-                    continue
-                seen_canonical_urls.add(canonical_url)
-                source["canonical_url"] = canonical_url
-                snippet = source["evidence"]
-                sources.append(source)
-                if snippet and source.get("eligible"):
-                    source_scope = localized_response(f"web_scope_{scope.lower()}") if scope in {"Global", "Regional", "Local"} else ""
-                    website_snippets.append("\n\n" + localized_response("web_source", url=canonical_url, scope=source_scope, snippet=snippet))
+                candidates.append((scope, candidate_url, result["content"]))
+
+        seen_canonical_urls = set()
+        fetched = _fetch_candidates(candidates, research, profile_limits["source_text_chars"])
+        for (scope, _candidate_url, _fallback), source in zip(candidates, fetched, strict=True):
+            canonical_url = canonical_source_url(source.get("canonical_url") or source.get("url") or "")
+            if not canonical_url or canonical_url in seen_canonical_urls:
+                continue
+            seen_canonical_urls.add(canonical_url)
+            source["canonical_url"] = canonical_url
+            snippet = source["evidence"]
+            sources.append(source)
+            if snippet and source.get("eligible"):
+                source_scope = localized_response(f"web_scope_{scope.lower()}") if scope in {"Global", "Regional", "Local"} else ""
+                website_snippets.append("\n\n" + localized_response("web_source", url=canonical_url, scope=source_scope, snippet=snippet))
     except Exception as e:
         logger.error(f"Unable to search web: {e}")
         search_failed = True

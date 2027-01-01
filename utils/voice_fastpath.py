@@ -64,6 +64,10 @@ def contextual_followup(command, context):
     target, prior = context.get("target"), context.get("intent")
     if not isinstance(target, str) or not target:
         return None
+    from tools.music_targets import requires_name
+
+    if requires_name(target):
+        return None
 
     def emission(intent, args):
         return {"actions": [{"intent": intent, "args": args}]} if tool_registry.is_available(intent) else None
@@ -371,6 +375,11 @@ class VoiceFastPath:
         if (not context or context.get("satellite_area") != area
                 or time.monotonic() - context.get("time", 0) > 1800):
             return None
+        if context.get("scope") == "entity":
+            from tools.music_targets import requires_name
+
+            if requires_name(context.get("target")):
+                return None
         candidates = []
         for _, _, rules, _ in self.rules:
             for pattern, operation, configured_value in rules:

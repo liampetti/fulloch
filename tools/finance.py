@@ -626,7 +626,6 @@ def get_exchange_rate(
     name="get_watchlist_brief",
     description="Retrieve bounded market snapshots for symbols configured in finance.watchlist. Use for a user's stocks or watchlist update.",
     available=_available,
-    deep_think_only=True,
     thinking_outcome=True,
 )
 def get_watchlist_brief(window: str = "5D", fresh: bool = False) -> str:

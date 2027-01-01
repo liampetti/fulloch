@@ -109,15 +109,16 @@ def _calendar_artifact(events: list[dict], title: str) -> dict | None:
 def _read_calendars() -> list[str]:
     """Calendars the calendar read tools query.
 
-    The autodetected primary calendar PLUS the configured reminder calendar
-    Fulloch writes to (`create_calendar_event`). Without the reminder
-    calendar here, events Fulloch creates are invisible to its own
-    either lookup tool whenever the write target differs from the autodetected read
-    target (e.g. config `calendar: "Fulloch"` vs an auto-picked
-    `calendar.primary`). Deduped, order-preserving.
+    The bound person's calendar override when they have one (household
+    mode), else the autodetected primary calendar — PLUS the configured
+    reminder calendar Fulloch writes to (`create_calendar_event`). Without
+    the reminder calendar here, events Fulloch creates are invisible to its
+    own either lookup tool whenever the write target differs from the
+    autodetected read target (e.g. config `calendar: "Fulloch"` vs an
+    auto-picked `calendar.primary`). Deduped, order-preserving.
     """
     cals: list[str] = []
-    for c in (client.CALENDAR_ENTITY, _reminder_calendar_entity()):
+    for c in (client.effective_calendar_entity(), _reminder_calendar_entity()):
         if c and c not in cals:
             cals.append(c)
     return cals
@@ -379,15 +380,21 @@ def _ha_get_events_name(
 
 
 def get_upcoming_events(window_seconds: int = 90) -> list[dict]:
-    """Return events starting on the reminder calendar within the next `window_seconds`.
+    """Return events starting within the next `window_seconds`.
 
     Used by the Assistant reminder poll thread. Not exposed as a tool.
+    Covers the shared reminder calendar plus every enabled profile's
+    personal calendar override, so reminders created by anyone in the
+    household fire regardless of who is speaking.
     Returns a list of {"summary": str, "start": str} dicts.
     Uses UTC-aware datetimes so HA receives unambiguous timestamps regardless
     of the container's local timezone.
     """
-    calendar = _reminder_calendar_entity()
-    if not calendar:
+    calendars: list[str] = []
+    for c in (_reminder_calendar_entity(), *_profile_calendar_overrides()):
+        if c and c not in calendars:
+            calendars.append(c)
+    if not calendars:
         return []
     import datetime as _dt2
 
@@ -397,14 +404,16 @@ def get_upcoming_events(window_seconds: int = 90) -> list[dict]:
         "calendar",
         "get_events",
         {
-            "entity_id": calendar,
+            "entity_id": calendars,
             "start_date_time": now.strftime("%Y-%m-%dT%H:%M:%S+00:00"),
             "end_date_time": window_end.strftime("%Y-%m-%dT%H:%M:%S+00:00"),
         },
     )
     if not response:
         return []
-    raw = (response.get(calendar) or {}).get("events") or []
+    raw: list[dict] = []
+    for cal in calendars:
+        raw.extend((response.get(cal) or {}).get("events") or [])
     results = []
     for e in raw:
         summary = e.get("summary", "")
@@ -427,6 +436,50 @@ def get_upcoming_events(window_seconds: int = 90) -> list[dict]:
             pass
         results.append({"summary": summary, "start": start})
     return results
+
+
+def upcoming_event_summaries(days: int = 2, limit: int = 8) -> list[str]:
+    """Normalised summaries of events over the next `days` days.
+
+    Reads every calendar the read tools query (`_read_calendars`), starting
+    now. Used by per-turn context recall and the proactive engine — not an
+    agent tool. Returns [] when no calendar is configured or HA is
+    unreachable, so callers can treat an empty list as "nothing relevant".
+    """
+    calendars = _read_calendars()
+    if not calendars:
+        return []
+    now = _local_tz.now()
+    response = client._call_service_with_response(
+        "calendar",
+        "get_events",
+        {
+            "entity_id": calendars,
+            "start_date_time": now.isoformat(),
+            "end_date_time": (now + _dt.timedelta(days=max(1, days))).isoformat(),
+        },
+    )
+    if not response:
+        return []
+    raw_events: list[dict] = []
+    for cal in calendars:
+        raw_events.extend((response.get(cal) or {}).get("events") or [])
+    events = [_normalise_ha_event(e) for e in raw_events]
+    events.sort(key=lambda e: client._normalise_ha_timestamp(e["start"]))
+    summaries: list[str] = []
+    for event in events:
+        summary = str(event.get("summary") or "").strip()
+        if not summary:
+            continue
+        try:
+            start_dt = client._normalise_ha_timestamp(event["start"])
+            when = _relative_day_phrase(start_dt, now)
+            summaries.append(f"{summary} ({when})")
+        except (KeyError, TypeError, ValueError, AttributeError):
+            summaries.append(summary)
+        if len(summaries) >= limit:
+            break
+    return summaries
 
 
 _RECURRENCE_TO_RRULE = {
@@ -456,6 +509,40 @@ def _reminder_calendar_entity() -> Optional[str]:
     return None
 
 
+def _write_calendar_entity() -> Optional[str]:
+    """Where `create_calendar_event` puts events.
+
+    The bound person's calendar override when they have one (household
+    mode), else the shared reminder calendar from config. The reminder poll
+    covers both targets — see `_profile_calendar_overrides`.
+    """
+    return client.person_calendar_override() or _reminder_calendar_entity()
+
+
+def _profile_calendar_overrides() -> list[str]:
+    """Every profile's personal calendar override, for the reminder poll.
+
+    The poll thread runs without a bound identity, so it covers all enabled
+    profiles' override calendars in addition to the shared reminder
+    calendar — otherwise a reminder created on a personal calendar would
+    never fire. Unreadable profile data degrades to the shared calendar.
+    """
+    try:
+        from server.profile_store import load as load_profiles
+
+        out: list[str] = []
+        for data in load_profiles().values():
+            if not data.get("enabled", True):
+                continue
+            entity = data.get("calendar_entity")
+            if isinstance(entity, str) and entity.startswith("calendar.") and entity not in out:
+                out.append(entity)
+        return out
+    except Exception:
+        logger.exception("Could not read profile calendar overrides for the reminder poll")
+        return []
+
+
 @client.tool(
     name="create_calendar_event",
     description=(
@@ -474,6 +561,9 @@ def create_calendar_event(
 ) -> str:
     """Create a calendar event in the configured HA reminder calendar.
 
+    In household mode, a person with a personal calendar override gets the
+    event on their own calendar instead.
+
     Args:
         summary: Event title (e.g. "Bin night", "Dentist").
         date: ISO date string, e.g. "2026-06-05".
@@ -481,7 +571,7 @@ def create_calendar_event(
         end_time: End time in HH:MM 24-hour format. Defaults to 1 hour after start.
         recurrence: "none" (default), "daily", "weekly", or "monthly".
     """
-    calendar = _reminder_calendar_entity()
+    calendar = _write_calendar_entity()
     if not calendar:
         return "User question: " + localized_response("calendar_reminder_unconfigured")
 
@@ -551,15 +641,19 @@ def create_calendar_event(
 def add_todo_item(item: str) -> str:
     """Add an item to the configured HA todo list.
 
+    In household mode, a person with a personal todo override gets the item
+    on their own list instead of the shared one.
+
     Args:
         item: The item text to add (e.g. "eggs", "call the plumber").
     """
-    if not client.TODO_ENTITY:
+    entity = client.effective_todo_entity()
+    if not entity:
         return "User question: " + localized_response("todo_unconfigured_add")
     return client._call_service(
         "todo",
         "add_item",
-        client.TODO_ENTITY,
+        entity,
         {"item": item},
         success_message=localized_response("todo_added", item=item),
     )
@@ -571,10 +665,15 @@ def add_todo_item(item: str) -> str:
     aliases=["read_todo", "show_todo", "shopping_list", "get_shopping_list", "read_shopping_list"],
 )
 def get_todo_items() -> str:
-    """Return pending (incomplete) items from the configured HA todo list."""
-    if not client.TODO_ENTITY:
+    """Return pending (incomplete) items from the configured HA todo list.
+
+    In household mode, a person with a personal todo override reads their
+    own list; everyone else reads the shared one.
+    """
+    entity = client.effective_todo_entity()
+    if not entity:
         return "User question: " + localized_response("todo_unconfigured_read")
-    items = _fetch_pending_todo_items()
+    items = _fetch_pending_todo_items(entity)
     if items is None:
         return localized_response("todo_unreachable")
     names = [i.get("summary", "") for i in items if i.get("summary")]
@@ -594,16 +693,24 @@ def get_todo_items() -> str:
     return ArtifactText(text, {"type": "todos", "items": names[:20]})
 
 
-def _fetch_pending_todo_items() -> Optional[list]:
-    """Fetch not-yet-completed items from the configured HA todo list, or None on error."""
+def _fetch_pending_todo_items(entity: Optional[str] = None) -> Optional[list]:
+    """Fetch not-yet-completed items from the resolved HA todo list, or None.
+
+    ``entity`` defaults to the current context's effective todo entity (a
+    personal override when the bound person has one, else the shared list).
+    Returns None when no list is configured or the read failed.
+    """
+    entity = entity or client.effective_todo_entity()
+    if not entity:
+        return None
     response = client._call_service_with_response(
         "todo",
         "get_items",
-        {"entity_id": client.TODO_ENTITY, "status": "needs_action"},
+        {"entity_id": entity, "status": "needs_action"},
     )
     if not response:
         return None
-    return (response.get(client.TODO_ENTITY) or {}).get("items") or []
+    return (response.get(entity) or {}).get("items") or []
 
 
 @client.tool(
@@ -614,12 +721,16 @@ def _fetch_pending_todo_items() -> Optional[list]:
 def complete_todo_item(item: str) -> str:
     """Check off a pending todo/shopping-list item by name.
 
+    In household mode, a person with a personal todo override checks off
+    items on their own list; everyone else uses the shared one.
+
     Args:
         item: The item text to mark done (fuzzy-matched against pending items).
     """
-    if not client.TODO_ENTITY:
+    entity = client.effective_todo_entity()
+    if not entity:
         return "User question: " + localized_response("todo_unconfigured")
-    items = _fetch_pending_todo_items()
+    items = _fetch_pending_todo_items(entity)
     if items is None:
         return localized_response("todo_unreachable")
     if not items:
@@ -639,7 +750,7 @@ def complete_todo_item(item: str) -> str:
     return client._call_service(
         "todo",
         "update_item",
-        client.TODO_ENTITY,
+        entity,
         {"item": summary, "status": "completed"},
         success_message=localized_response("todo_completed", item=summary),
     )

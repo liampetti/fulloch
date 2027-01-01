@@ -25,6 +25,7 @@ from .tool_registry import OutcomeText
 from .tool_registry import tool as _register_tool
 
 logger = logging.getLogger(__name__)
+_pending_tools = []
 
 
 def tool(*dargs, **dkwargs):
@@ -42,6 +43,7 @@ def tool(*dargs, **dkwargs):
             return fn(*args, **kwargs)
 
         if "home_assistant" not in config:
+            _pending_tools.append((register, wrapper))
             return wrapper
         return register(wrapper)
 
@@ -54,7 +56,7 @@ HA_URL = normalize_url(HA_CONFIG.get("url", "http://localhost:8123"))
 HA_TOKEN = os.environ.get("HA_TOKEN", "").strip()
 TIMEOUT = HA_CONFIG.get("timeout", 10)
 
-# Role entities (SPOTIFY_ENTITY / TV_ENTITY / AVR_ENTITY / CALENDAR_ENTITY)
+# Role entities (MUSIC_ENTITY / TV_ENTITY / AVR_ENTITY / CALENDAR_ENTITY)
 # are auto-detected from /api/states after the alias map is fetched.
 # See `_autodetect_*_entity` helpers further down. If autodetect picks
 # wrong (e.g. multiple TVs), rename the desired entity in the HA UI so
@@ -85,7 +87,7 @@ def _get(path: str, **kwargs) -> requests.Response:
 
     Callers interpret responses and handle errors according to their tool's
     existing contract. Looking up configuration here keeps hot token updates
-    visible to every domain and to Spotify's HA hand-off.
+    visible to every domain.
     """
     kwargs.setdefault("timeout", TIMEOUT)
     ca_cert = ha_ca_cert(HA_CONFIG)
@@ -170,6 +172,8 @@ def _fetch_entity_aliases(retries: int = _ALIAS_FETCH_RETRIES) -> Optional[tuple
             "unit_of_measurement": attrs.get("unit_of_measurement"),
             "friendly_name": attrs.get("friendly_name") or entity_id,
         }
+        if entity_id.startswith("media_player.") and attrs.get("mass_player_type"):
+            metadata[entity_id]["mass_player_type"] = attrs["mass_player_type"]
         domain = entity_id.split(".", 1)[0]
         capabilities.setdefault(f"domain:{domain}", set()).add(entity_id)
         device_class = attrs.get("device_class")
@@ -207,6 +211,13 @@ _ENTITY_METADATA: dict = {}
 _ENTITY_CAPABILITIES: dict = {}
 # Entity-level HA label "Fulloch Preferred", not labels on a device or area.
 _PREFERRED_ENTITIES: frozenset = frozenset()
+# MA entity -> (integration config entry, area). Never infer membership from
+# a name: the native HA player often has exactly the same friendly name.
+MUSIC_PLAYERS: dict[str, tuple[str, str | None]] = {}
+MUSIC_ACTIONS: dict[str, frozenset[str]] = {}
+MUSIC_ORIGINALS: dict[str, str] = {}
+MUSIC_REFRESHED = None
+MUSIC_REFRESH_FAILED = False
 # area_id -> display name, populated by `_fetch_area_map` in `_ensure_loaded`.
 # HA's REST API has no area/entity/device registry endpoints, so this goes
 # through `/api/template` (Jinja `areas()` / `area_name()` / `area_entities()`
@@ -300,6 +311,54 @@ def _fetch_preferred_entities() -> Optional[frozenset]:
     if not isinstance(ids, list) or not all(isinstance(eid, str) for eid in ids):
         return None
     return frozenset(ids)
+
+
+def _music_players(rows, metadata):
+    """Pair MA and native speakers only on unique device identity, including during setup."""
+    players, originals, devices = {}, {}, {}
+    for eid, entry, area, manufacturer, model, name in rows:
+        meta = metadata.get(eid)
+        if not meta or not eid.startswith("media_player.") or meta.get("device_class") == "tv":
+            continue
+        if isinstance(entry, str) and entry:
+            players[eid] = (entry, area)
+        if manufacturer and model and name:
+            key = (manufacturer.casefold(), model.casefold(), name.casefold())
+            devices.setdefault(key, {})[eid] = area
+    for ids in devices.values():
+        native = ids.keys() - players.keys()
+        mass = ids.keys() & players.keys()
+        if len(native) == len(mass) == 1:
+            player, original = mass.pop(), native.pop()
+            originals[original] = player
+            entry, area = players[player]
+            players[player] = (entry, area or ids[original])
+    return players, originals
+
+
+def _fetch_music_assistant():
+    """Discover players and supported action fields on the normal HA refresh."""
+    raw = _render_template(
+        "{% set ns = namespace(rows=[]) %}"
+        "{% set ma = integration_entities('music_assistant') %}"
+        "{% for e in states.media_player | map(attribute='entity_id') if ma %}"
+        "{% set ns.rows = ns.rows + [[e, config_entry_id(e) if e in ma else none, area_id(e), "
+        "device_attr(e,'manufacturer'), device_attr(e,'model'), device_attr(e,'name')]] %}"
+        "{% endfor %}{{ ns.rows | to_json }}"
+    )
+    if raw is None:
+        return None
+    try:
+        players, originals = _music_players(json.loads(raw), _ENTITY_METADATA)
+        if not players:
+            return {}, {}, {}
+        resp = _get("/api/services")
+        resp.raise_for_status()
+        actions = next((d["services"] for d in resp.json() if d["domain"] == "music_assistant"), {})
+        return players, {k: frozenset(v.get("fields", {})) for k, v in actions.items()}, originals
+    except (ValueError, TypeError, KeyError, AttributeError, requests.RequestException):
+        logger.warning("Could not discover Music Assistant players/actions", exc_info=True)
+        return None
 
 
 # ---------------------------------------------------------------------------
@@ -595,6 +654,9 @@ def _call_service_with_response(
     """
     if not HA_TOKEN:
         return None
+    targets = payload.get("entity_id", [])
+    if any(e in _DENIED_ENTITIES for e in ([targets] if isinstance(targets, str) else targets)):
+        return None
     path = f"/api/services/{domain}/{service}?return_response=true"
     try:
         response = _post(
@@ -676,7 +738,12 @@ def _resolve_entity(name: str, domain: str = None) -> str:
     falls back to assuming `name` is already a valid entity_id or constructing
     one from `domain`.
     """
+    from core.personal_guidance import entity
+
     key = name.lower().strip()
+    domains = (domain,) if domain else ()
+    if "." not in key and (preferred := entity(key, domains)):
+        return preferred
     for filler in _LEADING_FILLERS:
         if key.startswith(filler):
             key = key[len(filler) :].strip()
@@ -798,6 +865,10 @@ def _resolve_with_variants(entity: str, suffixes: tuple, domains: tuple) -> Opti
     from the HA friendly name ("Upstairs Temperature").
     """
     key = entity.lower().strip()
+    from core.personal_guidance import entity as preferred_entity
+
+    if preferred := preferred_entity(key, domains):
+        return preferred
     candidates = [key] + [f"{key} {s}" for s in suffixes]
     for candidate in candidates:
         # Consult the collision multimap so a domain-matching entity is found
@@ -814,8 +885,7 @@ def _area_entities(area_id: str, domain: Optional[str] = None) -> list[str]:
 
     Empty list if HA is unreachable or the template response can't be parsed —
     callers degrade accordingly rather than raising. Shared by
-    `list_entities_in_area` and `tools/spotify.py`'s room-targeted `play_song`
-    dispatch (imported directly — see that module's docstring for why).
+    `list_entities_in_area` and room-targeted media controls.
     """
     raw = _render_template(f"{{{{ area_entities({area_id!r}) | list | tojson }}}}")
     if raw is None:
@@ -861,38 +931,35 @@ def _normalise_ha_timestamp(timestamp: str) -> _dt.datetime:
 
 
 def _autodetect_weather_entity() -> str:
-    """Pick a default weather entity: first weather.* in aliases > weather.home."""
-    for eid in _ENTITY_ALIASES.values():
-        if eid.startswith("weather."):
-            logger.info(f"Auto-selected weather entity: {eid}")
-            return eid
+    """Pick a default weather entity: first weather.* in discovery > weather.home.
+
+    Scans the collision multimap rather than the first-wins alias map: a
+    weather entity whose friendly name collides with another domain's (HA's
+    new met.no integration names `weather.home` "Home", the same as
+    `zone.home`) is hidden from the first-wins map but kept here.
+    """
+    weather = [
+        eid
+        for bucket in _ENTITY_ALIASES_MULTI.values()
+        for eid in bucket
+        if eid.startswith("weather.")
+    ]
+    if weather:
+        logger.info(f"Auto-selected weather entity: {weather[0]}")
+        return weather[0]
     logger.warning(
-        "No weather.* entity found in HA aliases — falling back to "
-        "'weather.home'. Likely the HA aliases fetch hit no weather entity."
+        "No weather.* entity found in HA discovery — falling back to "
+        "'weather.home'. Check the weather integration in Home Assistant."
     )
     return "weather.home"
 
 
-def _autodetect_spotify_entity() -> Optional[str]:
-    """Pick the media_player entity used as the default music player.
-
-    No autodetection — must be set explicitly via `home_assistant.spotify_entity`
-    in config.yml (friendly name or direct entity_id). This is also the entity
-    `tools/spotify.py`'s `play_song` dispatches to by default (see its
-    `_resolve_media_targets`), so play dispatch and pause/resume/skip agree on
-    the same speaker unless a voice command names somewhere else.
-    """
-    configured = HA_CONFIG.get("spotify_entity")
+def _autodetect_music_entity() -> Optional[str]:
+    """Default for generic HA controls, including pre-migration installs."""
+    configured = HA_CONFIG.get("music_entity") or HA_CONFIG.get("spotify_entity")
     if not configured:
-        logger.warning(
-            "No home_assistant.spotify_entity configured — pause/resume/skip/play_song "
-            "have no default media player. Add `spotify_entity: <friendly name or "
-            "entity_id>` under home_assistant: in config.yml."
-        )
         return None
-    eid = _ENTITY_ALIASES.get(str(configured).lower()) or str(configured)
-    logger.info(f"Using configured Spotify entity: {eid}")
-    return eid
+    return _resolve_entity(str(configured), domain="media_player")
 
 
 def _looks_like_tv(entity_id: str, friendly: str) -> bool:
@@ -966,26 +1033,69 @@ def _autodetect_todo_entity() -> Optional[str]:
 
 # Role entities — populated by _ensure_loaded() on first tool use, not at import.
 _DEFAULT_WEATHER_ENTITY = None
-SPOTIFY_ENTITY = None
+MUSIC_ENTITY = None
 TV_ENTITY = None
 AVR_ENTITY = None
 CALENDAR_ENTITY = None
 TODO_ENTITY = None
 
 
+def _identity_entity_override(field: str) -> Optional[str]:
+    """The bound person's entity override for ``field``, or None.
+
+    Identity is resolved server-side (dashboard PIN middleware or the turn
+    worker) and rides on a ContextVar; a tool call from an unidentified or
+    single-user context has none and gets the shared entity below.
+    """
+    from core.satellite_context import current_user_identity
+
+    identity = current_user_identity.get()
+    if identity is None:
+        return None
+    return getattr(identity, field, None) or None
+
+
+def person_calendar_override() -> Optional[str]:
+    """The bound person's personal calendar entity, or None (shared)."""
+    return _identity_entity_override("calendar_entity")
+
+
+def effective_calendar_entity() -> Optional[str]:
+    """Calendar entity for reads: personal override, else shared/autodetected."""
+    return person_calendar_override() or CALENDAR_ENTITY
+
+
+def person_todo_override() -> Optional[str]:
+    """The bound person's personal todo entity, or None (shared)."""
+    return _identity_entity_override("todo_entity")
+
+
+def effective_todo_entity() -> Optional[str]:
+    """Todo entity for the current context: override, else shared/configured."""
+    return person_todo_override() or TODO_ENTITY
+
+
 def _refresh_locked(initial: bool = False) -> bool:
     """Refresh under _load_lock, preserving each cache on fetch failure."""
     global _loaded, _ENTITY_ALIASES, _ENTITY_ALIASES_MULTI, _AREA_MAP, _FLOOR_MAP
-    global _DEFAULT_WEATHER_ENTITY, SPOTIFY_ENTITY, TV_ENTITY, AVR_ENTITY
+    global _DEFAULT_WEATHER_ENTITY, MUSIC_ENTITY, TV_ENTITY, AVR_ENTITY
+    global MUSIC_PLAYERS, MUSIC_ACTIONS, MUSIC_ORIGINALS
+    global MUSIC_REFRESHED, MUSIC_REFRESH_FAILED
     global CALENDAR_ENTITY, TODO_ENTITY, _PREFERRED_ENTITIES
     if not HA_TOKEN:
         return False
     aliases = _fetch_entity_aliases() if initial else _fetch_entity_aliases(retries=1)
     if aliases is None:
+        MUSIC_REFRESH_FAILED = True
         return False
     areas = _fetch_area_map()
     floors = _fetch_floor_map()
     preferred = _fetch_preferred_entities()
+    music = _fetch_music_assistant()
+    MUSIC_REFRESH_FAILED = music is None
+    if music is not None:
+        MUSIC_PLAYERS, MUSIC_ACTIONS, MUSIC_ORIGINALS = music
+        MUSIC_REFRESHED = time.time()
     _ENTITY_ALIASES, _ENTITY_ALIASES_MULTI = aliases
     if areas is not None:
         _AREA_MAP = areas
@@ -994,7 +1104,7 @@ def _refresh_locked(initial: bool = False) -> bool:
     if preferred is not None:
         _PREFERRED_ENTITIES = preferred
     _DEFAULT_WEATHER_ENTITY = _autodetect_weather_entity()
-    SPOTIFY_ENTITY = _autodetect_spotify_entity()
+    MUSIC_ENTITY = _autodetect_music_entity()
     TV_ENTITY = _autodetect_tv_entity()
     AVR_ENTITY = _autodetect_avr_entity()
     CALENDAR_ENTITY = _autodetect_calendar_entity()
@@ -1009,6 +1119,53 @@ def refresh_entities() -> bool:
         _start_refresh_thread()
     with _load_lock:
         return _refresh_locked()
+
+
+def apply_music_settings(settings):
+    """Replace routing together and discard follow-ups tied to the old default."""
+    global MUSIC_ENTITY
+    from . import music_choices, music_targets
+
+    with _load_lock:
+        HA_CONFIG.update({k: settings.get(k) for k in ("music_entity", "music_everywhere", "music_explicit_only")})
+        MUSIC_ENTITY = _autodetect_music_entity()
+        music_targets.clear_history()
+        music_choices.clear()
+
+
+def connect(settings: dict, token: str) -> None:
+    """Bind a freshly saved HA login, including tools imported before setup."""
+    global HA_TOKEN, HA_URL, TIMEOUT, _loaded, MUSIC_PLAYERS, MUSIC_ACTIONS, MUSIC_ORIGINALS
+    global _ENTITY_ALIASES, _ENTITY_ALIASES_MULTI, _ENTITY_METADATA, _ENTITY_CAPABILITIES
+    global _AREA_MAP, _FLOOR_MAP, _PREFERRED_ENTITIES, _DEFAULT_WEATHER_ENTITY
+    global MUSIC_ENTITY, TV_ENTITY, AVR_ENTITY, CALENDAR_ENTITY, TODO_ENTITY
+    global MUSIC_REFRESHED, MUSIC_REFRESH_FAILED
+    with _load_lock:
+        if not settings.get("url"):
+            # A token-only update must also reach the live artwork proxy.
+            HA_TOKEN = token
+            return
+        settings = dict(settings)
+        HA_CONFIG.clear()
+        HA_CONFIG.update(settings)
+        config["home_assistant"] = HA_CONFIG
+        HA_URL = normalize_url(settings["url"])
+        TIMEOUT = settings.get("timeout", 10)
+        HA_TOKEN = token
+        _loaded = False
+        _ENTITY_ALIASES, _ENTITY_ALIASES_MULTI, _ENTITY_METADATA, _ENTITY_CAPABILITIES = {}, {}, {}, {}
+        _AREA_MAP, _FLOOR_MAP, _PREFERRED_ENTITIES = {}, {}, frozenset()
+        _DEFAULT_WEATHER_ENTITY = MUSIC_ENTITY = TV_ENTITY = AVR_ENTITY = CALENDAR_ENTITY = TODO_ENTITY = None
+        MUSIC_PLAYERS, MUSIC_ACTIONS, MUSIC_ORIGINALS = {}, {}, {}
+        MUSIC_REFRESHED, MUSIC_REFRESH_FAILED = None, False
+        from . import home_assistant, music_choices, music_targets  # noqa: F401 — register newly configured domains
+
+        music_targets.clear_history()
+        music_choices.clear()
+        for register, wrapper in _pending_tools:
+            register(wrapper)
+        _pending_tools.clear()
+    threading.Thread(target=refresh_entities, name="ha-login-discovery", daemon=True).start()
 
 
 def _start_refresh_thread() -> None:

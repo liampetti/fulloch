@@ -27,6 +27,11 @@ def _match(label: str, pattern: re.Pattern, command: str):
 # "play" in "search for games I can play offline" is not a music command.
 _PLAY_RE = _pattern("play")
 _SHUFFLE_PLAYLIST_RE = _pattern("shuffle_playlist")
+_MUSIC_STATUS = _pattern("music_status")
+_MUSIC_TRANSPORT = _pattern("music_transport")
+_MUSIC_QUEUE = _pattern("music_queue")
+_MUSIC_TRANSFER = _pattern("music_transfer")
+_MUSIC_ANNOUNCE = _pattern("music_announce")
 _STOP_RE = _pattern("stop")
 _SKIP_RE = _pattern("skip")
 _RESUME_RE = _pattern("resume")
@@ -95,10 +100,31 @@ def extract_after_play(command: str) -> Optional[str]:
     return m.group(1).strip() if m else None
 
 
+def _music_action(command):
+    if m := _MUSIC_STATUS.fullmatch(command):
+        intent = "now_playing" if "playing" in command.lower() else "music_queue"
+        return {"intent": intent, "args": [m[1]] if m[1] else []}
+    if m := _MUSIC_TRANSPORT.fullmatch(command):
+        action = m[1].lower()
+        return {"intent": "pause" if action == "stop" else action, "args": [m[2] or m[3]]}
+    if m := _MUSIC_QUEUE.fullmatch(command):
+        args = {"query": m[1] or m[2], "play_next": bool(m[2])}
+        if m[3]:
+            args["entity"] = m[3]
+        return {"intent": "queue_music", "args": args}
+    if m := _MUSIC_TRANSFER.fullmatch(command):
+        return {"intent": "transfer_music", "args": [m[2], m[1]]}
+    if m := _MUSIC_ANNOUNCE.fullmatch(command):
+        return {"intent": "announce_music", "args": [m[1], m[2]]}
+    return None
+
+
 def _play_args(command: str):
     if match := _match("Shuffle playlist", _SHUFFLE_PLAYLIST_RE, command):
         return {"artist_query": match.group(1).strip(), "shuffle": True}
     if query := extract_after_play(command):
+        if m := re.fullmatch(r"(?:a )?radio (?:based on|like) (.+)", query, re.I):
+            return {"artist_query": m[1], "radio_mode": True}
         return [query]
     return None
 
@@ -554,7 +580,7 @@ def _extract_light_color(command):
 
 # "louder" / "volume up" / "turn the volume up" → ha_volume_up (and the
 # symmetric down forms). With no target, the volume tools prefer configured
-# Spotify playback, then AVR, then TV.
+# music playback, then AVR, then TV.
 _VOLUME_UP_RE = _pattern("volume_up")
 _VOLUME_UP_TARGET_RE = _pattern("volume_up_target")
 _VOLUME_DOWN_RE = _pattern("volume_down")
@@ -669,6 +695,7 @@ _ROUTE_ADAPTERS = {
     "cover": (extract_cover, "cover", lambda v: {"intent": "ha_open_cover" if v[0] == "open" else "ha_close_cover", "args": [v[1]]}),
     "turn_onoff": (extract_turn_onoff, "turn_onoff", lambda v: {"intent": "turn_on" if v[0] == "on" else "turn_off", "args": [v[1]]}),
     "toggle": (extract_toggle, "toggle", lambda v: {"intent": "toggle", "args": [v]}),
+    "music": (_music_action, "music", lambda action: action),
     "play": (_play_args, "play", lambda args: {"intent": "play_song", "args": args}),
     "satellite_message": (extract_satellite_message, "satellite_message", lambda v: {"intent": "send_satellite_message", "args": [v[0], v[1]]}),
     "stop": (extract_stop, "pause", lambda _: {"intent": "pause", "args": []}),

@@ -186,6 +186,12 @@ export function createPriority(root, { schema, llm, keys, onChange, status }) {
         <p class="help" id="ai-laya">Laya handles supported commands after all language models are unavailable. It cannot answer general questions.</p>
         <label id="ai-vision-field"><input type="checkbox" id="ai-vision"> Support image attachments</label>
         <p class="help" id="ai-vision-note">Only enable for supported models. Local vision needs a matching projector and more memory.</p>
+        <label for="ai-capability">Prompt scale</label>
+        <select id="ai-capability">
+          <option value="">Default (compact)</option>
+          <option value="capable">Powerful model (capable)</option>
+        </select>
+        <p class="help" id="ai-capability-note">Tell Fulloch when this model is powerful enough to skip the extra worked examples in its prompt. Safety rules and action limits never change.</p>
         <div id="ai-projector-field"><label for="ai-projector">Matching vision projector on the Fulloch host</label>
           <input type="text" id="ai-projector" value="${esc(row?.vision_projector)}" placeholder="/models/mmproj.gguf"></div>
         <p role="status" id="ai-result" class="help"></p>
@@ -213,6 +219,7 @@ export function createPriority(root, { schema, llm, keys, onChange, status }) {
       $('custom').hidden = choice !== 'custom';
       $('memory').hidden = !local;
       $('laya').hidden = choice !== 'laya';
+      $('capability').hidden = $('capability-note').hidden = choice === 'laya';
       $('vision-field').hidden = $('vision-note').hidden = choice === 'laya';
       $('vision').checked = row?.vision ?? choice === 'api';
       updateProjector();
@@ -221,6 +228,7 @@ export function createPriority(root, { schema, llm, keys, onChange, status }) {
       $('result').textContent = '';
     };
     $('kind').onchange = $('local').onchange = update;
+    $('capability').value = row?.capability === 'capable' ? 'capable' : '';
     update();
     function address() {
       const raw = $('url').value.trim();
@@ -303,6 +311,8 @@ export function createPriority(root, { schema, llm, keys, onChange, status }) {
         if (choice !== 'laya') {
           if ($('vision').checked === (choice === 'api')) delete entry.vision;
           else entry.vision = $('vision').checked;
+          if ($('capability').value === 'capable') entry.capability = 'capable';
+          else delete entry.capability;
         }
         const replace = row || (kind(entry) === 'local' && existingLocal >= 0);
         rows.splice(target, replace ? 1 : 0, entry);

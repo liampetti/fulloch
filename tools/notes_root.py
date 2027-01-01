@@ -12,6 +12,8 @@ from typing import Callable, Optional
 
 import yaml
 
+from core.satellite_context import current_user_identity
+
 logger = logging.getLogger(__name__)
 
 # Module-level cache of the obsidian path-translation map (read from
@@ -113,8 +115,60 @@ def register_index_listener(
         _index_listener = listener
 
 
+# Vaults already ensured to exist this process (household identities resolve
+# per request; avoid a mkdir syscall on every notes lookup).
+_ensured_vaults: set[Path] = set()
+_ensured_lock = threading.Lock()
+
+
+def _identity_root() -> Optional[Path]:
+    """The bound person's private vault, or None outside household mode.
+
+    The identity is resolved server-side (dashboard PIN middleware or the
+    turn worker) and carried on a ContextVar, so two people using the same
+    microphone or separate browsers resolve different roots concurrently.
+    The vault path is part of the identity — never derived from note content,
+    tool arguments or client input.
+    """
+    identity = current_user_identity.get()
+    if identity is None or identity.vault_path is None:
+        return None
+    root = Path(identity.vault_path)
+    with _ensured_lock:
+        if root not in _ensured_vaults:
+            try:
+                root.mkdir(parents=True, exist_ok=True)
+                _ensured_vaults.add(root)
+            except OSError:
+                logger.warning("Could not create household vault %s", root)
+    return root
+
+
 def get_notes_root() -> Path:
-    """Return the configured notes directory."""
+    """Return the notes directory for the current context.
+
+    In household mode with a bound identity this is that person's private
+    vault. Unidentified context (no PIN session, unmatched voice) falls
+    back to the general household root — the same shared store a
+    single-user install uses — so enabling profiles never partitions the
+    household's own notes away from guests; it only adds private stores on
+    top. Outside household mode every context uses the general root. The
+    test-only override (``set_notes_root``) still wins so isolated tool
+    tests stay isolated.
+    """
+    scoped = _identity_root()
+    if scoped is not None:
+        return scoped
+    with _lock:
+        return _override or _current_root or _load_default_path()
+
+
+def global_root() -> Path:
+    """The configured shared root, ignoring any household identity.
+
+    Used to decide which index follows vault overrides: only the index over
+    this root is retargeted when the global path changes.
+    """
     with _lock:
         return _override or _current_root or _load_default_path()
 

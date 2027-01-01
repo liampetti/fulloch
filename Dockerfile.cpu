@@ -33,10 +33,19 @@ RUN apt-get update && apt-get install -y \
 # Route ALSA's default device through PulseAudio (same as the GPU image).
 RUN printf 'pcm.!default { type pulse }\nctl.!default { type pulse }\n' > /etc/asound.conf
 
-# CPU PyTorch from the CPU wheel index (keeps the CUDA build out), then the
-# CPU dependency set.
-RUN pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 \
-        --index-url https://download.pytorch.org/whl/cpu
+# CPU PyTorch (keeps the CUDA build out), then the CPU dependency set. The
+# PyTorch CPU wheel index only serves x86_64 Linux wheels; PyPI serves the
+# linux_aarch64 CPU builds (manylinux_2_28_aarch64), so arm64 images install
+# from the default index instead. BuildKit sets TARGETARCH automatically; the
+# amd64 fallback keeps builds on older builders (which default to x86-64)
+# working — a wrong-arch wheel set fails loudly at pip install, never silently.
+ARG TARGETARCH
+RUN if [ "${TARGETARCH:-amd64}" = "arm64" ]; then \
+      pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0; \
+    else \
+      pip install --no-cache-dir torch==2.8.0 torchaudio==2.8.0 \
+        --index-url https://download.pytorch.org/whl/cpu; \
+    fi
 COPY requirements-cpu.txt /tmp/requirements-cpu.txt
 RUN pip install --no-cache-dir -r /tmp/requirements-cpu.txt
 RUN python -m spacy download en_core_web_sm

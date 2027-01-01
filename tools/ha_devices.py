@@ -170,6 +170,15 @@ def _bare_light_area_entities(entity: str) -> Optional[tuple[list, str] | str]:
     return lights, area_name
 
 
+def _implicit_player(entity, entity_id):
+    """A generic device request may have fuzzy-matched a restricted receiver."""
+    if not entity_id.startswith("media_player."):
+        return False
+    from . import music_targets
+
+    return entity_id in music_targets.explicit_only() and not music_targets.requires_name(entity)
+
+
 @client.tool(
     name="turn_on",
     description="Turn on a device, light, switch, or other Home Assistant entity",
@@ -196,7 +205,12 @@ def turn_on(entity: str, brightness: Optional[int] = None) -> str:
             "light", "turn_on", light_ids, data if data else None, success,
         )
 
-    entity_id = client._resolve_entity(entity, domain="light")
+    from core.personal_guidance import entity as preferred_entity
+
+    entity_id = preferred_entity(entity, ("light", "switch", "fan", "media_player")) or client._resolve_entity(
+        entity, domain="light")
+    if _implicit_player(entity, entity_id):
+        return _failure(response("music_target"), "music_target")
     domain = client._domain_of(entity_id)
     friendly = client._friendly_for(entity_id)
 
@@ -230,6 +244,8 @@ def turn_off(entity: str) -> str:
         )
 
     entity_id = client._resolve_entity(entity)
+    if _implicit_player(entity, entity_id):
+        return _failure(response("music_target"), "music_target")
     domain = client._domain_of(entity_id)
     friendly = client._friendly_for(entity_id)
 
@@ -257,6 +273,8 @@ def toggle(entity: str) -> str:
         )
 
     entity_id = client._resolve_entity(entity)
+    if _implicit_player(entity, entity_id):
+        return _failure(response("music_target"), "music_target")
     domain = client._domain_of(entity_id)
     friendly = client._friendly_for(entity_id)
 
@@ -484,6 +502,8 @@ def call_ha_service(domain: str, service: str, entity: str, data: Optional[str] 
     """
     entity_id = client._resolve_entity(entity)
 
+    if _implicit_player(entity, entity_id):
+        return _failure(response("music_target"), "music_target")
     extra_data = None
     if data:
         try:

@@ -35,7 +35,10 @@ from .routes_chat import (
     register_chat_routes,
 )
 from .routes_mobile_management import register_mobile_management_routes
+from .routes_music import register_music_routes
+from .routes_notifications import register_notification_routes
 from .routes_obsidian import register_obsidian_routes
+from .routes_profile import register_profile_routes
 from .routes_satellite_provisioning import register_satellite_provisioning_routes
 from .routes_setup import (
     ConfigUpdateRequest,
@@ -71,10 +74,38 @@ _STATIC_DIR = Path(__file__).resolve().parent / "static"
 # The same session gate protects every HTTP route family. WebSocket protocols
 # retain their own authentication checks.
 _AUTH_EXEMPT_PATHS = frozenset({
-    "/login", "/auth/login", "/auth/logout",
+    "/login", "/auth/login", "/auth/logout", "/auth/profile", "/auth/lock",
+    "/me", "/profiles",
     "/logo.png", "/parloch.png", "/fulloch_animate.png", "/favicon.ico",
     "/ready", DISCOVERY_PATH,
 })
+
+# A profile (PIN) session is personal access only. It may read and mutate
+# the signed-in person's own conversation, notes, facts and household device
+# controls — never setup, credentials, satellite pairing, provisioning,
+# installation configuration or management of other people. Anything outside
+# this list needs the installation password session. `/config` (read the
+# wake-word setting, write config updates) and `/mic` (the global microphone
+# switch) are installation-level and stay operator-only.
+_PROFILE_ALLOWED_EXACT = frozenset({
+    "/", "/me", "/auth/lock", "/profiles", "/reset", "/speak", "/replay", "/stop",
+})
+_PROFILE_ALLOWED_PREFIXES = (
+    "/static/", "/history", "/facts", "/documents", "/reports",
+    "/api/documents", "/conversations", "/learn", "/chat", "/stream", "/status",
+    "/media-artwork", "/entities", "/ha/", "/satellites", "/exclusive",
+    "/thinking", "/voice/", "/notifications/",
+)
+
+
+def _profile_path_allowed(path: str) -> bool:
+    if path == "/notifications":
+        return True
+    if path in {"/notifications/test", "/notifications/proactive/run"} or path.startswith("/notifications/routines"):
+        return False
+    if path in _PROFILE_ALLOWED_EXACT:
+        return True
+    return any(path.startswith(prefix) for prefix in _PROFILE_ALLOWED_PREFIXES)
 
 
 def create_app(
@@ -138,29 +169,70 @@ def create_app(
 
     @app.middleware("http")
     async def _require_auth(request: Request, call_next):
+        from core.satellite_context import current_user_identity
+
         from .auth import SESSION_COOKIE
+        from .household import household_enabled, identity_for_session
+        from .profile_sessions import PROFILE_COOKIE
 
         path = request.url.path
         if path in _AUTH_EXEMPT_PATHS:
             return await call_next(request)
+
+        # A valid profile (PIN) session binds the person's identity for this
+        # request — even when the browser also holds an installation-password
+        # session — so every store lookup resolves to their private data.
+        identity = None
+        household = household_enabled(context.config_path)
+        if household:
+            identity = identity_for_session(request.cookies.get(PROFILE_COOKIE, ""))
+
         pw_hash = context.dashboard_password_hash
-        if pw_hash:
-            sid = request.cookies.get(SESSION_COOKIE, "")
-            if sid and sid in context.sessions:
-                return await call_next(request)
-            upgrade = request.headers.get("upgrade", "").lower()
-            accept = request.headers.get("accept", "")
-            if upgrade != "websocket" and "text/html" in accept:
-                return RedirectResponse("/login", status_code=303)
-            return JSONResponse({"detail": "unauthorized"}, status_code=401)
-        return await call_next(request)
+        sid = request.cookies.get(SESSION_COOKIE, "")
+        operator_ok = (not pw_hash) or bool(sid and sid in context.sessions)
+        if not operator_ok:
+            # PIN-only browsers reach the personal surface and nothing else.
+            if identity is None or not _profile_path_allowed(path):
+                upgrade = request.headers.get("upgrade", "").lower()
+                accept = request.headers.get("accept", "")
+                if upgrade != "websocket" and "text/html" in accept:
+                    return RedirectResponse("/login", status_code=303)
+                return JSONResponse({"detail": "unauthorized"}, status_code=401)
+
+        scope = None
+        if path.startswith("/notifications") or path == "/status":
+            # A different tab may have switched profiles or the PIN session
+            # may have expired while a form was open.
+            from core.insight_data import scope_id
+
+            scope = scope_id(identity) if household else "single"
+            expected = request.headers.get("X-Insights-Scope")
+            if expected and expected != scope:
+                return JSONResponse({"detail": "Profile changed. Reopen Insights."}, status_code=409,
+                                    headers={"X-Insights-Reset": "1"})
+
+        token = current_user_identity.set(identity)
+        try:
+            result = await call_next(request)
+            if scope:
+                result.headers["X-Insights-Scope"] = scope
+                result.headers["Cache-Control"] = "no-store"
+            return result
+        finally:
+            current_user_identity.reset(token)
 
     register_chat_routes(app, context, require_ready=_require_ready, static_dir=_STATIC_DIR)
+    register_music_routes(app, context, require_ready=_require_ready)
     register_setup_routes(app, context, require_ready=_require_ready, static_dir=_STATIC_DIR)
     register_auth_routes(app, context)
+    register_profile_routes(app, context)
+    from .routes_voice import register_voice_routes
+
+    register_voice_routes(app, context)
     register_satellite_provisioning_routes(app, context)
     register_mobile_management_routes(app, context)
     register_obsidian_routes(app, context)
+    register_notification_routes(app, context, require_ready=_require_ready)
     from .mobile_https import HttpsPairing
 
     app.mount("/mobile/pair", HttpsPairing(app, context))

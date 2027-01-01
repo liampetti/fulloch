@@ -1,6 +1,7 @@
 """Plan continuation and research routing regression tests."""
 
 import json
+import logging
 from copy import deepcopy
 from types import SimpleNamespace
 from unittest.mock import Mock, call
@@ -203,21 +204,40 @@ def test_exchange_conversion_is_spoken_without_card_metadata(turn):
     assert observations[-1]["artifact"] == artifact
 
 
-@pytest.mark.parametrize("prompt", [
-    "How are my shares doing?",
-    "How are my stocks going?",
-    "How are my shares going",
-    "What are my shares upto",
-    "What are my shares up to?",
-    "Can you check my share portfolio",
-    "How's my portfolio doing?",
-    "How’s my portfolio doing?",
+@pytest.mark.parametrize("prompt, fresh", [
+    ("How are my shares doing?", False),
+    ("How are my stocks going?", False),
+    ("How are my shares going", False),
+    ("What are my shares upto", False),
+    ("What are my shares up to?", False),
+    ("Can you check my share portfolio", False),
+    ("How's my portfolio doing?", False),
+    ("How’s my portfolio doing?", False),
+    ("How are my shares doing today?", True),
+    ("What are my shares up to now?", True),
 ])
-def test_standalone_watchlist_update_queues_deep_think_without_asking_model(turn, monkeypatch, prompt):
+def test_watchlist_status_is_a_direct_lookup_not_deep_think(turn, monkeypatch, prompt, fresh):
     assistant = research_tool(monkeypatch)
-    al.tool_registry.register_tool(lambda: "Watchlist", name="get_watchlist_brief", deep_think_only=True)
+    brief = Mock(return_value="AVL +2.1%, DRGN -0.4%.")
+    al.tool_registry.register_tool(lambda fresh=False: brief(fresh=fresh), name="get_watchlist_brief")
     quote = Mock(return_value="No matching ticker.")
     al.tool_registry.register_tool(quote, name="get_finance_quote")
+
+    answer = turn.loop.run(prompt)
+
+    assert "AVL +2.1%" in answer
+    brief.assert_called_once_with(fresh=fresh)
+    quote.assert_not_called()
+    assistant.run_thinking_task.assert_not_called()
+    turn.host._generate_with_context_recovery.assert_not_called()
+
+
+def test_explicit_analysis_request_still_queues_deep_think(turn, monkeypatch):
+    assistant = research_tool(monkeypatch)
+    al.tool_registry.register_tool(lambda: "Watchlist", name="get_watchlist_brief")
+    quote = Mock(return_value="No matching ticker.")
+    al.tool_registry.register_tool(quote, name="get_finance_quote")
+    prompt = "Do an analysis on my current stock positions"
     _emissions(turn, {"actions": [{"intent": "get_finance_quote", "args": ["portfolio"]}]})
 
     assert "I'll look into that" in turn.loop.run(prompt)
@@ -225,7 +245,6 @@ def test_standalone_watchlist_update_queues_deep_think_without_asking_model(turn
     assistant.run_thinking_task.assert_called_once()
     assert assistant.run_thinking_task.call_args.args == (prompt,)
     quote.assert_not_called()
-    turn.host._generate_with_context_recovery.assert_not_called()
 
 
 def test_distinct_identical_actions_in_original_plan_are_not_suppressed(turn):
@@ -245,7 +264,9 @@ def test_uncertain_mutation_is_not_retried_blindly(turn):
     _emissions(turn, {"actions": [{"intent": "toggle", "args": ["lamp"]}]},
                {"reply": "I couldn't confirm the lamp state."})
     answer = turn.loop.run("Toggle the lamp.")
-    assert "couldn't confirm" in answer and "Not completed: toggle." in answer
+    # The blocked step's own outcome is still spoken; the canned
+    # "Not completed" bookkeeping note is not appended to the reply.
+    assert "couldn't confirm" in answer and "Not completed" not in answer
     light.assert_called_once_with("lamp")
 
 
@@ -311,7 +332,9 @@ def test_explicit_independent_tasks_after_research_are_not_dropped(turn, monkeyp
         {"intent": "pause", "args": [], "depends_on": []}]}
     answer = turn.loop.run("Research weather, save its report when ready, and pause music.")
     assert "I'll look into that" in answer and "Music paused." in answer
-    assert "Not completed: append to today." in answer
+    # The dependent save stays pending for the research report; the reply
+    # carries no canned bookkeeping note about it.
+    assert "Not completed" not in answer
     turn.save.assert_not_called()
     pause.assert_called_once()
     assistant.run_thinking_task.assert_called_once()
@@ -371,12 +394,18 @@ def test_suppressing_context_lookup_notice_does_not_change_plan_state(queued):
 
     answer = plan.finish(include_results=True)
 
-    assert ("get conversation history" not in answer) is queued
-    assert "append to today" in answer
+    # finish() never tags unfinished work onto the reply; the diagnostic
+    # itself still suppresses context lookups queued behind a research
+    # handoff and still lists the blocked save — finish() logs it instead
+    # of speaking it.
+    notice = plan.unfinished()
+    assert ("get conversation history" not in notice) is queued
+    assert "append to today" in notice
+    assert "Not completed" not in answer
     assert plan.progress() == before
 
 
-def test_executed_lookup_failure_is_not_hidden_by_research_acknowledgement():
+def test_executed_lookup_failure_is_not_hidden_by_research_acknowledgement(caplog):
     registry = ToolRegistry()
     registry.register_tool(lambda query: "", name="deep_think")
     registry.register_tool(lambda date: "", name="get_conversation_history")
@@ -388,7 +417,18 @@ def test_executed_lookup_failure_is_not_hidden_by_research_acknowledgement():
     plan.record(research, classify_step("I'll look into that and let you know when I'm done."))
     plan.record(history, classify_step(None))
 
-    assert "get conversation history" in plan.finish(include_results=True)
+    with caplog.at_level(logging.INFO, logger="core.agent_plan"):
+        answer = plan.finish(include_results=True)
+
+    # The acknowledgement goes out clean; the failed lookup stays visible
+    # where debugging happens — blocked in the plan state with a reason,
+    # and named in the log entry finish() writes instead of tagging the
+    # reply with a canned note.
+    assert answer == "I'll look into that and let you know when I'm done."
+    assert "Not completed" not in answer
+    blocked = plan.progress()["steps"][1]
+    assert blocked["status"] == "blocked" and blocked["reason"]
+    assert any("get conversation history" in record.getMessage() for record in caplog.records)
 
 
 def test_coalesce_reads_dedupes_equivalent_lookups_and_reindexes_dependencies():
@@ -429,7 +469,7 @@ def test_generation_failure_keeps_results_and_reports_remaining_work(turn):
         {"intent": "append_to_today", "args": ["Unresearched guess"], "depends_on": [0]}]}
     turn.host._generate_with_context_recovery.side_effect = RuntimeError("backend error")
     answer = turn.loop.run("Find news and save it.")
-    assert "Grounded findings." in answer and "Not completed: append to today." in answer
+    assert "Grounded findings." in answer and "Not completed" not in answer
     assert "language model failed" in answer
     turn.save.assert_not_called()
 
@@ -450,7 +490,7 @@ def test_remote_outage_after_a_model_plan_preserves_findings_and_pending_goals(t
         RemoteUnreachable("backend down"),
     ]
     answer = turn.loop.run("Find news and save the actual findings.")
-    assert "Grounded findings." in answer and "Not completed: append to today." in answer
+    assert "Grounded findings." in answer and "Not completed" not in answer
     turn.search.assert_called_once()
     turn.save.assert_not_called()
     if cascade:
@@ -500,7 +540,9 @@ def test_clarification_cannot_claim_an_unexecuted_dependent_action(turn):
     _emissions(turn, {"reply": "I've saved the forecast. Which city should I use?"})
     answer = turn.loop.run("Get the forecast and save it.")
     assert "I've saved" not in answer and "Which city" in answer
-    assert "Not completed: append to today." in answer
+    # The dependent save was never executed; that stays visible in the plan
+    # state, not as a canned note on the reply.
+    assert "Not completed" not in answer
     turn.save.assert_not_called()
 
 
@@ -510,6 +552,91 @@ def test_mixed_final_reply_is_not_replaced_by_search_failure(turn):
     turn.catch.return_value = {"actions": [{"intent": "get_finance_quote", "args": ["NVDA"]}, _search()]}
     _emissions(turn, {"reply": "NVDA is quoted at USD229.28; I couldn't verify the news."})
     assert turn.loop.run("Get NVIDIA's quote and news.") == "NVDA is quoted at USD229.28; I couldn't verify the news."
+
+
+def test_composed_reply_after_failed_lookups_carries_no_canned_tags(turn, caplog):
+    """The scooter-price turn: failed lookups must not tag a composed answer.
+
+    Two lookup tools failed, the web search answered the question, and the
+    model composed its reply from the search findings. The canned
+    "Not completed" suffix and raw failure text used to be appended anyway;
+    failure detail now goes to the log and the turn trace instead.
+    """
+    notes = Mock(side_effect=TypeError("search_notes() takes 1 positional argument but 2 were given"))
+    prices = Mock(side_effect=RuntimeError("price provider offline"))
+    al.tool_registry.register_tool(notes, name="search_notes")
+    al.tool_registry.register_tool(prices, name="find_product_prices")
+    reply = "Short answer: $3k is a bit tight; clean examples list near $4,190."
+    _emissions(
+        turn,
+        {"actions": [{"intent": "search_notes", "args": ["Kymco", "200i"]}]},
+        {"actions": [{"intent": "find_product_prices", "args": ["Kymco 200i"]}]},
+        {"actions": [_search("used Kymco Like 200i price Australia")]},
+        {"reply": reply},
+    )
+    with caplog.at_level(logging.INFO, logger="core.agent_plan"):
+        answer = turn.loop.run("how's a 2020 kymco like 200i for $3k?")
+
+    assert answer == reply
+    assert "Not completed" not in answer
+    # The failures stay visible in the log: one entry per failed step, plus
+    # the unfinished-work notice that would have been tagged onto the reply.
+    omitted = [record.getMessage() for record in caplog.records if "omitted" in record.getMessage()]
+    assert any("search_notes" in message and "failed" in message for message in omitted)
+    assert any("find_product_prices" in message and "failed" in message for message in omitted)
+    assert any("find product prices" in message for message in omitted)
+    # ... and in the turn trace (the info dropdown).
+    observations = [entry for entry in turn.host._emit_agent_event.call_args_list
+                    if entry.args and entry.args[0] == "observation"]
+    assert any(entry.args[1].get("intent") == "search_notes" for entry in observations)
+
+
+def test_pending_optional_lookups_never_withhold_a_grounded_reply(turn):
+    """The 30/12 15:18 scooter turn: a reply grounded in the user's own
+    notes was withheld twice because optional web searches stayed pending,
+    and the loop burned its remaining calls re-running price queries the
+    listings never answered. The reply must be delivered instead — and no
+    "Not completed" note tags it."""
+    reply = ("Short answer: don't. For $3k a used Vespa is a gamble — an honest, "
+             "serviced one is hard to find. Your notes already flag a 2020 Kymco "
+             "Like 200i at $3,000 as the standout value in the Illawarra.")
+    _emissions(
+        turn,
+        {"actions": [_search("second-hand Vespa price Illawarra"),
+                     _search("best value second-hand scooters")]},
+        {"reply": reply},
+    )
+
+    answer = turn.loop.run(
+        "looking at scooters to buy second hand in the illawarra. should i be "
+        "looking at getting a vespa? don't want to spend more than $3k."
+    )
+
+    # Delivered on the second call: no repair bounce, no re-search of the
+    # pending lookup, and the spoken answer reaches history and TTS.
+    assert answer == reply
+    assert "Not completed" not in answer
+    assert turn.search.call_count == 1
+    assert turn.host._generate_with_context_recovery.call_count == 2
+    assert turn.host._record_spoken.call_args.args == (reply,)
+    assert json.loads(turn.history[-1]["content"]) == {"reply": reply}
+
+
+def test_bare_acknowledgement_with_pending_lookups_speaks_the_grounded_findings(turn):
+    # A "Done" reply over a pending optional lookup carries no answer of its
+    # own; the findings already gathered speak instead of the stub.
+    _emissions(
+        turn,
+        {"actions": [_search("Harbour green C timing"), _search("Harbour green C meaning")]},
+        {"reply": "Done"},
+    )
+
+    answer = turn.loop.run("Search web and cross-check the Harbour green C meaning")
+
+    assert answer == "Grounded findings."
+    assert "Not completed" not in answer
+    assert turn.search.call_count == 1
+    assert turn.host._generate_with_context_recovery.call_count == 2
 
 
 @pytest.mark.parametrize("error", [RemoteUnreachable("offline"), RuntimeError("summary failed")])
@@ -561,11 +688,13 @@ def test_invalid_tool_metadata_does_not_stop_independent_work(turn):
         {"intent": "get_weather_forecast", "args": []}, {"intent": "pause", "args": [], "depends_on": []}]}
     _emissions(turn, {"reply": "The forecast provider returned an invalid outcome."})
     answer = turn.loop.run("Get the forecast and pause music.")
-    assert "Not completed: get weather forecast." in answer
+    # The independent work still runs, and no canned bookkeeping note tags
+    # the reply; the blocked forecast step stays visible in the plan state.
+    assert "Music paused." in answer and "Not completed" not in answer
     pause.assert_called_once()
 
 
-def test_real_clarification_completes_independent_work_and_reports_pending_dependency(turn):
+def test_real_clarification_completes_independent_work_and_defers_the_dependency(turn):
     al.tool_registry.register_tool(lambda: ThinkingResult("Which city?", status="needs_input",
         scope="Forecast city is missing."), name="get_weather_forecast")
     pause = Mock(return_value="Music paused.")
@@ -577,7 +706,9 @@ def test_real_clarification_completes_independent_work_and_reports_pending_depen
     _emissions(turn, {"reply": "Which city should I use before saving the forecast?"})
     answer = turn.loop.run("Pause music, get the forecast, and save it.")
     assert "Music paused." in answer and "Which city" in answer
-    assert "Not completed: append to today." in answer
+    # The dependent save stays deferred behind the clarification — visible in
+    # the plan state, never as a canned note on the reply.
+    assert "Not completed" not in answer
     turn.save.assert_not_called()
     pause.assert_called_once()
 
@@ -589,7 +720,7 @@ def test_no_model_still_completes_independent_steps_after_a_search(turn):
     answer = turn.loop._run_without_llm("Find news and pause music.", {"actions": [
         _search(), {"intent": "pause", "args": [], "depends_on": []}]})
     assert "Music paused." in answer
-    assert "Not completed: external information." in answer
+    assert "Not completed" not in answer
     pause.assert_called_once()
     turn.host._generate_with_context_recovery.assert_not_called()
 
@@ -600,7 +731,7 @@ def test_no_model_reads_notes_but_never_saves_a_dependent_placeholder(turn):
     answer = turn.loop._run_without_llm("Read the note and save a summary.", {"actions": [
         {"intent": "read_note", "args": ["note"]},
         {"intent": "append_to_today", "args": ["Guessed summary"], "depends_on": [0]}]})
-    assert "A real note body." in answer and "Not completed: append to today." in answer
+    assert "A real note body." in answer and "Not completed" not in answer
     turn.save.assert_not_called()
     turn.host._generate_with_context_recovery.assert_not_called()
 

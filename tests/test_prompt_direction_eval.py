@@ -23,9 +23,13 @@ smaller model answers better with the focused prompt — is the live-checklist
 job in the design doc.
 """
 
+import json
+
 import pytest
 
+from core.foreground_context import select_turn_direction
 from tools import notes, notes_root
+from tools.tool_registry import tool_registry
 from utils import prompts
 
 
@@ -70,6 +74,9 @@ CORPUS = [
     # Live
     ("What's the weather like today", {"live"}),
     ("Who won the match yesterday", {"live"}),
+    ("Any issues with travelling to Fiji in April next year?", {"live"}),
+    ("Any current events that could affect travel?", None),  # events also matches calendar
+    ("Search the web and save the findings in my notes", None),
     # Same-group mix: home control + readings are one tool group, both kept
     ("Dim the lights and check the kitchen temperature", {"home_control", "home_readings"}),
     # Cross-group mix: two groups matched -> ambiguous, full fallback
@@ -106,6 +113,66 @@ def test_corpus_direction(query, expected):
 
 def _direction(query):
     return prompts.select_capability_sections(query)
+
+
+@pytest.mark.parametrize("capability", ["compact", "capable"])
+@pytest.mark.parametrize("query", [
+    "any issues with travelling to fiji in april next year?",
+    "any current events that could effect travel?",
+    "search web and update me",
+    "search web and tell me if any current issues with travelling to fiji in april next year",
+    "Could you do a web search for train disruptions?",
+    "Is it safe to travel to Peru?",
+    "Look up rail disruptions online",
+    "What's the latest news?",
+    "Summarise today's news",
+    "Search the news and summarise it for me",
+    "Search the web for news and save it to my notes",
+])
+def test_web_requests_show_one_real_action_before_any_result(query, capability):
+    for budget in (2048, 12288):
+        prompt = prompts.get_agent_system_prompt(
+            user_prompt=query, sections=_direction(query), capability=capability, context_tokens=budget,
+        )
+        assert "- external_information(" in prompt
+        assert "Tool — external_information:" not in prompt
+        examples = [line[line.index('{"actions"'):] for line in prompt.splitlines()
+                    if '{"actions"' in line and '"external_information"' in line]
+        assert len(examples) == 1
+        action, = json.loads(examples[0])["actions"]
+        assert action["intent"] == "external_information"
+        assert len(action["args"]) == 1 and action["args"][0]
+        assert "from this chat" in prompt
+
+
+@pytest.mark.parametrize("profile", ["continuation", "compose", "research", "conversation"])
+def test_search_instruction_only_in_initial_tool_selection(profile):
+    prompt = prompts.get_agent_system_prompt(user_prompt="Search the web for news", profile=profile)
+    assert "Web search is available" not in prompt
+    assert "Spain rail strikes" not in prompt
+
+
+def test_explicit_web_follow_up_focuses_only_after_an_ordinary_question():
+    query = "search web and update me"
+    user = {"role": "user", "content": query}
+    question = {"role": "assistant", "content": '{"reply":"Check flight disruptions?"}'}
+    assert select_turn_direction(query, [question, user]).sections == {"live"}
+    for prior in ({"role": "tool", "content": "Which airport?"},
+                  {"role": "assistant", "content": "Pending task: Which airport?"}):
+        assert select_turn_direction(query, [prior, user]).sections is None
+    mixed = "search web and save it to my notes"
+    assert select_turn_direction(mixed, [question, {**user, "content": mixed}]).sections is None
+    assert select_turn_direction(query, [question, user], iteration=1).sections is None
+
+
+def test_web_guidance_and_example_require_a_visible_tool(monkeypatch):
+    query = "search the web for rail strikes"
+    hidden = prompts.get_agent_system_prompt(user_prompt=query, sections=frozenset({"notes"}))
+    assert "external_information" not in hidden
+    monkeypatch.setitem(tool_registry._availability, "external_information", lambda: False)
+    unavailable = prompts.get_agent_system_prompt(user_prompt=query, sections=_direction(query))
+    assert "external_information" not in unavailable
+    assert "Web search is available" not in unavailable
 
 
 class TestCatalogueNarrowing:

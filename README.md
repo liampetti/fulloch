@@ -8,14 +8,21 @@
 
 _The **Ful**ly **Loc**al **H**ome Voice Assistant, a private voice layer for your notes, your home, and the web._
 
-Fulloch runs on your computer and works offline by default. Use it from a
-browser or add [voice satellites](https://github.com/liampetti/fulloch-satellite)
+Fulloch is a private voice assistant that runs locally, works offline by default
+and connects to your Home Assistant setup. Multi-lingual device control,
+ask follow-up questions without repeating yourself and have Fulloch remember
+your preferences across conversations. Fulloch can proactively spot patterns in device use, notice changes and suggest automations, calendar events or tasks for your approval.
+Use it from any computer or phone browser, or add [voice satellites](https://github.com/liampetti/fulloch-satellite)
 around your home. See [satellite setup](TECHNICAL_DETAILS.md#voice-satellites)
 for supported devices.
 
 ## Development Disclosure
 
 This project was developed with assistance from AI coding tools. If you don't want anything running on your home server that has been coded by AI (even if what you are running is AI itself), then stay away from this project.
+
+## Why use Fulloch?
+
+Home Assistant's native voice assistant is a great choice for straightforward smart-home control. Fulloch goes further, combining intelligent speech processing and early command recognition for responsive voice interactions. The advanced voice pipeline is coupled with the capabilities of a comprehensive personal AI assistant that proactively learns about your house and preferences. Everything is brought together in a single, locally hosted solution, without the complexity of selecting, testing, integrating and maintaining your own AI stack.
 
 ## Features
 
@@ -25,24 +32,21 @@ This project was developed with assistance from AI coding tools. If you don't wa
 - **Fast, responsive multilingual commands** - **[HassIL-powered](https://github.com/OHF-Voice/hassil)** language matching and local fast paths handle common commands without waiting for a language model, bringing near-instant home control to multiple languages
 - **Obsidian notes and memory** - read, write, append, and semantically search your [Obsidian](https://github.com/obsidianmd/obsidian-releases) vault by voice; remembered facts persist across restarts
 - **Live answers** - get source-aware summaries through self-hosted [SearXNG](https://github.com/searxng/searxng) and save results to your vault
-- **Spotify** - play or shuffle named playlists, search by mood, and control Spotify Connect or Home Assistant speakers.
+- **[Music Assistant](TECHNICAL_DETAILS.md#music-assistant)** - connect Home Assistant to discover speakers automatically, pick a default, play or shuffle playlists, browse search results with interactive cards, watch Now Playing and move music between rooms.
 - **Deliberate research and planning** - queue deeper background investigations for comparisons, academic literature, travel, and finance.
+- **[Proactive Learning](TECHNICAL_DETAILS.md#proactive-awareness-and-notification-cards)** - with Home Assistant and a local model, Fulloch automatically looks for changes while idle. Review suggestions in **Insights**. Home changes require your approval.
 - **Home Assistant automation** - use the HACS integration for status, mic control, proactive speech, chat, calendar announcements, and scheduled research
 
 ## Quick installation
 
 Install Docker Desktop (or Docker Engine) first. The first run downloads the selected speech models, so it needs an internet connection, several GB of free disk, and enough Docker memory for the wizard's displayed estimate. For the GPU image, install a current NVIDIA driver and NVIDIA Container Toolkit, then confirm `docker run --rm --gpus all nvidia/cuda:12.8.0-base-ubuntu22.04 nvidia-smi` works before launching Fulloch.
 
-### CPU (macOS, Linux, Windows)
+### CPU (macOS, Linux, Windows, ARM64)
 
-The published CPU image targets **linux/amd64**. The command below selects that
-platform explicitly, so Apple Silicon Macs use Docker Desktop's x86-64
-emulation. Performance may be slower on ARM hosts; a native ARM64 image is not
-currently published.
+The published CPU image is **multi-arch** (`linux/amd64` and `linux/arm64`).
 
 ```bash
 docker run -d \
-  --platform linux/amd64 \
   --name fulloch-ai \
   --restart unless-stopped \
   --log-opt max-size=10m \
@@ -77,6 +81,18 @@ docker run -d \
 The GPU example caps container **system RAM** at 16 GiB and disables swap.
 `--gpus all` does not cap VRAM. See [Docker memory limits and recovery](TECHNICAL_DETAILS.md#docker-memory-limits-and-recovery)
 before choosing a limit for your models.
+
+### Proxmox VE
+
+One-command installers for Proxmox VE hosts include an LXC container for the CPU
+image, and a VM with NVIDIA GPU passthrough for the GPU image:
+
+```bash
+bash -c "$(wget -qLO - https://raw.githubusercontent.com/liampetti/fulloch/main/proxmox/fulloch-install.sh)"
+```
+
+See [proxmox/README.md](proxmox/README.md) for the GPU variant, all options,
+and uninstall instructions.
 
 ### Finish setup
 

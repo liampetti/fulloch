@@ -81,6 +81,10 @@ class BackgroundJob:
     incompatible_checkpoint: bool = field(default=False, repr=False)
     cancel_requested: threading.Event = field(default_factory=threading.Event, repr=False)
     pause_requested: threading.Event = field(default_factory=threading.Event, repr=False)
+    # Household ownership: set when the job was queued under a resolved
+    # profile identity. Unscoped consumers (HA integration) must not expose
+    # or act on jobs carrying an owner until they can scope them.
+    owner_user_id: str = ""
 
     def checkpoint(self) -> dict:
         """JSON-compatible job state, without threading primitives."""
@@ -155,7 +159,9 @@ class BackgroundJob:
 
         record = self.snapshot.task_record
         brief = record.get("research_brief") or {}
-        candidate = brief.get("title") or self.title or record.get("objective") or self.snapshot.task
+        # A completed report's own heading (set from its H1) wins; while the
+        # job is still queued the brief's title is the best available name.
+        candidate = self.title or brief.get("title") or record.get("objective") or self.snapshot.task
         candidate = " ".join(str(candidate).split()).strip(" #*`\"'")
         if not candidate or re.fullmatch(r"(?:yes|yeah|yep|sure|okay|ok)[.!?]*", candidate, re.I) or is_unresolved_task_reference(candidate):
             return "Research investigation"
@@ -165,6 +171,23 @@ class BackgroundJob:
 Worker = Callable[[BackgroundJob, Callable[[], bool]], tuple[str, str]]
 StatusListener = Callable[[BackgroundJob], None]
 AdmissionCheck = Callable[[], bool]
+
+
+def _resolve_owner_identity(user_id: str):
+    """Resolve a job owner's id to a household identity, or None.
+
+    Lazy-imports the household layer (core must not depend on server at
+    module scope). A missing identity blocks private work.
+    """
+    try:
+        from server.household import household_enabled, identity_for_user
+
+        if not household_enabled():
+            return None
+        return identity_for_user(user_id)
+    except Exception:
+        logger.warning("Could not resolve identity for job owner %s", user_id, exc_info=True)
+        return None
 
 
 class BackgroundJobManager:
@@ -258,11 +281,18 @@ class BackgroundJobManager:
         """
         if self._checkpoint_dir is None or not self._checkpoint_dir.is_dir():
             return
+        from server.household import household_enabled
+
+        require_owner = household_enabled()
         archived = []
         pending = []
         for path in sorted(self._checkpoint_dir.glob("*.json")):
             try:
-                job = BackgroundJob.from_checkpoint(json.loads(path.read_text(encoding="utf-8")))
+                saved = json.loads(path.read_text(encoding="utf-8"))
+                if (not isinstance(saved, dict) or (require_owner and "owner_user_id" not in saved)
+                        or not isinstance(saved.get("owner_user_id", ""), str)):
+                    raise ValueError("Missing or invalid checkpoint owner")
+                job = BackgroundJob.from_checkpoint(saved)
             except (OSError, ValueError, TypeError, KeyError):
                 logger.warning("Ignoring invalid thinking checkpoint file=%s", path.name)
                 continue
@@ -332,10 +362,15 @@ class BackgroundJobManager:
         tasks = payload.get("threads") if isinstance(payload, dict) else None
         if not isinstance(tasks, dict):
             return {}
+        from server.household import household_enabled
+
+        require_owner = household_enabled()
         restored = {}
         for thread_id, item in list(tasks.items())[-MAX_PERSISTED_TASKS:]:
             try:
                 if (not isinstance(thread_id, str) or not isinstance(item, dict)
+                        or (require_owner and "owner_user_id" not in item)
+                        or not isinstance(item.get("owner_user_id", ""), str)
                         or not isinstance(item.get("task"), str)
                         or not isinstance(item.get("task_record"), dict)):
                     continue
@@ -383,6 +418,7 @@ class BackgroundJobManager:
             # when it completes later.
             return
         self._persisted_tasks[key] = {
+            "owner_user_id": job.owner_user_id,
             "task": snapshot.task,
             "task_record": deepcopy(snapshot.task_record),
             "status": job.status.value,
@@ -469,6 +505,7 @@ class BackgroundJobManager:
         task_record: dict | None = None,
         *,
         origin_conversation_id: str | None = None,
+        owner_user_id: str = "",
     ) -> str:
         from .satellite_context import current_response_intents_dir, current_response_language
 
@@ -516,6 +553,7 @@ class BackgroundJobManager:
             },
         )
         job = BackgroundJob(job_id, snapshot)
+        job.owner_user_id = owner_user_id
         job.checkpoint_engine = self._checkpoint_engine or ""
         job.snapshot.task_record["acknowledged_at"] = time.time()
         with self._lock:
@@ -546,6 +584,12 @@ class BackgroundJobManager:
             job = self._jobs.get(job_id)
             return job.view() if job else None
 
+    def owner_of(self, job_id: str) -> str:
+        """The household profile a job was queued under, or "" for household jobs."""
+        with self._lock:
+            job = self._jobs.get(job_id)
+            return job.owner_user_id if job else ""
+
     def latest_for_thread(self, thread_id: str | None = None, *, conversation_id: str | None = None) -> BackgroundJob | None:
         """Return the newest conversation-origin job for exactly one thread."""
         return next(iter(self.jobs_for_thread(thread_id, conversation_id=conversation_id)), None)
@@ -562,6 +606,7 @@ class BackgroundJobManager:
                 origin_turn_id=saved.get("origin_turn_id"), origin_conversation_id=saved.get("origin_conversation_id"),
             ),
             status=JobStatus(saved.get("status", "FAILED")), created_at=created,
+            owner_user_id=saved.get("owner_user_id", ""),
             updated_at=float(saved.get("updated_at", created)),
             stage=saved.get("stage", "Research interrupted"), error=saved.get("error", ""),
             note_id=saved.get("note_id", ""), title=saved.get("title", ""), progress=saved.get("progress") or {},
@@ -569,12 +614,15 @@ class BackgroundJobManager:
 
     def jobs_for_thread(self, thread_id: str | None = None, *, conversation_id: str | None = None) -> list[BackgroundJob]:
         """Return conversation jobs and the durable thread pointer, newest first."""
+        from .satellite_context import current_user_identity
+
+        owner = getattr(current_user_identity.get(), "user_id", "")
         if not conversation_id and (not isinstance(thread_id, str) or not thread_id):
             return []
         with self._lock:
             jobs = sorted(
                 (job for job in self._jobs.values()
-                 if job.snapshot.origin_conversation_id == conversation_id
+                 if job.owner_user_id == owner and job.snapshot.origin_conversation_id == conversation_id
                  and (conversation_id or (
                      job.snapshot.origin_source == "conversation" and job.snapshot.origin_satellite_id == thread_id
                  ))),
@@ -583,9 +631,13 @@ class BackgroundJobManager:
             if jobs or conversation_id:
                 return jobs
             saved = self._persisted_tasks.get(thread_id)
-            return [self._ledger_job(saved, thread_id)] if saved is not None else []
+            if saved is not None and saved.get("owner_user_id", "") == owner:
+                return [self._ledger_job(saved, thread_id)]
+            return []
 
-    def active(self, conversation_id: str | None = None) -> dict | None:
+    def active(self, conversation_id: str | None = None, *, skip_private: bool = False,
+               owner_user_id: str | None = None) -> dict | None:
+        """Internal admission checks see all jobs; callers serving a user supply their scope."""
         with self._lock:
             job = next(
                 (
@@ -593,6 +645,8 @@ class BackgroundJobManager:
                     for item in self._jobs.values()
                     if item.status in {JobStatus.QUEUED, JobStatus.RUNNING, JobStatus.PAUSED}
                     and (conversation_id is None or item.snapshot.origin_conversation_id == conversation_id)
+                    and (not skip_private or not item.owner_user_id)
+                    and (owner_user_id is None or item.owner_user_id == owner_user_id)
                 ),
                 None,
             )
@@ -680,12 +734,24 @@ class BackgroundJobManager:
                 self._persist_task(job)
                 self._persist_checkpoint(job)
             self._notify(job)
+            identity_token = None
             try:
                 from .satellite_context import (
                     current_conversation_id,
                     current_response_intents_dir,
                     current_response_language,
+                    current_user_identity,
                 )
+
+                # Carry the owner's household identity across the whole run —
+                # worker, report save and delivery — so a private job's writes
+                # and events land only in that person's vault. Unowned
+                # (household) jobs stay unbound.
+                if job.owner_user_id:
+                    owner_identity = _resolve_owner_identity(job.owner_user_id)
+                    if owner_identity is None:
+                        raise RuntimeError("Private research owner unavailable")
+                    identity_token = current_user_identity.set(owner_identity)
 
                 language_token = current_response_language.set(job.snapshot.response_language)
                 directory_token = current_response_intents_dir.set(job.snapshot.response_intents_dir)
@@ -704,6 +770,8 @@ class BackgroundJobManager:
                     current_conversation_id.reset(chat_token)
                     current_response_intents_dir.reset(directory_token)
                     current_response_language.reset(language_token)
+                if job.owner_user_id and _resolve_owner_identity(job.owner_user_id) != owner_identity:
+                    raise RuntimeError("Private research owner changed before delivery")
                 with self._lock:
                     if job.cancel_requested.is_set():
                         job.status = JobStatus.CANCELLED
@@ -766,3 +834,10 @@ class BackgroundJobManager:
                     self._persist_task(job)
                     self._persist_checkpoint(job)
                 self._notify(job)
+            finally:
+                if identity_token is not None:
+                    # Re-import locally: the try body may have failed before
+                    # its own import completed.
+                    from .satellite_context import current_user_identity
+
+                    current_user_identity.reset(identity_token)

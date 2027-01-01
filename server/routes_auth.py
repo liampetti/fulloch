@@ -134,7 +134,11 @@ def register_auth_routes(app: FastAPI, context: AppContext) -> None:
 
         name = (req.name or "").strip()
         password = (req.password or "").strip()
-        if name:
+        from .household import household_enabled
+
+        if name and not household_enabled():
+            # Household mode keeps names on profiles (each with a private
+            # vault); the shared setup fact would belong to nobody.
             try:
                 from tools.notes import remember_fact
 

@@ -23,10 +23,41 @@ Turn context and the live assistant registry live here:
 """
 
 import contextvars
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Optional
 
 current_conversation_id: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "current_conversation_id", default=None
+)
+
+
+@dataclass(frozen=True)
+class UserIdentity:
+    """Immutable per-turn identity of the person a turn belongs to.
+
+    Resolved server-side only — never from prompts, tool arguments or client
+    headers. ``source`` records how the identity was established:
+    ``"pin"`` (dashboard profile session) or ``"voice"`` (confident
+    shared-microphone match); unidentified context binds no identity at all
+    and uses the general household stores. ``vault_path`` is
+    the resolved private notes root for this person in household mode;
+    ``profile_revision`` lets delayed writes detect a stale match.
+    ``calendar_entity`` / ``todo_entity`` carry the person's optional Home
+    Assistant entity overrides (validated ``calendar.*`` / ``todo.*`` ids);
+    tools fall back to the shared entities when these are None.
+    """
+
+    user_id: str
+    source: str  # "pin" | "voice"
+    profile_revision: int = 0
+    vault_path: Optional[Path] = None
+    calendar_entity: Optional[str] = None
+    todo_entity: Optional[str] = None
+
+
+current_user_identity: "contextvars.ContextVar[Optional[UserIdentity]]" = contextvars.ContextVar(
+    "current_user_identity", default=None
 )
 current_satellite_id: "contextvars.ContextVar[Optional[str]]" = contextvars.ContextVar(
     "current_satellite_id", default=None
@@ -39,6 +70,14 @@ current_response_language: "contextvars.ContextVar[str]" = contextvars.ContextVa
 )
 current_response_intents_dir: "contextvars.ContextVar[str]" = contextvars.ContextVar(
     "current_response_intents_dir", default="./data/intents"
+)
+# True only while a medical/health turn's web-search summariser runs: the
+# summariser then uses thinking mode and a larger token budget, because the
+# untrusted snippets of a health question must be weighed against clinical
+# source authority (seen live: a phobia-list site's invented diagnosis was
+# summarised into established fact).
+current_medical_lookup: "contextvars.ContextVar[bool]" = contextvars.ContextVar(
+    "current_medical_lookup", default=False
 )
 # Scoped to a verified timer-start dispatch, never to the shared assistant.
 current_timer_response_language: "contextvars.ContextVar[str]" = contextvars.ContextVar(

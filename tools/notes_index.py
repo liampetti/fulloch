@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 # note title to each chunk). A persisted index built under an older recipe is
 # discarded on restore so the whole store is re-embedded under the new one —
 # otherwise mtime-diffing would keep stale embeddings forever.
-INDEX_VERSION = 2
+INDEX_VERSION = 3
 
 # Embeddings reach the SLM through a TTS-bound assistant — top-3 is enough
 # breadth for spoken summaries without bloating replies.
@@ -86,6 +86,8 @@ class NotesIndex:
         notes_root: Path,
         index_path: Path,
         spoken_filter,
+        *,
+        listen_for_root_changes: bool = True,
     ):
         """
         Args:
@@ -94,6 +96,10 @@ class NotesIndex:
             spoken_filter: callable str->str applied to chunk text before
                 embedding. Reuses `tools.notes._to_spoken` so markdown
                 markers don't pollute embeddings or spoken hits.
+            listen_for_root_changes: only the index over the *global* root
+                follows vault overrides. Household per-profile indexes pin
+                their own vault for the process lifetime and must not be
+                retargeted by a root change.
         """
         self._notes_root = notes_root
         self._npy_path = index_path.with_suffix(".npy")
@@ -107,29 +113,31 @@ class NotesIndex:
         self._mtimes: dict[str, float] = {}
 
         # Auto-register with notes_root so a vault-path override invalidates us.
-        try:
-            from . import notes_root as _nr
+        # Household per-profile indexes skip this: they pin their own vault.
+        if listen_for_root_changes:
+            try:
+                from . import notes_root as _nr
 
-            def _on_root_change(_old, new):
-                with self._lock:
-                    self._chunks = []
-                    self._mtimes = {}
-                    # Drop persisted files so a re-scan doesn't restore stale data.
-                    for p in (self._npy_path, self._meta_path):
-                        if p.exists():
-                            try:
-                                p.unlink()
-                            except OSError:
-                                pass
-                    # Always update _notes_root so scan() walks the right directory,
-                    # even when the override is cleared (new is None → fall back to
-                    # the configured default).
-                    self._notes_root = new if new is not None else _nr.get_notes_root()
+                def _on_root_change(_old, new):
+                    with self._lock:
+                        self._chunks = []
+                        self._mtimes = {}
+                        # Drop persisted files so a re-scan doesn't restore stale data.
+                        for p in (self._npy_path, self._meta_path):
+                            if p.exists():
+                                try:
+                                    p.unlink()
+                                except OSError:
+                                    pass
+                        # Always update _notes_root so scan() walks the right directory,
+                        # even when the override is cleared (new is None → fall back to
+                        # the configured default).
+                        self._notes_root = new if new is not None else _nr.get_notes_root()
 
-            _nr.register_index_listener(_on_root_change)
-        except Exception:
-            # notes_root may not be importable in some test contexts; non-fatal.
-            pass
+                _nr.register_index_listener(_on_root_change)
+            except Exception:
+                # notes_root may not be importable in some test contexts; non-fatal.
+                pass
 
     # ------------------------------------------------------------------
     # Lazy load — model + persisted index
@@ -141,7 +149,7 @@ class NotesIndex:
             return
         # Shared singleton (core/embeddings.py) — users without the
         # `notes:` block never pay the sentence-transformers startup cost
-        # unless some other feature (e.g. Spotify mood-search) loaded it
+        # unless some other feature (e.g. music mood-search) loaded it
         # first, in which case this reuses that same resident model.
         from core.embeddings import get_model
 
@@ -228,14 +236,25 @@ class NotesIndex:
         except OSError as e:
             logger.error(f"Failed to read {path} for indexing: {e}")
             return []
-        raw_chunks = _split_chunks(content)
+        # A match on one personal fact must never retrieve its neighbours.
+        from .notes_storage import FACTS_NOTE
+
+        facts = path.name == f"{FACTS_NOTE}.md"
+        if facts:
+            raw_chunks = [
+                (i, re.sub(r"^-\s*\[\d{4}-\d{2}-\d{2}\]\s*", "", line.strip()))
+                for i, line in enumerate(content.splitlines(), 1)
+                if line.strip() and not line.lstrip().startswith("#")
+            ]
+        else:
+            raw_chunks = _split_chunks(content)
         # Strip markdown markers — what we embed should match the text the
         # SLM/TTS will eventually surface, otherwise spoken output looks
         # nothing like what got matched.
         cleaned: List[Tuple[int, str]] = []
         for line, text in raw_chunks:
             spoken = self._spoken_filter(text).strip()
-            if len(spoken) >= MIN_CHUNK_CHARS:
+            if spoken and (facts or len(spoken) >= MIN_CHUNK_CHARS):
                 cleaned.append((line, spoken))
         if not cleaned:
             return []
@@ -243,7 +262,7 @@ class NotesIndex:
         # text). A body paragraph that never repeats the note's subject still
         # embeds near a topical query ("Sydney to Perth route") because the
         # title rides along — a big lift for "what does my note about X say".
-        title = path.stem.replace("-", " ").strip()
+        title = "" if facts else path.stem.replace("-", " ").strip()
         embed_inputs = [f"{title}: {text}" if title else text for _, text in cleaned]
         embeddings = self._embed(embed_inputs)
         rel = self._rel(path)
@@ -342,9 +361,13 @@ class NotesIndex:
             return [(float(scores[i]), chunks[i]) for i in top_idx]
 
     def search_documents(
-        self, query: str, *, allowed_files: set[str], k: int = 50, min_score: float = 0.25,
+        self, query: str, *, allowed_files: set[str], k: int = 50, min_score: float | None = None,
     ) -> List[Tuple[float, Chunk]]:
         """Return the best matching chunk per allowed document, ranked by similarity."""
+        from core.relevance import qualifies, relevance_floor
+
+        if min_score is None:
+            min_score = relevance_floor()
         self.scan()
         with self._lock:
             chunks = [chunk for chunk in self._chunks if chunk.file in allowed_files]
@@ -358,7 +381,7 @@ class NotesIndex:
                 score, chunk = float(scores[index]), chunks[index]
                 if score < min_score:
                     break
-                if chunk.file in seen:
+                if not qualifies(score, min_score) or chunk.file in seen:
                     continue
                 seen.add(chunk.file)
                 results.append((score, chunk))

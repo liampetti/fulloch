@@ -55,8 +55,8 @@ def notes_dir(tmp_path, monkeypatch):
     base.mkdir()
     notes_root.set_notes_root(base, persist=False)
     monkeypatch.setattr(notes, "DAILY_SUBDIR", None)
-    # Wipe the lazy singleton between tests so each gets a fresh index.
-    monkeypatch.setattr(notes, "_index", None)
+    # Wipe the per-root index registry between tests so each gets a fresh index.
+    monkeypatch.setattr(notes, "_indexes", {})
     return base
 
 
@@ -98,6 +98,12 @@ class TestChunking:
 
 
 class TestIndexBuild:
+    def test_each_fact_gets_its_own_embedding(self, stub_index, notes_dir):
+        path = notes_dir / "fulloch_facts.md"
+        path.write_text("# Long-term facts\n\n- [2026-01-01] Likes tea\n- [2026-01-02] Owns a boat\n")
+        stub_index.index_file(path)
+        assert [c.text for c in stub_index._chunks] == ["Likes tea", "Owns a boat"]
+
     def test_index_file_populates_chunks(self, stub_index, notes_dir):
         path = notes_dir / "boiler.md"
         path.write_text(
@@ -250,7 +256,7 @@ class TestWriteHook:
         notes.write_note("Heating", "Vaillant ecoTEC heating")
         notes.write_note("Shopping", "milk bread eggs")
         # Loosen threshold for the stub encoder's smaller similarity range
-        monkeypatch.setattr(notes, "SEMANTIC_MIN_SCORE", 0.0)
+        monkeypatch.setattr("tools._config.config", {"proactive": {"min_relevance": 0.01}})
         # search_notes is now the hybrid entry point (search_notes_semantic is
         # just an alias); the semantic pass runs through the stub index.
         result = notes.search_notes("Vaillant ecoTEC heating")

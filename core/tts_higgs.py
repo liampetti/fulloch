@@ -149,11 +149,16 @@ def set_speed(speed) -> None:
 def force_cancel_playback(sink: Optional["queue.Queue"] = None) -> None:
     global _worker
     if sink is not None:
-        while True:
-            try:
-                sink.get_nowait()
-            except queue.Empty:
-                break
+        # A BroadcastSink only implements `put`: there is no producer-side
+        # queue to drain, and its "cancel" marker fans out to every
+        # satellite queue instead.
+        get = getattr(sink, "get_nowait", None)
+        if get is not None:
+            while True:
+                try:
+                    get()
+                except queue.Empty:
+                    break
         sink.put(("cancel",))
     # The native TCP protocol has no request-cancel frame. Terminating this
     # isolated process bounds a cancelled generation; the next request starts a

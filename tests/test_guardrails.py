@@ -67,9 +67,10 @@ def test_unregistered_tool_is_blocked_before_any_dispatch(turn, monkeypatch):
 
     result = turn.loop.run("Launch the missiles")
 
-    # The canned fallback, plus the unfinished plan suffix.
+    # The canned fallback alone — the fabricated tool name is diagnostic
+    # detail for the trace and telemetry below, never a suffix on the reply.
     assert result.startswith("Tool unavailable.")
-    assert "launch missiles" in result
+    assert "Not completed" not in result
     turn.save.assert_not_called()
     kinds = _kinds(events)
     assert "tool_dispatch" not in kinds

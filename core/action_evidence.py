@@ -56,6 +56,137 @@ def without_execution_claims(text: str) -> str:
                     if sentence and not claims_execution(sentence))
 
 
+# A claim that the assistant stored something in long-term memory — a saved
+# fact, a note, a standing instruction. Only true when a note-write actually
+# executed this turn; otherwise it is a fabrication to withhold, like any
+# device claim (seen live: "Noted. Going forward…" after remember_fact was
+# withheld, with nothing saved).
+_MEMORY_PAST = (
+    r"noted|remembered|memori[sz]ed|logged|recorded|jotted|stored|saved|written|wrote"
+)
+# The saved/written path skips an attributive "saved note" (a note that already
+# existed, e.g. "The web and saved note agree on the news") — that noun must not
+# sit directly after the verb. Object/preposition phrasings ("saved that to
+# memory", "written to your journal") still match.
+_MEMORY_SAVE_CLAIM = re.compile(
+    rf"\b(?:I|we)\s*(?:(?:have|'ve|’ve)\s+)?(?:just\s+|already\s+)?(?:{_MEMORY_PAST})\b"
+    r"|\b(?:made|taken)\s+(?:a|the)\s+note\b"
+    r"|\b(?:saved|written)\b(?!\s+(?:memor\w+|note\w*|journal|diary|log)\b)"
+    r"[^.!?]{0,40}\b(?:memor\w+|note\w*|journal|diary|log)\b"
+    r"|\b(?:memor\w+|note\w*|journal|diary)\b[^.!?]{0,40}\b(?:saved|written)\b",
+    re.I,
+)
+# User instructions that ask for something to persist. A bare acknowledgement
+# is only a false claim when the user actually asked for something to be
+# remembered; a future-memory promise is always a claim (see below).
+_STANDING_DIRECTIVE = re.compile(
+    r"\b(?:remember|save|keep in mind|jot|store|from now on|going forward|in the future|"
+    r"henceforth|next time|every time|whenever|always|make sure|don['’]?t forget)\b",
+    re.I,
+)
+# A promise of future memory persistence — "I'll remember Bo", "I'll keep
+# that in mind", "I'll make a note of it". The assistant's long-term memory
+# is exactly the writes recorded this turn, so such a promise fabricates an
+# action unless the write happens now, whether or not the user asked to
+# remember (seen live: "I'll remember Bo as well." was delivered with
+# nothing saved — the user believed the dog was remembered). Precision:
+# "keep" counts only with "in mind" ("I'll keep it simple" is not a claim),
+# and save/store/record/log need an object so "I'll save you the trip"
+# stays clean.
+_MEMORY_PERSISTENCE_PROMISE = re.compile(
+    r"\b(?:I|we)\s*(?:'ll| will| shall)\s+"
+    r"(?:remember|memori[sz]e|make a note|note|jot"
+    r"|(?:save|store|record|log)\s+(?:that|this|it|them|those|these|my|your|their|his|her|the|a|an|all|some|what)"
+    r"|keep\s+(?:that|this|it|them|those|these|my|your|their|his|her|all)(?:\s+\w+){0,2}\s+in\s+mind)\b",
+    re.I,
+)
+# A behavioural commitment ("from now on I'll …") — not an action the turn's
+# writes could ground, so it only counts as a false claim under a standing
+# instruction, where the model otherwise papers over the un-recorded
+# directive with chatter.
+_BEHAVIORAL_PROMISE = re.compile(
+    r"\b(?:from now on|going forward|henceforth|next time)[,.]?\s*(?:I|we)\s*(?:'ll| will)\b",
+    re.I,
+)
+# The user asked for something to be recorded — "remember Bo", "note who's
+# who", "save that". Unlike "remember to …" (a behavioural/reminder request
+# that needs no write), a persistence request is only fulfilled by an actual
+# write this turn, so when nothing was saved every acknowledgement of
+# receipt is an unfulfilled claim (seen live: "also remember i have a dog
+# named bo, a dalmatian" answered with the prose "Got it — Bo the
+# dalmatian, noted.", no JSON action, nothing written).
+_PERSISTENCE_REQUEST = re.compile(
+    r"\b(?:remember|save|note|jot|keep in mind|write down)\s+(?:that\s+)?(?!to\b)\S",
+    re.I,
+)
+# Acknowledgement-of-receipt or persistence-acknowledged wording. Past forms
+# and fixed phrases only: offers ("Want me to remember Bo?") and honest
+# capability statements ("I can't save that") use bare infinitives and stay
+# clean without extra logic.
+_ACKNOWLEDGMENT = re.compile(
+    r"\b(?:noted|noting|remembered|memori[sz]ed|saved|recorded|logged|jotted|stored|"
+    r"written\s+down|got(?:cha)?\s+(?:it|that)|will\s+do|all\s+set|"
+    r"consider(?:ed)?\s+it\s+done)\b",
+    re.I,
+)
+# Honest negation discloses the absence of a write rather than claiming one.
+_HONEST_NEGATION = re.compile(
+    r"\b(?:haven['\u2019]?t|hasn['\u2019]?t|hadn['\u2019]?t|can['\u2019]?t|couldn['\u2019]?t|won['\u2019]?t|"
+    r"don['\u2019]?t|doesn['\u2019]?t|didn['\u2019]?t|isn['\u2019]?t|aren['\u2019]?t|wasn['\u2019]?t|am\s+not|never)\b",
+    re.I,
+)
+_BARE_NOTED_ACK = re.compile(
+    r"^\s*(?:(?:got it|okay|ok|alright|sure|right)[,.]\s*)?noted[.!]*\s*$", re.I,
+)
+
+
+def claims_future_memory_promise(reply: str) -> bool:
+    """Whether a draft promises memory that only this turn's recorded writes
+    can fulfil. Always a claim: the assistant has no memory beyond those
+    writes, so "I'll remember Bo" with nothing recorded fabricates the
+    action whether or not the user asked to remember."""
+    return bool(_MEMORY_PERSISTENCE_PROMISE.search((reply or "").strip()))
+
+
+def claims_unrecorded_memory_save(reply: str, *, prompt: str = "") -> bool:
+    """Whether a draft claims long-term memory was written without a recorded write.
+
+    First-person completion claims and future-memory promises always count.
+    Under an explicit persistence request ("remember Bo"), an acknowledgement
+    of receipt counts too — nothing was written, so it cannot have happened.
+    Bare acknowledgements and behavioural commitments only count when the
+    user's instruction actually asked for something to be remembered.
+    """
+    text = (reply or "").strip()
+    if not text:
+        return False
+    if _MEMORY_SAVE_CLAIM.search(text) or claims_future_memory_promise(text):
+        return True
+    if not prompt:
+        return False
+    if (_PERSISTENCE_REQUEST.search(prompt) and _ACKNOWLEDGMENT.search(text)
+            and not _HONEST_NEGATION.search(text)):
+        return True
+    if not _STANDING_DIRECTIVE.search(prompt):
+        return False
+    return bool(_BARE_NOTED_ACK.match(text) or _BEHAVIORAL_PROMISE.search(text))
+
+
+def strip_unwritten_memory_claims(text: str, *, prompt: str = "") -> str:
+    """Drop sentences claiming memory was saved or will be saved, keeping the
+    rest verbatim. Last line of defence on delivery paths the one-round
+    repair does not cover (e.g. a composed answer bundled with an unrelated
+    operation's results). May return an empty string when the reply was
+    nothing but the claim; the caller decides the fallback."""
+    text = (text or "").strip()
+    if not claims_unrecorded_memory_save(text, prompt=prompt):
+        return text
+    return " ".join(
+        sentence for sentence in re.split(r"(?<=[.!?])\s+", text)
+        if sentence and not claims_unrecorded_memory_save(sentence, prompt=prompt)
+    ).strip()
+
+
 FALLBACK = "I couldn't confirm that the requested action was completed."
 REPAIR = ACTION_EXECUTION_REPAIR_PROMPT
 

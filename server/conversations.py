@@ -18,6 +18,34 @@ from . import learning_progress
 
 NEW_CHAT_TITLE = "New chat"
 
+# One ConversationStore per person in household mode (keyed by user id);
+# the legacy shared store keeps key None. Stores are created lazily and
+# reused so each person's active-chat state, search index, lessons and
+# titles live in their own database file.
+_STORES: dict = {}
+_STORES_LOCK = threading.Lock()
+
+
+def store_for(key, path):
+    """Return the cached ConversationStore for one owner key.
+
+    ``key`` is a user id (household) or None (the shared single-user store).
+    ``path`` is the database file for that owner; it is only consulted on
+    first use, then the store is reused for the process lifetime.
+    """
+    with _STORES_LOCK:
+        store = _STORES.get(key)
+        if store is None:
+            store = ConversationStore(path)
+            _STORES[key] = store
+        return store
+
+
+def reset_stores() -> None:
+    """Drop the registry (test isolation helper)."""
+    with _STORES_LOCK:
+        _STORES.clear()
+
 
 def _chunks(events):
     text = "\n".join(

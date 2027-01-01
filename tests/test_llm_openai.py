@@ -425,6 +425,28 @@ def test_max_tokens_thinking_uses_roomier_ceiling():
     assert comp.last_kwargs["max_tokens"] == llm_openai.REMOTE_THINK_MAX_TOKENS
 
 
+def test_capable_tier_uses_its_own_ceilings():
+    # A declared capable tier (the cascade mirrors `_fulloch_capability` from
+    # config) gets roomier caps than the compact 9B-sized defaults — never
+    # inferred from the model name.
+    c, comp = _make_client(lambda k: iter([_chunk("x")]))
+    c._fulloch_capability = "capable"
+    c.generate(user_prompt="hi", max_new_tokens=10240)
+    assert comp.last_kwargs["max_tokens"] == llm_openai.REMOTE_REPLY_MAX_TOKENS_CAPABLE
+    c.generate(user_prompt="ponder", thinking_mode=True, max_new_tokens=32768)
+    assert comp.last_kwargs["max_tokens"] == llm_openai.REMOTE_THINK_MAX_TOKENS_CAPABLE
+    # Smaller caller requests are still honoured.
+    c.generate(user_prompt="hi", max_new_tokens=256)
+    assert comp.last_kwargs["max_tokens"] == 256
+
+
+def test_compact_capability_label_keeps_the_defaults():
+    c, comp = _make_client(lambda k: iter([_chunk("x")]))
+    c._fulloch_capability = "compact"
+    c.generate(user_prompt="hi", max_new_tokens=10240)
+    assert comp.last_kwargs["max_tokens"] == llm_openai.REMOTE_REPLY_MAX_TOKENS
+
+
 def test_smaller_caller_request_is_honoured():
     # The 256-token web summariser must stay 256, not be bumped to the ceiling.
     c, comp = _make_client(lambda k: iter([_chunk("x")]))

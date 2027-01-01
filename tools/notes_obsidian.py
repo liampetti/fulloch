@@ -13,6 +13,14 @@ def set_command_queue(commands: queue.Queue | None) -> None:
 
 def send_command(command: dict) -> bool:
     """Send an active-editor operation without blocking the caller."""
+    from server.household import household_enabled
+
+    if household_enabled():
+        # The Obsidian bridge is one shared editor with no notion of who is
+        # connected; household mode keeps unscoped editor commands (opening a
+        # private note, inserting at someone's cursor) out of it until the
+        # bridge can carry ownership.
+        return False
     commands = _command_queue
     if commands is None:
         return False

@@ -1,12 +1,12 @@
 """Public Home Assistant tools and dashboard/reminder interfaces.
 
 Implementation modules depend only on ha_client, the sole owner of HA
-configuration, HTTP access, caches, lazy loading and deny-list state. Spotify
-also uses that client; only media's optional Connect fallback imports Spotify
-(locally). Importing this entry point registers configured tools without I/O.
+configuration, HTTP access, caches, lazy loading and deny-list state.
+Importing this entry point registers configured tools without I/O.
 """
 
 # The reminder poller also consumes these two configuration interfaces.
+from . import music_assistant as music_assistant
 from .ha_calendar import (
     _reminder_calendar_entity as _reminder_calendar_entity,
 )

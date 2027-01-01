@@ -25,7 +25,10 @@ def browser():
 def page(browser):
     page = browser.new_page()
     html = (ROOT / "index.html").read_text()
-    dialog = html[html.index('<dialog id="sat-setup"') : html.index("</dialog>") + 9]
+    # The sat-setup dialog is not first in the document, so search for its
+    # own closing tag — a document-wide index() grabs an earlier dialog's.
+    start = html.index('<dialog id="sat-setup"')
+    dialog = html[start : html.index("</dialog>", start) + len("</dialog>")]
 
     def handle(route):
         if route.request.url.endswith("/satellite-setup.js"):

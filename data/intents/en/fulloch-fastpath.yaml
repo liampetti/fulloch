@@ -19,6 +19,7 @@ routes:
   - {extractor: cover, operation: cover, fallback_only: true}
   - {extractor: turn_onoff, operation: turn_onoff, fallback_only: true}
   - {extractor: toggle, operation: toggle, fallback_only: true}
+  - {extractor: music, operation: music}
   - {extractor: play, operation: play}
   - {extractor: satellite_message, operation: satellite_message}
   - {extractor: stop, operation: pause}
@@ -32,6 +33,11 @@ routes:
   - {extractor: list_timers, operation: timer_status}
   - {extractor: deep_think, operation: deep_think}
 patterns:
+  music_status: '^\s*(?:what(?:''s| is) (?:playing(?: now)?|on (?:the )?queue|up next)|show (?:the |my )?(?:music )?queue)(?: (?:in|on) (?:the )?(.+?))?[?.!]*\s*$'
+  music_transport: '^\s*(?:please )?(pause|stop|resume|skip|previous)(?: (?:the )?(?:music|playback|song|track))? (?:(?:in|on) (?:the )?(.+?)|(everywhere))[?.!]*\s*$'
+  music_queue: '^\s*(?:please )?(?:add (.+?) to (?:the |my )?(?:music )?queue|play (.+?) next)(?: (?:in|on) (?:the )?(.+?))?[?.!]*\s*$'
+  music_transfer: '^\s*(?:please )?(?:move|transfer) (?:the |my )?(?:music|playback|queue)(?: from (.+?))? to (.+?)[?.!]*\s*$'
+  music_announce: '^\s*(?:please )?(?:announce|broadcast) (?:on|to) (?:the )?(.+?) (?:music )?speakers? (?:that|saying) (.+?)\s*$'
   play: '^\s*(?:please\s+|can\s+you\s+|could\s+you\s+|would\s+you\s+|will\s+you\s+|i\s+want\s+you\s+to\s+|i\s+want\s+to\s+|i\s+wanna\s+|go\s+ahead\s+and\s+)*play\s+(.+)$'
   shuffle_playlist: '^\s*(?:(?:please|can you|could you|would you|will you)\s+)*shuffle\s+(.+?\s+playlist(?:\s+(?:(?:in|on)\s+.+?|everywhere))?)(?:\s+please)?\s*[.!?]*\s*$'
   stop: '^\s*(?:(?:please|just|okay)\s+)*(?:stop|pause|halt)\b(?:\s+(?:the\s+)?(?:music|song|playback))?(?:\s+(?:then|now|please))?\s*[.!?]*\s*$'

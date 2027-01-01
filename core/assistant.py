@@ -35,19 +35,19 @@ from utils.prompts import (
     get_web_summary_system_prompt,
 )
 
-from . import deep_think, thinking_reports, turn_history
+from . import deep_think, learning, thinking_reports, turn_history
 from .agent_loop import (
     _PROMPT_STRIP_CHARS,
     AgentLoop,
 )
-from .audio import AudioCapture
+from .audio import SAMPLE_RATE, AudioCapture
 from .backends import ASR, LLM, TTS, get_loader, get_module, resolve_models
-from .background_jobs import BackgroundJob, BackgroundJobManager
+from .background_jobs import BackgroundJob, BackgroundJobManager, JobStatus
 from .breeze_controls import apply_delivery as apply_breeze_delivery
 from .breeze_controls import extract_delivery_request as extract_breeze_delivery_request
 from .chat_attachments import ChatImage, ImageTurnBusy
 from .higgs_controls import apply_delivery, extract_delivery_request
-from .idle_summaries import IdleSummaryQueue
+from .idle_summaries import IdleSummaryQueue, validate_summary
 from .model_cascade import ModelCascade, Tier
 from .query_firewall import FILLER_TOKENS, RepeatGate, has_request_signal, screen_query
 from .research_task import (
@@ -295,6 +295,11 @@ from utils.phrases import (  # noqa: E402
 # (unlike the JSON agent call, where a cap could break parsing). The local path
 # was unaffected only because its grammar stops generation almost immediately.
 SUMMARY_MAX_NEW_TOKENS = 256
+# Medical/health summaries run with thinking enabled (see
+# `current_medical_lookup`), so the budget also covers the reasoning tokens.
+# Measured live: reasoning+answer fits comfortably under this for the DSM
+# source-authority check; the remote reply ceiling (>=1024) honours it.
+SUMMARY_MAX_NEW_TOKENS_MEDICAL = 1024
 
 # Time window after a barge-in cancel during which incoming ASR results
 # are discarded. ASR inference is ~200ms on this GPU, so 500ms reliably
@@ -311,6 +316,19 @@ REMOTE_LLM_RETRY_COOLDOWN_S = 30.0
 # brief chance to finish before sending only the latest request to the agent.
 CONVERSATION_TURN_SETTLE_S = 0.75
 DEFAULT_MAX_VOICE_SATELLITES = 6
+
+# --- Household speaker recognition (Phase 5) ---------------------------------
+# A shared-microphone turn only reaches the speaker model when the satellite's
+# "Recognise speakers" switch is on and the utterance is not a deterministic
+# fast-path command. The PCM snapshot is bounded on both ends: shorter than
+# the minimum there is nothing reliable to embed, longer than the maximum the
+# embedding cost stops paying off (enrolment clips cap at the same 12s).
+SPEAKER_PCM_MIN_SECONDS = 1.5
+SPEAKER_PCM_MAX_SECONDS = 12.0
+# Recognition runs beside the turn, never ahead of it: the worker waits at
+# most this long for the match, then answers as a guest and drops the late
+# result. The first use loads the model, hence the generous bound.
+SPEAKER_IDENTIFY_TIMEOUT_S = 5.0
 
 # A bare wakeword (no command following) is the shape the ASR decoder most
 # readily fabricates from voiced non-speech: the `asr_context_hint` prompt primes
@@ -527,16 +545,36 @@ class Assistant:
         # JSON; tool content is the tool's return string).
         self._history: list = []
         self._satellite_histories: dict[str, list] = {}
+        # Household mode keeps one bucket per profile (plus a guest bucket)
+        # so two people's dashboard text, satellite voice context, Laya
+        # follow-ups and restore markers never share a list. Empty while
+        # household mode is off, leaving single-user behaviour untouched.
+        self._owner_histories: dict[str, list] = {}
+        self._owner_satellite_histories: dict[str, dict[str, list]] = {}
+        self._owner_restored_voice_context: dict[str, dict] = {}
         self._backend_status_events: dict[str, dict] = {}
         self._idle_summary_queue = IdleSummaryQueue()
         self.idle_summaries_enabled = os.getenv("FULLOCH_IDLE_SUMMARIES", "").casefold() in {"1", "true", "yes"}
+        # In-turn history compression (smartness plan item 7) defaults to on:
+        # when trimming would silently drop conversation prose, one
+        # summarising pass replaces the block, and every failure — disabled
+        # model, bad payload, exception — falls back to plain shedding. Opt
+        # out with FULLOCH_HISTORY_COMPRESSION=0. The idle-summary queue
+        # above keeps its own opt-in flag; the two are independent.
+        self.history_compression_enabled = (
+            os.getenv("FULLOCH_HISTORY_COMPRESSION", "1").casefold()
+            not in {"0", "false", "no", "off"}
+        )
         # Laya is not a conversational model. Keep only the last confirmed
         # operation as bounded context for a pronoun follow-up after a regex miss.
-        self._laya_context: Optional[dict] = None
+        # Keyed by household bucket ("" = guest/shared); `_laya_context` is a
+        # property that resolves it against the bound identity.
+        self._laya_contexts: dict[str, Optional[dict]] = {"": None}
         # Completed background reports stay outside compacted history as durable
         # references. Follow-up answers re-read the saved report rather than
         # asking the conversational model to reconstruct its findings.
         self._completed_thinking_reports: dict[str, dict[str, object]] = {}
+        self._private_report_entries: dict[tuple[str, str], dict[str, object]] = {}
 
         # Reminder poll deduplication — keyed on (summary, YYYY-MM-DD).
         # Value is the monotonic time after which the entry expires (2 hours),
@@ -616,6 +654,7 @@ class Assistant:
         # callers acquire this. Voice barge-in cancels mid-stream so the lock releases
         # quickly even while a text turn waits behind it.
         self._turn_lock = threading.Lock()
+        self._proactive_start_lock = threading.Lock()
         # Exclusive ownership of "whose turn is it" across every satellite
         # and the dashboard's "dashboard-text" pseudo-satellite — spans the
         # whole turn (dispatch decision through TTS), not just the SLM call
@@ -1024,6 +1063,8 @@ class Assistant:
         if self.lifecycle is not None:
             self.lifecycle.set("READY")
         self._start_reminder_poll()
+        self._start_proactive_engine()
+        self._start_announcements()
         try:
             from tools.time_tools import set_speak_callback
 
@@ -1063,10 +1104,26 @@ class Assistant:
                     self.laya_enabled = True
                     tier.client = self.laya_router
                 elif backend == "openai":
-                    from .llm_openai import load_openai
+                    from .llm_openai import (
+                        CAPABLE_DEFAULT_GENERATION_TIMEOUT,
+                        CAPABLE_DEFAULT_READ_TIMEOUT,
+                        DEFAULT_GENERATION_TIMEOUT,
+                        DEFAULT_READ_TIMEOUT,
+                        load_openai,
+                    )
 
                     grammar, remote = load_openai(model=cfg["model"], endpoint_id=cfg.get("id"), **cfg["opts"])
                     remote.context_tokens = int(cfg.get("n_context") or 12288)
+                    if tier.capability == "capable":
+                        # A capable tier fronts a larger model that thinks
+                        # longer than the compact defaults assume. Config-pinned
+                        # timeouts always win; the wider defaults replace the
+                        # 9B-sized ones only when nothing was set.
+                        if "read_timeout" not in cfg["opts"] and remote._read_timeout == DEFAULT_READ_TIMEOUT:
+                            remote._read_timeout = CAPABLE_DEFAULT_READ_TIMEOUT
+                        if ("generation_timeout" not in cfg["opts"]
+                                and remote._generation_timeout == DEFAULT_GENERATION_TIMEOUT):
+                            remote._generation_timeout = CAPABLE_DEFAULT_GENERATION_TIMEOUT
                     tier.client = remote
                 else:
                     opts = dict(cfg["opts"])
@@ -1100,6 +1157,22 @@ class Assistant:
     def active_model(self):
         cascade = getattr(self, "model_cascade", None)
         return cascade.active if cascade is not None else getattr(self, "slm_model", None)
+
+    def _research_model(self, *, local_only: bool = False):
+        """Serving model for research work: a declared capable tier when ready.
+
+        Foreground turns express the same preference through the cascade's
+        `prefer` hint; background reporters pick their client up front.
+        `local_only` keeps proactive-origin reports on a local model until
+        `proactive.allow_remote_model` opts in (item 5 of the smartness plan).
+        Single-tier installs see no change: capable_active is None.
+        """
+        cascade = getattr(self, "model_cascade", None)
+        if cascade is not None and not local_only:
+            capable = cascade.capable_active
+            if capable is not None:
+                return capable
+        return self.active_model
 
     def _set_loading_detail(self, domain: str, cfg: dict) -> None:
         """Expose the current model and a conservative load estimate to the UI."""
@@ -1373,6 +1446,49 @@ class Assistant:
         t = threading.Thread(target=self._reminder_poll_loop, daemon=True)
         t.start()
 
+    def _start_proactive_engine(self) -> None:
+        """Start local investigations for configured HA installations unless disabled."""
+        from tools._config import config as _cfg
+
+        if "home_assistant" not in _cfg:
+            return
+        try:
+            from tools import ha_client
+
+            from .proactive import ProactiveEngine, investigations_enabled
+
+            if not ha_client.HA_TOKEN or not investigations_enabled(_cfg):
+                return
+            # A dashboard HA login can coincide with the end of startup.
+            with self._proactive_start_lock:
+                if getattr(self, "_proactive_engine", None) is not None:
+                    return
+                engine = ProactiveEngine(self)
+                engine.start()
+                self._proactive_engine = engine
+            logger.info("Proactive investigation engine started")
+        except Exception:
+            logger.exception("Could not start the proactive engine")
+
+    def _start_announcements(self) -> None:
+        """Start the randomised voice check-in daemon for unread cards.
+
+        Unlike the investigation engine this needs no Home Assistant — cards
+        can arrive from Deep Think reports alone. The daemon always starts
+        (a wake-up every five minutes is free) and re-checks every gate —
+        cap, window, unread cards, busyness — on each tick against the live
+        config snapshot, so ``announce_max`` and ``announce_window`` changes
+        hot-apply instead of requiring a restart.
+        """
+        try:
+            from .announcements import AnnouncementScheduler
+
+            self._announcement_scheduler = AnnouncementScheduler(self)
+            self._announcement_scheduler.start()
+            logger.info("Notification announcement scheduler started")
+        except Exception:
+            logger.exception("Could not start the announcement scheduler")
+
     def _maybe_reset_session(self, satellite_id: str | None = None) -> bool:
         """Return whether the originating conversation expired while idle."""
         satellite_id = satellite_id or _current_satellite_id.get() or "dashboard-text"
@@ -1412,6 +1528,56 @@ class Assistant:
             "result": result[:240],
         }
 
+    def _owner_key(self) -> str:
+        """Household bucket for the current context: '' for guest/shared turns,
+        the profile id for identified ones. Only consulted when household mode
+        is on; callers resolve the flag first via `_history_scope`."""
+        from .satellite_context import current_user_identity
+
+        identity = current_user_identity.get()
+        return identity.user_id if identity is not None else ""
+
+    def _history_scope(self) -> str | None:
+        """The active history bucket key, or None when household mode is off.
+
+        None means the legacy shared lists (`_history`, `_satellite_histories`,
+        `_laya_contexts[""]`) are the only storage — single-user behaviour is
+        byte-for-byte unchanged.
+        """
+        from server.household import household_enabled
+
+        return self._owner_key() if household_enabled() else None
+
+    @property
+    def _laya_context(self) -> Optional[dict]:
+        """Last confirmed operation, scoped to the bound household identity."""
+        scope = self._history_scope()
+        return self._laya_contexts.get("" if scope is None else scope)
+
+    @_laya_context.setter
+    def _laya_context(self, value: Optional[dict]) -> None:
+        scope = self._history_scope()
+        self._laya_contexts["" if scope is None else scope] = value
+
+    @property
+    def _restored_voice_context(self) -> dict:
+        """Per-satellite restore markers, scoped like the histories they gate."""
+        scope = self._history_scope()
+        if scope is None:
+            restored = getattr(self, "_shared_restored_voice_context", None)
+            if restored is None:
+                self._shared_restored_voice_context = restored = {}
+            return restored
+        return self._owner_restored_voice_context.setdefault(scope, {})
+
+    @_restored_voice_context.setter
+    def _restored_voice_context(self, value: dict) -> None:
+        scope = self._history_scope()
+        if scope is None:
+            self._shared_restored_voice_context = value
+        else:
+            self._owner_restored_voice_context[scope] = value
+
     def _history_for(self, session: Optional[SatelliteSession]) -> list:
         """Return the history for one satellite, or dashboard text by default."""
         satellite_id = session.id if session is not None else (
@@ -1420,12 +1586,54 @@ class Assistant:
         return self._history_for_id(satellite_id)
 
     def _history_for_id(self, satellite_id: str | None) -> list:
+        scope = self._history_scope()
         if not satellite_id or satellite_id == "dashboard-text":
+            if scope is not None:
+                return self._owner_histories.setdefault(scope, [])
             return self._history
+        if scope is not None:
+            return self._owner_satellite_histories.setdefault(scope, {}).setdefault(satellite_id, [])
         histories = getattr(self, "_satellite_histories", None)
         if histories is None:
             self._satellite_histories = histories = {}
         return histories.setdefault(satellite_id, [])
+
+    def dashboard_history(self) -> list:
+        """Dashboard-text history for the bound identity, or the shared list.
+
+        Conversation snapshots (routes_chat `assistant_context`) use this so
+        each person's saved context round-trips through their own bucket.
+        """
+        scope = self._history_scope()
+        if scope is None:
+            return self._history
+        return self._owner_histories.setdefault(scope, [])
+
+    def satellite_histories(self) -> dict:
+        """Per-satellite histories for the bound identity, or the shared dict."""
+        scope = self._history_scope()
+        if scope is None:
+            histories = getattr(self, "_satellite_histories", None)
+            if histories is None:
+                self._satellite_histories = histories = {}
+            return histories
+        return self._owner_satellite_histories.setdefault(scope, {})
+
+    def clear_owner_voice_context(self) -> None:
+        """Drop the bound identity's voice context; guest/shared when unscoped."""
+        scope = self._history_scope()
+        if scope is None:
+            histories = getattr(self, "_satellite_histories", None)
+            if isinstance(histories, dict):
+                histories.clear()
+            restored = getattr(self, "_shared_restored_voice_context", None)
+            if isinstance(restored, dict):
+                restored.clear()
+            self._laya_context = None
+            return
+        self._owner_satellite_histories.pop(scope, None)
+        self._owner_restored_voice_context.pop(scope, None)
+        self._laya_context = None
 
     def _current_chat_id(self) -> str | None:
         return getattr(self, "_chat_id_provider", lambda: None)()
@@ -1525,6 +1733,7 @@ class Assistant:
                 context_tokens=context_tokens,
                 output_reserve=output_reserve,
                 allow_estimated_overflow=True,
+                compress=getattr(self, "_compress_history_block", None),
             )
         stats = kwargs.get("stats")
         record_components = getattr(stats, "record_prompt_components", None)
@@ -1542,6 +1751,39 @@ class Assistant:
             background_active=thinking_jobs is not None and thinking_jobs.active() is not None,
             **kwargs,
         )
+
+    def _compress_history_block(self, messages: list) -> str | None:
+        """Summarise the history block that trimming would otherwise drop.
+
+        Reuses the idle-summary machinery — the same prompt and the same
+        bounded ``validate_summary`` contract — so an in-turn compression
+        carries the same navigation structure as idle compaction and the
+        original evidence stays authoritative in the log. Returns None
+        whenever summarising is disabled or unusable; ``fit_prompt_history``
+        then falls back to plain shedding, so a turn never waits on a summary
+        it cannot use.
+        """
+        if not getattr(self, "history_compression_enabled", False):
+            return None
+        model = self.active_model
+        context_tokens = getattr(model, "context_tokens", 0)
+        if not isinstance(context_tokens, int) or context_tokens < 1024:
+            return None
+        snapshot = json.dumps(messages, ensure_ascii=True, separators=(",", ":"))
+        response = generate_slm(
+            model,
+            user_prompt=snapshot,
+            system_prompt=get_idle_conversation_summary_prompt(),
+            max_new_tokens=256,
+        )
+        try:
+            summary = json.loads(response)
+        except (TypeError, ValueError):
+            return None
+        validated = validate_summary(summary, set())
+        if validated is None:
+            return None
+        return get_conversation_summary_context(validated)
 
     def _queue_idle_history_summary(self, satellite_id: str | None = None) -> None:
         """Optionally compact old chat turns during a genuinely idle interval."""
@@ -1746,6 +1988,15 @@ class Assistant:
         self._dispatch_event(event)
 
     def _dispatch_event(self, event: dict) -> None:
+        # In household mode, tag events emitted under a resolved identity so
+        # unscoped consumers (the HA integration API) can exclude private
+        # turns. Un-tagged events belong to household/guest turns.
+        if "user_id" not in event:
+            from core.satellite_context import current_user_identity
+
+            identity = current_user_identity.get()
+            if identity is not None:
+                event["user_id"] = identity.user_id
         with self._turn_listeners_lock:
             listeners = list(self._turn_listeners)
         for cb in listeners:
@@ -1823,6 +2074,11 @@ class Assistant:
                 return self.thinking_jobs.status(prior_job.id) or {"id": prior_job.id}
         if not 1 <= len(task.strip()) <= deep_think.MAX_QUESTION_CHARS:
             raise RuntimeError(f"Use a research question of 1–{deep_think.MAX_QUESTION_CHARS} characters.")
+        # Queue under the resolved household identity (if any) so unscoped
+        # consumers can tell private jobs from household ones.
+        from core.satellite_context import current_user_identity
+
+        identity = current_user_identity.get()
         job_id = self.thinking_jobs.submit(
             task,
             origin_satellite_id=origin_satellite_id,
@@ -1830,6 +2086,7 @@ class Assistant:
             origin_turn_id=origin_turn_id,
             **({"origin_conversation_id": chat_id} if chat_id else {}),
             **({"task_record": task_record} if task_record is not None else {}),
+            owner_user_id=identity.user_id if identity is not None else "",
         )
         return self.thinking_jobs.status(job_id) or {"id": job_id}
 
@@ -1900,15 +2157,19 @@ class Assistant:
         return response("research_task_last_status", task=job.snapshot.task, status=label)
 
     def thinking_task_status(self, job_id: str) -> dict | None:
-        return self.thinking_jobs.status(job_id) if self.thinking_jobs is not None else None
+        if self.thinking_jobs is None or self.thinking_jobs.owner_of(job_id) != self._owner_key():
+            return None
+        return self.thinking_jobs.status(job_id)
 
     def cancel_thinking_task(self, job_id: str) -> bool:
-        return self.thinking_jobs.cancel(job_id) if self.thinking_jobs is not None else False
+        if self.thinking_jobs is None or self.thinking_jobs.owner_of(job_id) != self._owner_key():
+            return False
+        return self.thinking_jobs.cancel(job_id)
 
-    def active_thinking_task(self, conversation_id: str | None = None) -> dict | None:
+    def active_thinking_task(self, conversation_id: str | None = None, *, skip_private: bool = False) -> dict | None:
         if self.thinking_jobs is None:
             return None
-        return self.thinking_jobs.active(conversation_id) if conversation_id else self.thinking_jobs.active()
+        return self.thinking_jobs.active(conversation_id, owner_user_id="" if skip_private else self._owner_key())
 
     def consume_completed_thinking_report(self, satellite_id: str | None) -> str | None:
         """Deliver a voice summary first, then the complete report on request."""
@@ -1917,14 +2178,21 @@ class Assistant:
     def _completed_thinking_report_entry(
         self, satellite_id: str | None
     ) -> dict[str, object] | None:
+        owner = self._owner_key()
         if chat_id := current_conversation_id.get() or self._current_chat_id():
-            if entry := self._completed_thinking_reports.get(chat_id):
-                return entry
+            if not owner:
+                if entry := self._completed_thinking_reports.get(chat_id):
+                    return entry
             for job in self.thinking_jobs.jobs_for_thread(conversation_id=chat_id) if self.thinking_jobs else ():
                 if job.status.value == "READY" and job.note_id:
-                    return self._completed_thinking_reports.setdefault(chat_id, {
-                        "note_id": job.note_id, "task": job.snapshot.task, "summary_delivered": False,
-                    })
+                    entry = {"note_id": job.note_id, "task": job.snapshot.task, "summary_delivered": False}
+                    if owner:
+                        # Private entries must never participate in the shared
+                        # satellite reconnect fallback, even after a mode change.
+                        return self._private_report_entries.setdefault((owner, job.id), entry)
+                    return self._completed_thinking_reports.setdefault(chat_id, entry)
+            return None
+        if owner:
             return None
         return thinking_reports.completed_entry(
             satellite_id, self._completed_thinking_reports, self.satellites
@@ -1948,7 +2216,9 @@ class Assistant:
         if cascade is None:
             return answer(self.slm_model)
         try:
-            return cascade.generate(answer, stats=stats, cancel_check=cancel_check)
+            # Answering a report is research-shaped work: prefer a declared
+            # capable tier, then any ready one (failover unchanged).
+            return cascade.generate(answer, stats=stats, cancel_check=cancel_check, prefer="capable")
         except RemoteUnreachable:
             return None  # Continue through the normal basic-command path.
 
@@ -1958,19 +2228,35 @@ class Assistant:
         """Run the reporter against the assistant's configured model."""
         from tools import ha_client
 
+        from .proactive import ProactiveEngine, deep_think_is_local_only, remote_model_allowed
         from .report_grounding import is_home_request
 
         if saved := thinking_reports.read_report({"note_id": thinking_reports.report_note_id(job)}):
             return saved, ""
         if job.snapshot.origin_source == "conversation" and is_unresolved_task_reference(job.snapshot.task):
             raise deep_think.ReporterError("I need the research topic this refers to before I can continue.")
-        model = self.active_model
+        # Research work prefers a declared capable tier when one is ready;
+        # proactive-origin reports stay local until allow_remote_model opts in.
+        model = self._research_model(
+            local_only=job.snapshot.origin_source == "proactive" and not remote_model_allowed()
+        )
         if model is None:
             raise deep_think.ReporterError("No language model is available for Deep Think.")
+        if (
+            job.snapshot.origin_source == "proactive"
+            and not remote_model_allowed()
+            and ProactiveEngine._serving_model_is_remote(model)
+        ):
+            raise deep_think.ReporterError("Proactive reports require a local model.")
         reporter = deep_think.Reporter(
             model,
-            home_only=is_home_request(
-                job.snapshot.task, home_scopes=(*ha_client._AREA_MAP.values(), *ha_client._FLOOR_MAP.values()),
+            home_only=(
+                is_home_request(
+                    job.snapshot.task, home_scopes=(*ha_client._AREA_MAP.values(), *ha_client._FLOOR_MAP.values()),
+                )
+                # Investigative reports stay home-only when the user opted
+                # out of proactive web access (proactive.allow_web: false).
+                or deep_think_is_local_only(job)
             ),
             cancelled=cancelled,
             on_stage=lambda stage, progress: self.thinking_jobs.update_stage(job, stage, progress=progress),
@@ -2009,6 +2295,11 @@ class Assistant:
             )
         finally:
             current_conversation_id.reset(token)
+        # Learning loop (plan item 6): a completed report is a candidate
+        # playbook. Idle-gated, inbox-only and best-effort — the delivery
+        # above already happened and never depends on this proposal.
+        if job.status == JobStatus.READY:
+            learning.queue_report_proposal(self, job)
 
     def _record_thinking_history(
         self, message: dict, satellite_id: str | None = None, chat_id: str | None = None,
@@ -2237,6 +2528,8 @@ class Assistant:
         device_id: Optional[str] = None,
         browser_tab: str | None = None,
         learning_session: str | None = None,
+        recognise_speakers: bool = False,
+        profile_session_token: Optional[str] = None,
     ) -> "queue.Queue":
         """Start a satellite session (browser `/ws/satellite` or a
         `/ws/satellite-v2` client). Returns the audio chunk queue.
@@ -2286,6 +2579,8 @@ class Assistant:
             browser_tab=browser_tab,
             learning_session=learning_session,
             conversation_mode=bool(learning_session),
+            recognise_speakers=bool(recognise_speakers),
+            profile_session_token=profile_session_token,
         )
         # Check and register under one lock. Otherwise a satellite could pass
         # the ownership check just as another connection enables Conversation
@@ -2535,6 +2830,24 @@ class Assistant:
         elif session.learning_session:
             self.audio_capture.arm_follow_up(session, 3600)
         self._dispatch_event({"type": "satellites.changed"})
+        return True, ""
+
+    def set_satellite_recognise_speakers(self, satellite_id: str, enabled: bool) -> tuple[bool, str]:
+        """Toggle household speaker recognition for one connected satellite.
+
+        Off by default: the dashboard switch is the only way to opt a shared
+        microphone in. Enabling never retroactively recognises anyone — each
+        following utterance is matched independently, and a satellite with an
+        unlocked profile session never needs matching at all.
+        """
+        session = self.satellites.get(satellite_id)
+        if session is None or satellite_id == "dashboard-text":
+            return False, "Satellite is no longer connected."
+        session.recognise_speakers = bool(enabled)
+        self._dispatch_event({"type": "satellites.changed"})
+        logger.info(
+            "Speaker recognition %s for satellite %s", "enabled" if enabled else "disabled", satellite_id
+        )
         return True, ""
 
     def activate_satellite_listening(self, satellite_id: str) -> tuple[bool, str]:
@@ -2826,6 +3139,31 @@ class Assistant:
         }
         for ch in changes:
             path, value = ch["path"], ch["value"]
+            if path == "proactive.enabled":
+                # Gates the investigation daemon at startup; restart-only.
+                continue
+            if path.startswith("proactive."):
+                # The engine, the announcement scheduler and per-turn recall
+                # all re-read the shared tools._config snapshot on every
+                # tick/turn, so refreshing that dict is the hot-apply for
+                # every tuning field at once.
+                try:
+                    from tools import _config as tools_config
+
+                    block = tools_config.config.get("proactive")
+                    if not isinstance(block, dict):
+                        block = tools_config.config["proactive"] = {}
+                    key = path.split(".", 1)[1]
+                    if value is None:
+                        block.pop(key, None)
+                    else:
+                        block[key] = value
+                    if key == "investigate_min_hours" and (engine := getattr(self, "_proactive_engine", None)):
+                        engine.reschedule()
+                    applied.add(path)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Hot-apply of %s failed: %s", path, e)
+                continue
             if path not in self._HOT_CONFIG_PATHS:
                 continue
             try:
@@ -3223,10 +3561,22 @@ class Assistant:
         so the agent's next call sees a clean 2-4 sentence summary instead
         of kilobytes of HTML.
         """
+        from .satellite_context import current_medical_lookup
+
+        # A medical/health question gets the deliberate path: thinking mode so
+        # the snippets are weighed against clinical source authority (the
+        # untrusted-snippet rule alone let a phobia-list site's invented
+        # diagnosis through unchallenged), with the larger token budget that
+        # covers the reasoning tokens.
+        medical = current_medical_lookup.get()
+
         def summarise(model):
             return generate_slm(
                 model, user_prompt=payload, system_prompt=self.web_summary_prompt,
-                cancel_check=cancel_check, max_new_tokens=SUMMARY_MAX_NEW_TOKENS, stats=stats,
+                cancel_check=cancel_check,
+                max_new_tokens=(SUMMARY_MAX_NEW_TOKENS_MEDICAL if medical
+                                else SUMMARY_MAX_NEW_TOKENS),
+                thinking_mode=medical, stats=stats,
             )
 
         cascade = getattr(self, "model_cascade", None)
@@ -3307,6 +3657,7 @@ class Assistant:
         stt_seconds=None,
         endpoint_wait_seconds=None,
         endpoint_kind=None,
+        speaker_pcm=None,
     ) -> None:
         """Synchronous handle + speak, with mic muted during TTS playback."""
         sat = self.satellites.get(satellite_id)
@@ -3317,7 +3668,8 @@ class Assistant:
         if self._claim_voice_turn(sat, user_prompt):
             self._run_turn(
                 user_prompt, session, satellite_id, stt_seconds,
-                endpoint_wait_seconds, endpoint_kind, half_duplex=True,
+                endpoint_wait_seconds, endpoint_kind,
+                half_duplex=True, speaker_pcm=speaker_pcm,
             )
 
     def _claim_voice_turn(self, sat: SatelliteSession, prompt: str) -> bool:
@@ -3338,6 +3690,7 @@ class Assistant:
         stt_seconds=None,
         endpoint_wait_seconds=None,
         endpoint_kind=None,
+        speaker_pcm=None,
     ) -> None:
         """Start a barge-in turn on a worker thread."""
         sat = self.satellites.get(satellite_id)
@@ -3363,6 +3716,7 @@ class Assistant:
             sat.turn_thread = threading.Thread(
                 target=self._run_turn,
                 args=(user_prompt, session, satellite_id, stt_seconds, endpoint_wait_seconds, endpoint_kind),
+                kwargs={"speaker_pcm": speaker_pcm},
                 daemon=True,
             )
             sat.turn_thread.start()
@@ -3390,6 +3744,7 @@ class Assistant:
         stt_seconds=None,
         endpoint_wait_seconds=None,
         endpoint_kind=None,
+        speaker_pcm=None,
     ) -> None:
         """Dispatch only the latest conversation transcript after a short settle."""
         sat = self.satellites.get(satellite_id)
@@ -3412,6 +3767,11 @@ class Assistant:
                     stt_seconds=stt_seconds,
                     endpoint_wait_seconds=endpoint_wait_seconds,
                     endpoint_kind=endpoint_kind,
+                    # The PCM snapshot was taken on the dispatch thread before
+                    # the settle timer started — a replaced (superseded) queue
+                    # entry simply never dispatches, so its snapshot is GC'd
+                    # with the closure and the next utterance re-snapshots.
+                    speaker_pcm=speaker_pcm,
                 )
 
             timer = threading.Timer(CONVERSATION_TURN_SETTLE_S, dispatch)
@@ -3434,10 +3794,12 @@ class Assistant:
         endpoint_kind=None,
         *,
         half_duplex: bool = False,
+        speaker_pcm=None,
     ) -> None:
         """Handle the prompt and speak the reply while owning the voice turn."""
         sat = None
         chat_token = None
+        identity_token = None
         ack_thread = None
         playback_end = None
         mic_muted = False
@@ -3454,6 +3816,11 @@ class Assistant:
                 return
             self._turn_local.sink = _safe_sink(sat.tts_sink)
             self._turn_local.tts_active_event = sat.tts_active
+            # Household identity resolves BEFORE anything that could touch a
+            # personal store: chat pinning, session reset, the user-turn event
+            # and every later personal lookup. A voice match happens here at
+            # most once per turn — tool loops and retries reuse the binding.
+            identity_token = self._bind_voice_identity(sat, speaker_pcm)
             chat_token = self._bind_chat_turn()
             if self._maybe_reset_session(satellite_id):
                 self._emit_turn_event("context_reset", "", "voice", satellite_id=satellite_id)
@@ -3566,6 +3933,10 @@ class Assistant:
             logger.error(f"Turn error: {e}")
             self._note_runtime_error(e)
         finally:
+            if identity_token is not None:
+                from core.satellite_context import current_user_identity
+
+                current_user_identity.reset(identity_token)
             if chat_token is not None:
                 current_conversation_id.reset(chat_token)
             if sat is not None:
@@ -3686,6 +4057,8 @@ class Assistant:
 
     def shutdown(self) -> None:
         """Stop active work and owned native subprocesses before process exit."""
+        if engine := getattr(self, "_proactive_engine", None):
+            engine.stop()
         self.request_stop()
         tts_mod = getattr(self, "_tts_module", None)
         if tts_mod is not None and hasattr(tts_mod, "shutdown"):
@@ -3786,6 +4159,29 @@ class Assistant:
             allow_question_mark=language not in {"", "auto", "en", "eng", "english"},
         )
 
+    def _fastpath_catch(self, sat: SatelliteSession, user_prompt: str):
+        """Run the deterministic fast-path matcher on one prompt.
+
+        Side-effect free: returns the matcher's emission (a dict) or the
+        original string when nothing matched; dispatch happens elsewhere.
+        Shared by the provisional-commit gate, the conversation-mode gate,
+        the query firewall and the shared-mic recognition skip decision, so
+        every one of them sees the exact same verdict for the same utterance.
+        """
+        matcher = getattr(self, "_hassil_fastpath", None)
+        if matcher is not None:
+            from core.satellite_context import current_satellite_ha_area
+            from utils.intent_catch import catch_with_hassil
+
+            area_token = current_satellite_ha_area.set(sat.ha_area)
+            try:
+                return catch_with_hassil(user_prompt, matcher, voice=True,
+                                         context=sat.fastpath_light_context,
+                                         ha_area=sat.ha_area)
+            finally:
+                current_satellite_ha_area.reset(area_token)
+        return catchAll(user_prompt)
+
     def _catches_deterministic_command(self, sat: SatelliteSession, user_prompt: str) -> bool:
         """True when the regex/hassil fast-path resolves `user_prompt` to a command.
 
@@ -3800,24 +4196,162 @@ class Assistant:
         if not text:
             return False
         try:
-            matcher = getattr(self, "_hassil_fastpath", None)
-            if matcher is not None:
-                from core.satellite_context import current_satellite_ha_area
-                from utils.intent_catch import catch_with_hassil
-
-                area_token = current_satellite_ha_area.set(sat.ha_area)
-                try:
-                    caught = catch_with_hassil(text, matcher, voice=True,
-                                               context=sat.fastpath_light_context,
-                                               ha_area=sat.ha_area)
-                finally:
-                    current_satellite_ha_area.reset(area_token)
-            else:
-                caught = catchAll(text)
+            caught = self._fastpath_catch(sat, text)
         except Exception:  # noqa: BLE001 — a matcher failure must never crash routing
             logger.warning("Query firewall deterministic catch failed", exc_info=True)
             return False
         return isinstance(caught, dict)
+
+    # -- Phase 5: shared-microphone speaker recognition ------------------------
+
+    def _speaker_snapshot_for_dispatch(
+        self,
+        sat: SatelliteSession,
+        audio,
+        user_prompt: str,
+        *,
+        provisional: bool,
+        caught=None,
+    ) -> Optional[np.ndarray]:
+        """Bounded PCM copy for shared-microphone speaker recognition.
+
+        Taken on the dispatch thread, *before* the turn is queued: the shared
+        `_asr_audio` slot is overwritten by the next result, and
+        conversation-mode dispatch fires from a settle timer afterwards — the
+        worker must never fetch "latest audio". Live-ASR results carry their
+        own capture-time PCM (`.pcm`); plain ndarray buffers are copied.
+
+        Returns None — "do not recognise this turn" — when the satellite's
+        switch is off, the audio is missing or too short to embed reliably,
+        or the utterance is a deterministic fast-path command that executes
+        without any personal memory. Long clips are truncated to the
+        enrolment bound so the embedding cost stays fixed.
+        """
+        if not sat.recognise_speakers:
+            return None
+        if provisional:
+            # Only speculation-safe deterministic commands commit early, and
+            # those never touch a personal store.
+            return None
+        pcm = audio if isinstance(audio, np.ndarray) else getattr(audio, "pcm", None)
+        if not isinstance(pcm, np.ndarray) or pcm.size == 0:
+            return None
+        seconds = pcm.size / float(SAMPLE_RATE)
+        if seconds < SPEAKER_PCM_MIN_SECONDS:
+            return None
+        if seconds > SPEAKER_PCM_MAX_SECONDS:
+            pcm = pcm[: int(SPEAKER_PCM_MAX_SECONDS * SAMPLE_RATE)]
+        if caught is not None:
+            deterministic = isinstance(caught, dict)
+        else:
+            deterministic = self._catches_deterministic_command(sat, user_prompt)
+        if deterministic:
+            return None
+        return np.array(pcm, dtype=np.float32, copy=True, order="C")
+
+    def _bind_voice_identity(self, sat: SatelliteSession, speaker_pcm) -> Optional[object]:
+        """Bind this voice turn's household identity; return the reset token.
+
+        Resolution order (Phase 5 decision table):
+
+        1. A valid profile session captured at the WebSocket handshake wins —
+           a personal browser microphone never needs matching, so recognition
+           is skipped entirely and the session's own identity is bound.
+        2. Otherwise, when the satellite's "Recognise speakers" switch is on
+           and at least one profile consented, match the bounded PCM snapshot
+           exactly once. The embedding runs on a helper thread under a hard
+           wait bound (`SPEAKER_IDENTIFY_TIMEOUT_S`): a cold model import or
+           a scoring failure degrades to a guest turn, never a stalled one,
+           and a late result is dropped.
+        3. No match, nobody identifiable, household mode off → stay unbound,
+           i.e. the shared guest bucket with no personal memory.
+
+        Returns the `current_user_identity` token for the caller's finally
+        block, or None when nothing was bound.
+        """
+        from server.household import household_enabled, identity_for_session, identity_for_user
+
+        if not household_enabled():
+            return None
+
+        # 1. Personal browser satellite with an unlocked profile session.
+        if sat.profile_session_token:
+            session_identity = identity_for_session(sat.profile_session_token)
+            if session_identity is not None:
+                from core.satellite_context import current_user_identity
+
+                telemetry_event(
+                    "speaker_identity", satellite_id=sat.id, outcome="session",
+                    source=session_identity.source,
+                )
+                return current_user_identity.set(session_identity)
+
+        # 2. Shared-microphone recognition from the dispatch-time snapshot.
+        if speaker_pcm is None or not sat.recognise_speakers:
+            return None
+        from server.speaker_registry import get_registry
+
+        registry = get_registry()
+        if not registry.identifiable():
+            # No consented, enrolled reference: never import the model.
+            telemetry_event("speaker_identity", satellite_id=sat.id, outcome="no_enrolments")
+            return None
+        result: dict = {}
+        started = time.monotonic()
+
+        def _match() -> None:
+            try:
+                result["match"] = registry.identify(speaker_pcm)
+            except Exception as e:  # noqa: BLE001 — recognition must never fail a turn
+                result["error"] = e
+
+        worker = threading.Thread(target=_match, daemon=True, name="speaker-identify")
+        worker.start()
+        worker.join(SPEAKER_IDENTIFY_TIMEOUT_S)
+        latency_ms = round((time.monotonic() - started) * 1000, 1)
+        if worker.is_alive():
+            # Late result: the turn answers as a guest and the helper thread
+            # (daemonic, holding no turn state) is left to finish and be GC'd.
+            telemetry_event(
+                "speaker_identity", satellite_id=sat.id, outcome="timeout",
+                latency_ms=latency_ms,
+            )
+            return None
+        match = result.get("match")
+        if match is None:
+            telemetry_event(
+                "speaker_identity", satellite_id=sat.id,
+                outcome="error" if "error" in result else "guest",
+                latency_ms=latency_ms,
+            )
+            return None
+        user_id, score = match
+        identity = identity_for_user(user_id, source="voice")
+        if identity is None:
+            # Matched profile was disabled or deleted between match and bind.
+            telemetry_event(
+                "speaker_identity", satellite_id=sat.id, outcome="profile_gone",
+                latency_ms=latency_ms,
+            )
+            return None
+        # Consent may have been revoked while the match was running: a
+        # revoked profile is excluded from matching immediately.
+        from server.profile_store import get_profile
+
+        profile = get_profile(user_id)
+        if profile is None or not profile.enabled or not profile.allow_shared_mic or not profile.voice_ref:
+            telemetry_event(
+                "speaker_identity", satellite_id=sat.id, outcome="consent_revoked",
+                latency_ms=latency_ms,
+            )
+            return None
+        from core.satellite_context import current_user_identity
+
+        telemetry_event(
+            "speaker_identity", satellite_id=sat.id, outcome="matched",
+            user_id=user_id, score=round(score, 3), latency_ms=latency_ms,
+        )
+        return current_user_identity.set(identity)
 
     def _note_query_repeat(self, sat: SatelliteSession, text: str) -> bool:
         """Record one screened transcript; True once it repeats (firewall R3).
@@ -4706,18 +5240,7 @@ class Assistant:
                 # this path on the full utterance.
                 if provisional:
                     matcher = getattr(self, "_hassil_fastpath", None)
-                    if matcher:
-                        from core.satellite_context import current_satellite_ha_area
-                        from utils.intent_catch import catch_with_hassil
-
-                        area_token = current_satellite_ha_area.set(sat.ha_area)
-                        try:
-                            caught = catch_with_hassil(user_prompt, matcher, voice=True,
-                                                       context=sat.fastpath_light_context, ha_area=sat.ha_area)
-                        finally:
-                            current_satellite_ha_area.reset(area_token)
-                    else:
-                        caught = catchAll(user_prompt)
+                    caught = self._fastpath_catch(sat, user_prompt)
                     guarded_generation = self._asr_guarded_pause.get("flag")
                     endpointer = sat.vad_endpointer
                     guarded_pause = bool(
@@ -4775,19 +5298,7 @@ class Assistant:
                     # gate. For a hard endpoint, independently match only known
                     # deterministic commands; free-form conversation still settles.
                     if not provisional:
-                        matcher = getattr(self, "_hassil_fastpath", None)
-                        if matcher:
-                            from core.satellite_context import current_satellite_ha_area
-                            from utils.intent_catch import catch_with_hassil
-
-                            area_token = current_satellite_ha_area.set(sat.ha_area)
-                            try:
-                                caught = catch_with_hassil(user_prompt, matcher, voice=True,
-                                                           context=sat.fastpath_light_context, ha_area=sat.ha_area)
-                            finally:
-                                current_satellite_ha_area.reset(area_token)
-                        else:
-                            caught = catchAll(user_prompt)
+                        caught = self._fastpath_catch(sat, user_prompt)
                     actions = caught.get("actions", []) if isinstance(caught, dict) else []
                     action = actions[0] if len(actions) == 1 else {}
                     immediate = action.get("intent") in {
@@ -4798,12 +5309,18 @@ class Assistant:
                         "get_weather_forecast", "get_exchange_rate", "get_timer_status",
                         "start_countdown", "cancel_timer", "play_song", "get_entities_in_area_state",
                     }
+                    # Snapshot on this thread, before the settle timer: the
+                    # shared `_asr_audio` slot and the live buffer are not
+                    # valid "the next turn's audio" sources.
+                    speaker_pcm = self._speaker_snapshot_for_dispatch(
+                        sat, audio, user_prompt, provisional=provisional, caught=caught
+                    )
                     if immediate:
                         self._clear_pending_conversation_turn(sat)
                         self._start_turn(
                             user_prompt, satellite_id=turn_satellite_id,
                             stt_seconds=stt_seconds, endpoint_wait_seconds=endpoint_wait_seconds,
-                            endpoint_kind=endpoint_kind,
+                            endpoint_kind=endpoint_kind, speaker_pcm=speaker_pcm,
                         )
                     else:
                         self._satellite_thinking(sat)
@@ -4813,22 +5330,31 @@ class Assistant:
                             stt_seconds=stt_seconds,
                             endpoint_wait_seconds=endpoint_wait_seconds,
                             endpoint_kind=endpoint_kind,
+                            speaker_pcm=speaker_pcm,
                         )
                 elif self.barge_in == "off":
+                    speaker_pcm = self._speaker_snapshot_for_dispatch(
+                        sat, audio, user_prompt, provisional=provisional
+                    )
                     self._run_half_duplex(
                         user_prompt,
                         satellite_id=turn_satellite_id,
                         stt_seconds=stt_seconds,
                         endpoint_wait_seconds=endpoint_wait_seconds,
                         endpoint_kind=endpoint_kind,
+                        speaker_pcm=speaker_pcm,
                     )
                 else:
+                    speaker_pcm = self._speaker_snapshot_for_dispatch(
+                        sat, audio, user_prompt, provisional=provisional
+                    )
                     self._start_turn(
                         user_prompt,
                         satellite_id=turn_satellite_id,
                         stt_seconds=stt_seconds,
                         endpoint_wait_seconds=endpoint_wait_seconds,
                         endpoint_kind=endpoint_kind,
+                        speaker_pcm=speaker_pcm,
                     )
 
             except Exception as e:

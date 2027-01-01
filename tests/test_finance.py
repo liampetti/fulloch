@@ -1,7 +1,6 @@
 """Mocked SerpApi finance research and worker-policy tests."""
 
 import importlib
-import json
 import sys
 from unittest.mock import MagicMock
 
@@ -381,7 +380,7 @@ def test_finance_provider_failure_is_safe_and_capabilities_are_read_only(monkeyp
     assert "test-key" not in result
     assert native_access_class("get_finance_quote") == "read"
     assert native_requires_deep_think("get_finance_quote") is False
-    assert native_requires_deep_think("get_watchlist_brief") is True
+    assert native_requires_deep_think("get_watchlist_brief") is False
     assert native_requires_deep_think("get_market_brief") is True
     assert tool_registry._schemas["get_finance_quote"].thinking_outcome is True
     assert tool_registry._schemas["get_exchange_rate"].thinking_outcome is True
@@ -553,46 +552,45 @@ def test_finance_playbook_prioritises_watchlist_before_market_context(monkeypatc
     assert "then call get_market_brief" in playbook.solve_path[2]
 
 
-@pytest.mark.parametrize(("prompt", "has_watchlist", "fresh", "unavailable_symbols"), [
-    ("How are my shares doing?", True, False, []),
-    ("How are my shares doing today?", True, True, []),
-    ("How is my portfolio doing?", False, False, []),
-    ("What are my shares up to now?", True, True, ["BRK.B:NYSE", "AAPL:NASDAQ"]),
+@pytest.mark.parametrize(("fresh", "unavailable_symbols"), [
+    (False, []),
+    (True, []),
+    (True, ["BRK.B:NYSE", "AAPL:NASDAQ"]),
 ])
-def test_standalone_watchlist_report_fetches_configured_quotes(
-    monkeypatch, prompt, has_watchlist, fresh, unavailable_symbols,
-):
-    from core.deep_think import Reporter
-
+def test_watchlist_lookup_fetches_configured_quotes(monkeypatch, fresh, unavailable_symbols):
+    # Watchlist status phrases are dispatched straight to the tool (no report
+    # job), so the quote fetch, window and freshness semantics are verified
+    # here at the tool boundary.
     finance = _module(monkeypatch)
-    symbols = ["NASDAQ:TSLA", *unavailable_symbols] if has_watchlist else []
+    symbols = ["NASDAQ:TSLA", *unavailable_symbols]
     monkeypatch.setitem(finance.config, "finance", {"watchlist": symbols})
     get = MagicMock(side_effect=lambda _url, params, timeout: _Response(
         {} if params["q"] in unavailable_symbols else _quote_payload()
     ))
     monkeypatch.setattr(finance.requests, "get", get)
 
-    def generate(*, response_schema, user_prompt, **_kwargs):
-        data = json.loads(user_prompt.split("Input data:\n", 1)[1])
-        if response_schema is None:
-            return data.get("passage") or f"# Stock report\n\n{data['evidence'][0]['summary']} [S1]\n"
-        if response_schema["title"] == "Grouping":
-            return json.dumps({"clusters": [{"title": "Watchlist", "source_ids": ["S1"]}]})
-        assert response_schema["title"] == "Review"
-        return '{"findings":[],"gaps":[],"follow_up":{"tool_calls":[],"search_terms":[]}}'
+    result = finance.get_watchlist_brief(fresh=fresh)
 
-    report = Reporter(MagicMock(generate=generate)).run_retrieval_loop(prompt)
-    if has_watchlist:
-        requests = [call.kwargs["params"] for call in get.call_args_list]
-        assert [params["q"] for params in requests] == ["TSLA:NASDAQ", *unavailable_symbols]
-        assert all(params["window"] == "5D" for params in requests)
-        assert all(params["no_cache"] == str(fresh).lower() for params in requests)
-        assert "Tesla Inc" in report
-        if unavailable_symbols:
-            assert "Got quotes for 1 of 3 watchlist symbols. Unavailable: BRK.B:NYSE, AAPL:NASDAQ." in report
-    else:
-        get.assert_not_called()
-        assert "No usable evidence was retrieved" in report
+    requests = [call.kwargs["params"] for call in get.call_args_list]
+    assert [params["q"] for params in requests] == ["TSLA:NASDAQ", *unavailable_symbols]
+    assert all(params["window"] == "5D" for params in requests)
+    assert all(params["no_cache"] == str(fresh).lower() for params in requests)
+    assert "Tesla Inc" in result
+    if unavailable_symbols:
+        assert "Got quotes for 1 of 3 watchlist symbols. Unavailable: BRK.B:NYSE, AAPL:NASDAQ." in result
+    assert result.artifact["type"] == "finance_watchlist"
+
+
+def test_watchlist_lookup_without_configuration_needs_input(monkeypatch):
+    finance = _module(monkeypatch)
+    monkeypatch.setitem(finance.config, "finance", {"watchlist": []})
+    get = MagicMock()
+    monkeypatch.setattr(finance.requests, "get", get)
+
+    result = finance.get_watchlist_brief(fresh=False)
+
+    get.assert_not_called()
+    assert result.thinking_status == "needs_input"
 
 
 @pytest.mark.parametrize("prompt", [

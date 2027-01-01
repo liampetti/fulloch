@@ -45,7 +45,6 @@ huggingface_hub==0.36.2       # in-container model download manager (downloader)
 openai==2.16.0                # advanced OpenAI-compatible remote LLM backend (llm_openai)
 httpx==0.28.1                 # split connect/read timeouts for the remote LLM
 cryptography==46.0.3          # self-signed dashboard HTTPS cert on first launch (tls_certs)
-spotipy==2.25.1                # direct Spotify Web API (tools/spotify.py, optional `spotify:` block)
 arxiv==2.2.0                   # paper metadata search (tools/research.py, optional `research:` block)
 airportsdata==20260803         # IATA airport timezone metadata for travel schedule evaluation
 
@@ -93,6 +92,17 @@ sentencepiece==0.2.1  # Pocket TTS ONNX tokenizer
 scipy==1.15.3         # Pocket TTS WAV reference resampling
 pocket-tts==2.1.0     # official Kyutai Pocket TTS PyTorch streaming backend
 tokenizers>=0.21,<0.24  # Pocket TTS JSON tokenizers (Egyptian and Wolof)
+
+# Voice ID (speaker recognition). SpeechBrain ECAPA-TDNN is the default model;
+# pyannote.audio WeSpeaker ResNet34-LM is the alternative (FULLOCH_VOICE_MODEL).
+# Both ride on the base image's torch (2.8.0); torchaudio is pinned to match
+# and satisfies pyannote's >=2.8.0 / speechbrain's >=2.7.1 floors. The pinned
+# model snapshots download on first enrolment (core/voice_id.py provisions
+# them in a separate online subprocess). Kept out of requirements-ci.txt —
+# CI stubs these stacks (tests/conftest.py).
+speechbrain==1.1.2
+pyannote.audio==4.2.0
+torchaudio==2.8.0
 
 # These packages require special install flags - see Dockerfile
 # qwen-tts: pip install --no-deps git+https://github.com/liampetti/Qwen3-TTS-streaming.git@97da215

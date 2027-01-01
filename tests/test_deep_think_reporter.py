@@ -11,7 +11,7 @@ import pytest
 
 from core import thinking_reports
 from core.background_jobs import BackgroundJobManager, JobStatus
-from core.deep_think import Reporter, ReportInterrupted
+from core.deep_think import Reporter, ReportInterrupted, RetrievalPlan, Retrieved, ToolCall
 from core.report_grounding import is_home_request
 from tests.test_foreground_context import TEMPERATURE_REQUEST
 from tools import capabilities, finance, ha_client
@@ -59,7 +59,12 @@ def test_research_brief_reaches_planning_review_and_report_without_becoming_a_se
     reporter = Reporter(SimpleNamespace(generate=generate), research_brief=brief)
     report = reporter.run_retrieval_loop(brief["objective"])
     assert seen == ["RetrievalPlan", "Review", None]
-    assert report.startswith("# Bicycle transport by rail and coach\n")
+    # The writer's own heading wins over the brief's query-derived title; the
+    # generation stamp and the verbatim question are added underneath.
+    assert report.startswith("# Draft heading\n")
+    assert "**Generated:**" in report
+    assert f"**Question:** {brief['objective']}\n" in report
+    assert "# Bicycle transport by rail and coach" not in report
     search.assert_called_once_with([], {"query": "Lisbon Madrid rail coach bicycle carriage", "profile": "research"})
 
 
@@ -229,7 +234,7 @@ def test_named_shares_use_a_direct_quote_and_truncated_web_summaries_do_not_abor
     ("Analyse my acme shares", "ACME", "ASX", True),
     ("Research ACME on NASDAQ stock", "ACME", "NASDAQ", False),
 ])
-def test_single_listing_stays_scoped_across_quotes_search_and_synthesis(
+def test_single_listing_runs_the_full_pool_and_resolves_listings(
     monkeypatch, question, symbol, exchange, assumption,
 ):
     monkeypatch.setitem(finance.config, "finance", {"watchlist": ["ASX:ACME", "NYSE:OTHER"]})
@@ -245,7 +250,10 @@ def test_single_listing_stays_scoped_across_quotes_search_and_synthesis(
         {"url": "https://example.test/unrelated", "title": "ACME media distributor",
          "eligible": True, "evidence": "Results for an unrelated company."},
     ]}))
-    watchlist = Mock()
+    watchlist = Mock(return_value=ThinkingResult(
+        "The watchlist provider is unavailable.", status="unavailable",
+        scope="No watchlist provider configured.",
+    ))
     monkeypatch.setattr(capabilities, "native_capabilities", lambda _names: {
         "external_information": SimpleNamespace(access_class="read", invoke=search),
         "get_finance_quote": SimpleNamespace(access_class="read", invoke=quote),
@@ -272,7 +280,10 @@ def test_single_listing_stays_scoped_across_quotes_search_and_synthesis(
 
     report = Reporter(SimpleNamespace(generate=generate)).run_retrieval_loop(question)
     quote.assert_called_once_with([], {"symbol": listing, "window": "1Y", "fresh": True})
-    watchlist.assert_not_called()
+    # The full capability pool runs: a tool the old query-based scoping would
+    # have filtered out is still invoked, and its non-evidence outcome simply
+    # adds no source.
+    watchlist.assert_called_once_with([], {})
     assert [call.args[1]["query"] for call in search.call_args_list] == [
         f"{listing} Example Resources official filings annual report latest results cash flow announcements",
         f"{listing} Example Resources cash flow",
@@ -280,6 +291,103 @@ def test_single_listing_stays_scoped_across_quotes_search_and_synthesis(
     assert ("the matching listing on your watchlist" in report) is assumption
     assert "Quote [S1], filings [S2]." in report
     assert "https://example.test/unrelated" not in report
+
+
+def test_watchlist_snapshot_passes_through_without_resummarisation():
+    # Structured watchlist evidence reaches the report as-is: re-summarising
+    # it would drop the per-symbol quotes and the partial-failure notes.
+    generate = Mock(side_effect=AssertionError("Evidence summary must not run"))
+    reporter = Reporter(SimpleNamespace(generate=generate))
+    issues = []
+    record = Retrieved(
+        "Watchlist", "Got quotes for 1 of 3 watchlist symbols.\nAVL +2.1%",
+        metadata={"kind": "direct_tool"},
+        artifact={"type": "finance_watchlist", "window": "5D", "quotes": []},
+    )
+
+    assert reporter.pull_summarise("How are my shares doing?", record, issues) == record.text
+    assert issues == []
+    generate.assert_not_called()
+
+
+def test_watchlist_phrase_deep_think_is_not_locked_to_one_tool(monkeypatch):
+    # Regression: a watchlist status phrase queued as a report used to lock the
+    # run to get_watchlist_brief and disable follow-ups, so review gaps could
+    # never be executed and the report stayed shallow. The full configured pool
+    # runs and review follow-ups stay enabled.
+    search = Mock(side_effect=lambda _args, kwargs: web_result(kwargs["query"]))
+    brief = Mock(return_value=ThinkingResult(
+        "AVL +2.1%, DRGN -0.4%.", scope="Configured watchlist snapshots.",
+        evidence={"watchlist": [], "unavailable_symbols": [], "disclosure": "Market data may be delayed."},
+        artifact={"type": "finance_watchlist", "window": "5D", "quotes": []},
+    ))
+    monkeypatch.setattr(capabilities, "native_capabilities", lambda _names: {
+        "external_information": SimpleNamespace(access_class="read", invoke=search),
+        "get_watchlist_brief": SimpleNamespace(access_class="read", invoke=brief),
+    })
+    monkeypatch.setitem(finance.config, "finance", {"watchlist": ["ASX:AVL", "ASX:DRGN"]})
+    review_permissions = []
+
+    def generate(*, response_schema, user_prompt, **_kwargs):
+        data = json.loads(user_prompt.split("Input data:\n", 1)[1])
+        match response_schema and response_schema["title"]:
+            case "RetrievalPlan":
+                response = {"search_terms": ["AVL DRGN announcements"], "tool_calls": [
+                    {"name": "get_watchlist_brief", "arguments": {"fresh": False}},
+                ]}
+            case "Grouping":
+                response = {"clusters": [{"title": "Findings", "source_ids": [
+                    item["id"] for item in data["evidence"]
+                ]}]}
+            case "Review":
+                review_permissions.append(data["allow_follow_up"])
+                response = {"findings": [], "gaps": [], "follow_up": {"search_terms": [], "tool_calls": []}}
+            case _:
+                return data.get("passage") or "# Watchlist report\n\nAVL rose [S1, S2]."
+        return json.dumps(response)
+
+    report = Reporter(SimpleNamespace(generate=generate)).run_retrieval_loop("How are my shares doing?")
+
+    brief.assert_called_once_with([], {"fresh": False})
+    assert search.call_count == 1
+    assert review_permissions and all(review_permissions)
+    assert report.startswith("# Watchlist report")
+
+
+def test_report_falls_back_to_the_brief_title_and_keeps_date_and_question_lines(monkeypatch):
+    # Regression: "do an analysis on this topic" used to become the report's
+    # title verbatim. When the writer omits its own H1 the brief's title is
+    # the fallback heading, and the deterministic date/question lines still
+    # appear underneath it.
+    search = Mock(return_value=web_result("solar-prices"))
+    monkeypatch.setattr(capabilities, "native_capabilities", lambda _names: {
+        "external_information": SimpleNamespace(access_class="read", invoke=search),
+    })
+    brief = {
+        "title": "Compare solar options",
+        "objective": "Compare solar panel options for a home.",
+        "request": "Do an analysis on this topic",
+        "conversation": [],
+    }
+
+    def generate(*, response_schema, user_prompt, **_kwargs):
+        match response_schema and response_schema["title"]:
+            case "RetrievalPlan":
+                return json.dumps({"search_terms": ["home solar panel prices"], "tool_calls": []})
+            case "Grouping":
+                return json.dumps({"clusters": [{"title": "Prices", "source_ids": ["S1"]}]})
+            case "Review":
+                return json.dumps({"findings": [], "gaps": [], "follow_up": {"search_terms": [], "tool_calls": []}})
+            case _:
+                # The writer produced no H1 at all.
+                return "## Executive Summary\n\nHome solar pays back faster this year. [S1]"
+
+    report = Reporter(SimpleNamespace(generate=generate), research_brief=brief).run_retrieval_loop(
+        brief["objective"], as_of=datetime(2026, 12, 31, 14, 5),
+    )
+    assert report.startswith("# Compare solar options\n")
+    assert "**Generated:** 2026-12-31 14:05\n" in report
+    assert "**Question:** Compare solar panel options for a home.\n" in report
 
 
 def test_ambiguous_watchlist_ticker_does_not_start_research(monkeypatch):
@@ -521,3 +629,121 @@ def test_research_resumes_from_saved_evidence_and_completed_rounds(monkeypatch, 
     for tag in ("planning", "first source", "second source", "third source",
                 "first grouping", "second grouping", "first review", "second review", "writing"):
         assert calls.count(tag) == (2 if tag == interrupt_at else 1)
+
+
+def test_run_tool_calls_overlaps_independent_calls_and_keeps_plan_order(monkeypatch):
+    events = {}
+
+    def slow_invoke(_args, _kwargs):
+        events["slow_start"] = time.monotonic()
+        time.sleep(0.3)
+        events["slow_end"] = time.monotonic()
+        return ThinkingResult("Slow finding.", scope="Public market data.")
+
+    def fast_invoke(_args, _kwargs):
+        events["fast_start"] = time.monotonic()
+        return ThinkingResult("Fast finding.", scope="Public exchange rates.")
+
+    monkeypatch.setattr(capabilities, "native_capabilities", lambda names: {
+        name: SimpleNamespace(access_class="read", invoke=invoke)
+        for name, invoke in (
+            ("get_finance_quote", slow_invoke), ("get_exchange_rate", fast_invoke),
+        ) if name in names
+    })
+    reporter = Reporter(SimpleNamespace(generate=Mock()))
+    reporter.listing = ""
+    reporter.allowed_tools = {"get_finance_quote", "get_exchange_rate"}
+    plan = RetrievalPlan(search_terms=[], tool_calls=[
+        ToolCall(name="get_finance_quote", arguments={"symbol": "AVL"}),
+        ToolCall(name="get_exchange_rate", arguments={"base": "EUR", "quote": "USD"}),
+    ])
+    records = list(reporter.run_tool_calls(plan, set(), [], fresh_web=False))
+
+    # Grounding keeps the sequence the model planned, even though the calls ran
+    # concurrently.
+    assert [record.title for record in records] == [
+        'get_finance_quote({"symbol":"AVL"})',
+        'get_exchange_rate({"base":"EUR","quote":"USD"})',
+    ]
+    assert [record.text for record in records] == [
+        "Public market data.\n\nSlow finding.",
+        "Public exchange rates.\n\nFast finding.",
+    ]
+    # The second call started while the first was still in flight: only true
+    # when the fan-out actually overlaps the invokes.
+    assert events["fast_start"] < events["slow_end"]
+
+
+def test_run_tool_calls_reports_a_failing_call_without_dropping_its_sibling(monkeypatch):
+    def boom(_args, _kwargs):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(capabilities, "native_capabilities", lambda names: {
+        "get_finance_quote": SimpleNamespace(access_class="read", invoke=boom),
+        "get_exchange_rate": SimpleNamespace(
+            access_class="read", invoke=lambda *_: ThinkingResult("Rate ok.", scope="Public exchange rates."),
+        ),
+    })
+    reporter = Reporter(SimpleNamespace(generate=Mock()))
+    reporter.listing = ""
+    reporter.allowed_tools = {"get_finance_quote", "get_exchange_rate"}
+    plan = RetrievalPlan(search_terms=[], tool_calls=[
+        ToolCall(name="get_finance_quote", arguments={"symbol": "AVL"}),
+        ToolCall(name="get_exchange_rate", arguments={"base": "EUR", "quote": "USD"}),
+    ])
+    issues = []
+    records = list(reporter.run_tool_calls(plan, set(), issues, fresh_web=False))
+
+    assert [record.text for record in records] == ["Public exchange rates.\n\nRate ok."]
+    assert any("get_finance_quote" in issue and "RuntimeError" in issue for issue in issues)
+
+
+def test_run_tool_calls_deduplicates_repeated_calls_before_the_fan_out(monkeypatch):
+    invoke = Mock(return_value=ThinkingResult("One finding.", scope="Public exchange rates."))
+    monkeypatch.setattr(capabilities, "native_capabilities", lambda names: {
+        "get_exchange_rate": SimpleNamespace(access_class="read", invoke=invoke),
+    })
+    reporter = Reporter(SimpleNamespace(generate=Mock()))
+    reporter.listing = ""
+    reporter.allowed_tools = {"get_exchange_rate"}
+    arguments = {"base": "EUR", "quote": "USD"}
+    plan = RetrievalPlan(search_terms=[], tool_calls=[
+        ToolCall(name="get_exchange_rate", arguments=dict(arguments)),
+        ToolCall(name="get_exchange_rate", arguments=dict(arguments)),
+    ])
+    records = list(reporter.run_tool_calls(plan, set(), [], fresh_web=False))
+
+    assert [record.text for record in records] == ["Public exchange rates.\n\nOne finding."]
+    invoke.assert_called_once_with([], arguments)
+
+
+def test_run_tool_calls_preserves_caller_context_for_parallel_tools(monkeypatch):
+    from core.satellite_context import current_response_language
+
+    seen = {"languages": []}
+
+    def invoke(_args, _kwargs):
+        seen["languages"].append(current_response_language.get())
+        return ThinkingResult("Localised finding.", scope="Public market data.")
+
+    monkeypatch.setattr(capabilities, "native_capabilities", lambda names: {
+        "get_finance_quote": SimpleNamespace(access_class="read", invoke=invoke),
+        "get_exchange_rate": SimpleNamespace(access_class="read", invoke=invoke),
+    })
+    reporter = Reporter(SimpleNamespace(generate=Mock()))
+    reporter.listing = ""
+    reporter.allowed_tools = {"get_finance_quote", "get_exchange_rate"}
+    plan = RetrievalPlan(search_terms=[], tool_calls=[
+        ToolCall(name="get_finance_quote", arguments={"symbol": "AVL"}),
+        ToolCall(name="get_exchange_rate", arguments={"base": "EUR", "quote": "USD"}),
+    ])
+    token = current_response_language.set("fr")
+    try:
+        records = list(reporter.run_tool_calls(plan, set(), [], fresh_web=False))
+    finally:
+        current_response_language.reset(token)
+
+    # Pool workers do not inherit contextvars automatically; each must carry
+    # the caller's snapshot so localised tools behave as they would inline.
+    assert seen["languages"] == ["fr", "fr"]
+    assert len(records) == 2

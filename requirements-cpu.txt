@@ -39,7 +39,6 @@ huggingface_hub==0.36.2
 openai==2.16.0
 httpx==0.28.1
 cryptography==46.0.3          # self-signed dashboard HTTPS cert on first launch (tls_certs)
-spotipy==2.25.1                # direct Spotify Web API (tools/spotify.py, optional `spotify:` block)
 arxiv==2.2.0                   # paper metadata search (tools/research.py, optional `research:` block)
 airportsdata==20260803         # IATA airport timezone metadata for travel schedule evaluation
 
@@ -63,3 +62,14 @@ sentencepiece==0.2.1  # Pocket TTS ONNX tokenizer
 scipy==1.15.3         # Pocket TTS WAV reference resampling
 pocket-tts==2.1.0     # Pocket TTS PyTorch CPU streaming backend
 tokenizers>=0.21,<0.24  # Pocket TTS JSON tokenizers (Egyptian and Wolof)
+
+# Voice ID (speaker recognition). SpeechBrain ECAPA-TDNN is the default model;
+# pyannote.audio WeSpeaker ResNet34-LM is the alternative (FULLOCH_VOICE_MODEL).
+# torch/torchaudio 2.8.0 (CPU builds) are installed from the CPU wheel index
+# before this file, so the torchaudio pin below is already satisfied there.
+# The pinned model snapshots download on first enrolment (core/voice_id.py
+# provisions them in a separate online subprocess). Kept out of
+# requirements-ci.txt — CI stubs these stacks (tests/conftest.py).
+speechbrain==1.1.2
+pyannote.audio==4.2.0
+torchaudio==2.8.0

@@ -202,6 +202,8 @@ class BrowserModules(unittest.TestCase):
             return route.fulfill(status=503, body=json.dumps({"detail": "Download failed"}), content_type="application/json")
         data = {
             "/status": self.status,
+            "/notifications/routines": [], "/notifications/preferences/corrections": [],
+            "/notifications/preferences/playbooks": [],
             "/history": {"events": self.history, "active_id": self.active_conversation,
                          "conversation_id": self.chat_id, "title": self.chat_title,
                          "revision": self.revision, "persisted": True},
@@ -223,6 +225,259 @@ class BrowserModules(unittest.TestCase):
 
     def emit(self, event):
         self.page.evaluate("ev => boundary.streams.at(-1).emit(ev)", {"revision": self.revision, **event})
+
+    def test_proactive_status_manual_run_and_busy_gate(self):
+        page = self.page
+        data = {"reason": None, "message": "", "last_run": None, "next_run": 1900000000,
+                "runs_today": 1, "daily_limit": 4, "active_saved": 2}
+        inbox = {"scope": "Household", "cards": []}
+        page.route("**/notifications", lambda r: r.fulfill(headers={"X-Insights-Scope": "shared"}, json=inbox))
+        page.route("**/notifications/proactive", lambda r: r.fulfill(json=data))
+
+        def run(route):
+            data.update(reason="running", message="An investigation is running.", runs_today=2,
+                        last_run=1800000000, next_run=None)
+            route.fulfill(status=202, json={"queued": True})
+
+        page.route("**/notifications/proactive/run", run)
+        self.open_chat()
+        page.locator('[data-view="notifications"]').click()
+        panel = page.locator("#proactive-panel")
+        panel.get_by_text("Active", exact=True).wait_for()
+        self.assertEqual(page.locator('#notifications > details').count(), 0)
+        self.assertEqual(page.locator('#proactive-panel + #notifications-list').count(), 1)
+        self.assertFalse(page.locator('#following').is_visible())
+        self.assertEqual(panel.locator("#proactive-budget").inner_text(), "1 / 4")
+        self.assertEqual(panel.locator("#proactive-saved").inner_text(), "2 active")
+        self.assertIn("startup", panel.locator("#proactive-last").inner_text())
+        with page.expect_request("**/notifications/proactive/run") as request:
+            panel.locator("#proactive-run").click()
+        self.assertEqual(request.value.headers["x-insights-scope"], "shared")
+        self.assertEqual(request.value.method, "POST")
+        panel.get_by_text("An investigation is running.").wait_for()
+        self.assertTrue(panel.locator("#proactive-run").is_disabled())
+        data.update(reason="busy", message="Waiting for Fulloch to be idle.", next_run=1900000000)
+        inbox["cards"].append({"id": "new", "kind": "insight", "title": "New shared finding"})
+        panel.get_by_text("Waiting", exact=True).wait_for()
+        page.get_by_text("New shared finding").wait_for()
+        self.assertTrue(panel.locator("#proactive-run").is_disabled())
+        self.assertEqual(panel.locator("#proactive-budget").inner_text(), "2 / 4")
+        self.assertNotIn("startup", panel.locator("#proactive-last").inner_text())
+        panel.locator("#proactive-settings").click()
+        page.locator('[data-section="Proactive Learning"][open]').wait_for()
+
+    def test_only_pending_routines_appear_as_cards_and_require_confirmation(self):
+        page = self.page
+        draft = {"id": "draft", "phrases": ["Movie time"], "kind": "scene", "state": "draft",
+                 "config": {"entities": {"light.desk": {"state": "off"}}}}
+        ready = {**draft, "id": "ready", "state": "ready", "phrases": ["Morning"]}
+        page.route("**/notifications/routines", lambda r: r.fulfill(json=[draft, ready]))
+        self.open_chat()
+        page.locator('[data-view="notifications"]').click()
+        inbox = page.locator("#notifications-list")
+        inbox.get_by_text("Scene: Movie time").wait_for()
+        self.assertNotIn("Morning", inbox.inner_text())
+        self.assertEqual(inbox.locator('.notification-empty').count(), 0)
+        with page.expect_event("dialog") as dialog:
+            page.once("dialog", lambda d: d.dismiss())
+            inbox.get_by_text("Install in HA").click()
+        self.assertIn("light.desk", dialog.value.message)
+        self.assertFalse(any(method == "POST" and "/routines/" in path for path, method, _ in self.requests))
+        self.emit({"role": "notification", "card": {"id": "test", "title": "New finding", "kind": "insight"}})
+        inbox.get_by_text("New finding").wait_for()
+        inbox.get_by_text("Scene: Movie time").wait_for()
+        page.locator("#saved-checks").click()
+        page.get_by_text("Scene: Morning").wait_for()
+
+    def test_insights_refresh_on_cross_tab_profile_change(self):
+        page = self.page
+        scope = "profile:alice"
+        page.route("**/status", lambda r: r.fulfill(headers={"X-Insights-Scope": scope}, json=self.status))
+        page.route("**/notifications", lambda r: r.fulfill(headers={"X-Insights-Scope": scope}, json={
+            "scope": "Personal", "cards": [{"id": "card", "kind": "insight", "title": "Secret finding"}],
+        }))
+        self.open_chat()
+        page.locator('[data-view="notifications"]').click()
+        page.get_by_text("Secret finding").wait_for()
+        scope = "profile:bob"
+        page.route("**/notifications", lambda r: r.fulfill(headers={"X-Insights-Scope": scope}, json={
+            "scope": "Personal", "cards": [],
+        }))
+        with page.expect_event("load"):
+            page.evaluate("""() => {
+                for (const value of ['hidden', 'visible']) {
+                    Object.defineProperty(document, 'visibilityState', {value, configurable: true});
+                    document.dispatchEvent(new Event('visibilitychange'));
+                }
+            }""")
+        page.locator('[data-view="notifications"]').click()
+        page.get_by_text("Personal Insights").wait_for()
+        self.assertNotIn("Secret", page.locator('#notifications').text_content())
+
+    def test_insights_lock_clears_private_cards_forms_and_settings(self):
+        profile = {"user_id": "alice", "name": "Alice"}
+        self.page.route("**/me", lambda r: r.fulfill(json={"household": True, "profile": profile}))
+        self.page.route("**/profiles", lambda r: r.fulfill(json={"profiles": [profile]}))
+        self.page.route("**/notifications", lambda r: r.fulfill(headers={"X-Insights-Scope": "profile:alice"}, json={
+            "scope": "Personal", "unread": 1,
+            "cards": [{"id": "card", "kind": "insight", "title": "Secret finding", "status": "new"}],
+        }))
+        self.page.route("**/notifications/following", lambda r: r.fulfill(json={
+            "items": [{"id": "watch", "question": "Secret question", "hours": 2, "history": [], "due": 0}],
+            "enabled": True, "web_enabled": False,
+        }))
+        self.page.route("**/notifications/proactive", lambda r: r.fulfill(json={
+            "active_saved": 1, "reason": "disabled", "message": "Enable investigations.",
+            "daily_limit": 4, "runs_today": 0,
+        }))
+        self.open_chat()
+        page = self.page
+        page.locator('[data-view="notifications"]').click()
+        page.get_by_text("Secret finding").wait_for()
+        page.locator("#proactive-panel").get_by_text("Disabled", exact=True).wait_for()
+        self.assertTrue(page.locator("#proactive-run").is_hidden())
+        self.assertTrue(page.locator("#proactive-settings").is_hidden())
+        with page.expect_request("**/notifications/following") as request:
+            page.locator('#saved-checks').click()
+        self.assertEqual(request.value.headers.get("x-insights-scope"), "profile:alice")
+        page.locator('#following-items').get_by_text("Secret question", exact=False).wait_for()
+        question = page.locator('#following-form [name="question"]')
+        self.assertFalse(page.locator('#following-form [name="external"]').is_visible())
+        question.fill("Secret draft")
+        page.locator('#following-close').click()
+        page.route("**/notifications", lambda r: r.fulfill(json={"scope": "Household", "cards": []}))
+        page.locator('#profile-btn').click()
+        page.locator('#profile-lock').click()
+        page.get_by_text("Household Insights").wait_for()
+        self.assertNotIn("Secret", page.locator('#notifications').text_content())
+        self.assertEqual(question.input_value(), "")
+        self.assertFalse(page.locator('#following').is_visible())
+        self.assertFalse(any(path == "/notifications/routines" for path, _, _ in self.requests))
+
+    def test_saved_question_uses_daily_local_defaults_and_keeps_existing_overrides_removable(self):
+        page = self.page
+        items = []
+
+        def watches(route):
+            if route.request.method == "POST":
+                items.append({**route.request.post_data_json, "id": "watch", "due": 0, "history": []})
+                return route.fulfill(json=items[0])
+            route.fulfill(json={"items": items, "enabled": True, "web_enabled": False})
+
+        page.route("**/notifications/following", watches)
+        page.route("**/notifications/preferences/corrections", lambda r: r.fulfill(json=[
+            {"id": "alias", "trigger": "desk lamp", "target": "light.study", "kind": "entity"},
+        ]))
+        self.open_chat()
+        page.locator('[data-view="notifications"]').click()
+        page.locator('#saved-checks').click()
+        form = page.locator('#following-form')
+        self.assertEqual(form.locator("input:visible").count(), 1)
+        form.locator('[name="question"]').fill("Overnight heating")
+        form.get_by_text("Save check").click()
+        page.locator('#following-items').get_by_text("Overnight heating", exact=False).wait_for()
+        self.assertEqual(items, [{"id": "watch", "due": 0, "history": [], "question": "Overnight heating",
+                                  "external": False, "hours": 24}])
+        page.once("dialog", lambda d: d.accept())
+        with page.expect_request("**/notifications/preferences/corrections/alias/delete"):
+            page.locator('#saved-preferences').get_by_text("Remove").click()
+        page.get_by_text("desk lamp", exact=False).wait_for(state="detached")
+
+    def test_web_investigation_requires_exact_query_confirmation(self):
+        self.page.route("**/notifications/following", lambda r: r.fulfill(json={
+            "items": [], "enabled": True, "web_enabled": True,
+        }))
+        self.open_chat()
+        self.page.locator('[data-view="notifications"]').click()
+        self.page.locator('#saved-checks').click()
+        form = self.page.locator('#following-form')
+        form.locator('[name="question"]').fill("Flights to Rome")
+        form.locator('[name="external"]').check()
+        dialogs = []
+
+        def respond(dialog):
+            dialogs.append(dialog.message)
+            dialog.dismiss() if len(dialogs) == 1 else dialog.accept()
+
+        self.page.on("dialog", respond)
+        form.get_by_text("Save check").click()
+        self.assertFalse(any(path == "/notifications/following" and method == "POST"
+                             for path, method, _ in self.requests))
+        with self.page.expect_request(lambda req: req.url.endswith("/following") and req.method == "POST") as request:
+            form.get_by_text("Save check").click()
+        self.assertEqual(len(dialogs), 2)
+        self.assertIn("Flights to Rome", dialogs[1])
+        body = request.value.post_data_json
+        self.assertEqual(body["hours"], 24)
+        self.assertTrue(body["external"])
+        self.assertEqual(body["question"], "Flights to Rome")
+
+    def test_automation_preview_cancel_and_uncertain_result(self):
+        self.open_chat()
+        page = self.page
+        page.locator('[data-view="notifications"]').click()
+        page.locator(".notification-empty").wait_for()
+        config = "alias: Evening\naction:\n  - service: light.turn_off\n    target:\n      entity_id: light.guest"
+        card = {
+            "kind": "automation_suggestion", "title": "Evening", "id": "n-lamp", "status": "new",
+            "actions": [{"type": "create_automation", "automation_yaml": config}, {"type": "dismiss"}],
+        }
+        self.emit({"role": "notification", "card": card, "unread": 1})
+        review = page.get_by_text("Review automation")
+        review.click()
+        self.assertEqual(page.locator(".notification-confirm pre").text_content(), config)
+        page.locator('.notification-confirm [data-role="cancel"]').click()
+        self.assertFalse(any(path.endswith("/action") for path, _, _ in self.requests))
+        review.click()
+        submitted = []
+
+        def approve(route):
+            submitted.append(route.request.post_data_json)
+            route.fulfill(json={"result": "Installation uncertain."})
+
+        page.route("**/notifications/n-lamp/action", approve)
+        page.locator('.notification-confirm [data-role="confirm"]').click()
+        page.locator(".notification-result").wait_for()
+        self.assertEqual(submitted, [{"type": "create_automation"}])
+        self.assertTrue(review.is_disabled())
+        self.assertEqual(page.locator(".notification-result").text_content(), "Installation uncertain.")
+        self.assertTrue(page.locator("#notifications-list").get_by_text("Dismiss").is_enabled())
+
+    def test_suggested_fact_requires_confirmation_and_survives_seen_echo(self):
+        self.open_chat()
+        self.page.locator('[data-view="notifications"]').click()
+        self.page.locator(".notification-empty").wait_for()
+        fact = "I prefer black coffee."
+        card = {
+            "kind": "fact_suggestion", "title": "Remember this fact?", "id": "n-abcdef",
+            "body": fact, "status": "new", "actions": [
+                {"type": "remember_fact", "fact": fact}, {"type": "dismiss"},
+            ],
+        }
+        self.emit({"role": "notification", "card": card, "unread": 1})
+        self.page.get_by_text("Remember or edit").click()
+        editor = self.page.get_by_label("Suggested fact", exact=True)
+        self.assertEqual(editor.input_value(), fact)
+        editor.fill("I prefer iced coffee.")
+        self.page.locator('.notification-confirm [data-role="cancel"]').click()
+        self.assertFalse(editor.is_visible())
+        self.page.get_by_text("Remember or edit").click()
+        self.assertEqual(editor.input_value(), fact)
+        editor.fill("I prefer espresso.")
+        self.emit({"role": "notification", "card": {**card, "status": "seen"}, "unread": 0})
+        self.emit({"role": "notification", "card": {
+            "kind": "insight", "id": "n-123456", "title": "Garden", "status": "new",
+        }, "unread": 1})
+        self.assertEqual(editor.input_value(), "I prefer espresso.")
+        self.assertFalse(any(path.endswith("/action") for path, _, _ in self.requests))
+        self.page.locator('.notification-confirm:visible [data-role="confirm"]').click()
+        self.page.locator(".notification-done").wait_for()
+        self.assertTrue(self.page.get_by_text("Remember or edit").is_disabled())
+        self.assertEqual(
+            [json.loads(body) for path, _, body in self.requests if path == "/notifications/n-abcdef/action"],
+            [{"type": "remember_fact", "text": "I prefer espresso."}],
+        )
+        self.assertNotIn(fact, self.page.locator("#chat").inner_text())
 
     def test_transcript_loads_before_the_stream_and_catches_up_on_connect(self):
         self.page.add_init_script("window.deferStreamOpen = true;")
@@ -726,6 +981,26 @@ class BrowserModules(unittest.TestCase):
         self.assertEqual(confirmations, ["Delete “Chat 23”?"])
         self.assertEqual(self.page.locator("#messages").inner_text(), "")
 
+    def test_mobile_sidebar_never_squeezes_history_to_a_sliver(self):
+        # Old phones have short viewports: the nav menu must cap itself and
+        # scroll inside, leaving the conversation list its minimum height
+        # instead of collapsing it to a sliver at the bottom of the drawer.
+        self.page.set_viewport_size({"width": 360, "height": 500})
+        snapshots = [{"id": f"id-{i}", "title": f"Chat {i}", "created_at": 1700000000 + i}
+                     for i in range(10)]
+        self.page.route("**/conversations**", lambda route: route.fulfill(
+            json={"conversations": snapshots, "next_offset": None}))
+        self.open_chat()
+        self.page.get_by_role("button", name="Open sidebar").click()
+        self.page.locator("#history-rows .history-entry").first.wait_for()
+        metrics = self.page.evaluate("""() => ({
+          history: document.querySelector('#history-list').getBoundingClientRect().height,
+          sidebar: document.querySelector('#sidebar').scrollHeight,
+          viewport: window.innerHeight,
+        })""")
+        self.assertGreaterEqual(metrics["history"], 96)
+        self.assertLessEqual(metrics["sidebar"], metrics["viewport"])
+
     def test_protocol_events_do_not_render_in_history_or_live_chat(self):
         self.history.append({"type": "assistant.stand_down_after_tts", "satellite_id": "kitchen"})
         self.open_chat()
@@ -840,6 +1115,28 @@ class BrowserModules(unittest.TestCase):
         self.assertEqual(self.page.locator("#status").get_attribute("title"), "Connected")
         # Without a configured cascade no model name competes for header space.
         self.assertTrue(self.page.locator("#model-label").is_hidden())
+
+    def test_model_label_stays_out_of_header_on_narrow_screen(self):
+        self.page.set_viewport_size({"width": 320, "height": 700})
+        self.status["model_cascade"] = [
+            {"id": "a", "model": "Strata", "state": "active", "kind": "api"},
+            {"id": "b", "model": "Ornith", "state": "standby", "kind": "local"},
+        ]
+        self.open_chat()
+        label = self.page.locator("#model-label")
+        # The active model is known, but phones keep the header slim: the name
+        # is only reachable through the popover opened by the status dot.
+        self.page.wait_for_function("document.querySelector('#model-label').textContent === 'Strata'")
+        self.assertFalse(label.get_attribute("hidden"))
+        self.assertTrue(label.is_hidden())
+        self.page.locator("#model-status").click()
+        popover = self.page.locator("#model-popover")
+        popover.wait_for(state="visible")
+        self.assertIn("Strata", popover.inner_text())
+        self.assertIn("Ornith", popover.inner_text())
+        self.assertTrue(label.is_hidden())
+        self.page.keyboard.press("Escape")
+        popover.wait_for(state="hidden")
 
     def test_model_status_popover_shows_health_and_dismisses(self):
         self.status["model_cascade"] = [
@@ -1936,7 +2233,54 @@ class BrowserModules(unittest.TestCase):
         self.assertTrue(self.page.locator('#custom-voice').is_hidden())
         self.assertEqual(self.page.locator('#wakeword-custom-fields, #sm-wakeword-model, #cf-general_wakeword_pattern, #sec-obs-section').count(), 0)
         self.assertEqual(self.page.locator('[data-section="Advanced"]').count(), 0)
-        self.assertEqual(self.page.locator('[data-section]').count(), 8)
+        self.assertEqual(self.page.locator('[data-section]').count(), 10)
+
+    def test_proactive_settings_default_on_confirm_permissions_and_preserve_yaml(self):
+        page = self.page
+        for field in self.schema["fields"]:
+            if field["path"] == "proactive.announce_max":
+                field.update(value=0, set=True)
+            if field["path"] == "proactive.allow_web":
+                field.update(value="false", set=True)
+        page.goto("http://localhost/setup")
+        section = page.locator('[data-section="Proactive Learning"]')
+        section.locator("summary").click()
+        self.assertEqual(section.locator('[data-path]').count(), 3)
+
+        def control(key):
+            return section.locator(f'[data-path="proactive.{key}"]')
+
+        self.assertFalse(control("allow_web").is_checked())
+        self.assertTrue(control("enabled").is_checked())
+        self.assertEqual(control("announce_max").count(), 0)
+        self.assertEqual(control("min_confidence").count(), 0)
+        control("enabled").uncheck()
+        control("allow_web").check()
+        control("create_automations").check()
+        save = page.locator("#save-cfg")
+        dialogs = []
+
+        def respond(dialog):
+            dialogs.append(dialog.message)
+            dialog.dismiss() if len(dialogs) in (1, 3) else dialog.accept()
+
+        page.on("dialog", respond)
+        save.click()
+        save.click()
+        self.assertIn("internet access", dialogs[0])
+        self.assertIn("Home Assistant", dialogs[2])
+        self.assertFalse(any(method == "PUT" for _, method, _ in self.requests))
+        with page.expect_request(lambda r: r.method == "PUT" and r.url.endswith("/config")) as request:
+            save.click()
+        self.assertEqual(request.value.post_data_json["updates"], {
+            "proactive.enabled": False, "proactive.allow_web": True, "proactive.create_automations": True,
+        })
+        page.locator("#save-note").get_by_text("Saved.", exact=True).wait_for()
+        control("allow_web").uncheck()
+        with page.expect_request(lambda r: r.method == "PUT") as request:
+            save.click()
+        self.assertEqual(request.value.post_data_json["updates"], {"proactive.allow_web": False})
+        self.assertEqual(len(dialogs), 5)
 
     def test_cpu_settings_never_offer_gpu_models(self):
         self.page.goto('http://localhost/setup')
@@ -2050,6 +2394,171 @@ class BrowserModules(unittest.TestCase):
         self.assertEqual(self.page.locator('#tier-select').input_value(), 'lite')
         self.assertEqual(self.page.locator('#wizard-wakeword option:checked').inner_text(), 'Atticus')
         self.assertNotIn('Hey Atticus', self.page.locator('#wizard-wakeword').inner_text())
+
+    def test_music_wizard_and_live_routing(self):
+        sonos, vsx = "media_player.sonos", "media_player.vsx"
+        speakers = [{"id": sonos, "name": "Sonos", "room": "Living Room", "available": True, "state": "idle"},
+                    {"id": vsx, "name": "VSX", "restricted": True, "available": True, "state": "off"}]
+        data = {"connected": True, "speakers": speakers, "playlists": 160, "actions": ["play_media"],
+                "routes": {"default": sonos, "everywhere": sonos}, "aliases": {}, "warnings": [], "configured": {}}
+        self.page.route("**/setup/music/discover", lambda r: r.fulfill(json=data))
+        self.status["phase"] = "NEEDS_SETUP"
+        self.page.goto("http://localhost/setup")
+        self.page.locator("#next1").click()
+        self.page.locator("#ha-url").fill("http://ha.local:8123")
+        self.page.locator("#ha-token").fill("token")
+        self.page.locator("#ha-token").blur()
+        self.page.locator("#wizard-speaker").wait_for()
+        self.assertIn("160 playlists", self.page.locator("#wizard-music").inner_text())
+        self.assertNotIn("VSX", self.page.locator("#wizard-speaker").inner_text())
+        self.page.locator("#wizard-speaker").select_option(sonos)
+        self.page.locator("#ha-next").click()
+        with self.page.expect_request("**/config") as saved:
+            self.page.locator("#get-started").click()
+        self.assertEqual(saved.value.post_data_json["updates"]["home_assistant.music_entity"], sonos)
+
+        self.status["phase"] = "READY"
+        for field in self.schema["fields"]:
+            if field["path"].startswith("home_assistant.music_"):
+                field["value"] = vsx if field["path"].endswith("only") else sonos
+        self.page.route("**/setup/music", lambda r: r.fulfill(json=data))
+        self.page.route("**/setup/music/test", lambda r: r.fulfill(json=data["routes"]))
+        self.page.goto("http://localhost/setup")
+        self.page.locator('[data-section="Music Assistant"] > summary').click()
+        self.page.locator(".speaker-table").wait_for()
+        self.assertTrue(self.page.get_by_label("Default: Sonos").is_checked())
+        self.assertTrue(self.page.get_by_label("Default: VSX").is_disabled())
+        self.assertTrue(self.page.get_by_label("Only when named: Sonos").is_disabled())
+        self.page.get_by_role("button", name="Test routing").click()
+        self.page.get_by_text("Default: Sonos · Everywhere: Sonos").wait_for()
+        self.page.get_by_text("Music diagnostics").click()
+        self.assertIn("play_media", self.page.locator("#music-settings details").inner_text())
+        self.page.get_by_label("Only when named: VSX").uncheck()
+        self.page.get_by_label("Default: VSX").check()
+        with self.page.expect_request("**/config") as saved:
+            self.page.locator("#save-cfg").click()
+        self.assertEqual(saved.value.post_data_json["updates"], {
+            "home_assistant.music_entity": vsx, "home_assistant.music_explicit_only": ""})
+        self.assertFalse(any(path.startswith("/ha/music/") for path, _, _ in self.requests))
+
+    def test_music_bar_and_chat_selection(self):
+        sonos, vsx = "media_player.sonos", "media_player.vsx"
+        speakers = [{"id": sonos, "name": "Sonos"}, {"id": vsx, "name": "VSX", "restricted": True}]
+        data = {"players": [{"id": sonos, "player": "Sonos", "room": "Living Room", "state": "playing",
+                             "title": "Blue", "artist": "Singer", "album": "Record", "volume": 30, "position": 7,
+                             "duration": 150, "queue": True, "shuffle": False, "destinations": speakers[1:]}]}
+        self.page.route("**/ha/music/now", lambda r: r.fulfill(json=data))
+        self.page.route("**/ha/music/queue?*", lambda r: r.fulfill(json={"count": 2, "current": "Blue", "next": "Green"}))
+        self.open_chat()
+        bar = self.page.locator("#now-playing")
+        bar.wait_for()
+        self.assertIn("Singer · Record", bar.inner_text())
+        self.assertIn("0:07 / 2:30", bar.inner_text())
+        bar.get_by_role("button", name="Queue").locator("svg").click()
+        self.page.get_by_text("Next: Green", exact=False).wait_for()
+        bar.get_by_role("button", name="Move playback").click()
+        self.assertTrue(bar.get_by_text("Move", exact=True).is_disabled())
+        self.assertFalse(any(path == "/ha/music/control" for path, _, _ in self.requests))
+        bar.get_by_label("Move playback to").select_option(vsx)
+        with self.page.expect_request("**/ha/music/control") as sent:
+            bar.get_by_text("Move", exact=True).click()
+        self.assertEqual(sent.value.post_data_json, {"action": "transfer", "player": sonos, "destination": vsx})
+        data["players"] = []
+        bar.wait_for(state="hidden")
+        choices = {"type": "music_choices", "token": "one", "selected": "", "speakers": speakers,
+                   "items": [{"title": "mix", "kind": "playlist"}, {"title": "Mix", "kind": "playlist"}]}
+        self.emit({"role": "agent", "kind": "observation", "ts": 3,
+                   "payload": {"intent": "play_song", "result": "ambiguous", "artifact": choices}})
+        self.emit({"role": "assistant", "source": "text", "ts": 4, "content": "Choose a speaker."})
+        card = self.page.locator(".music-card")
+        self.assertTrue(card.locator("button").first.is_disabled())
+        card.locator("select").select_option(sonos)
+        with self.page.expect_request("**/ha/music/select") as sent:
+            card.locator(".music-item").last.get_by_text("Queue", exact=True).click()
+        self.assertEqual(sent.value.post_data_json, {"token": "one", "index": 1, "player": sonos, "action": "queue"})
+
+    def test_music_bar_remembers_minimize_and_sidebar_reopen(self):
+        sonos = "media_player.sonos"
+        data = {"players": [{"id": sonos, "player": "Sonos", "room": "Living Room", "state": "playing",
+                             "title": "Blue", "artist": "Singer", "album": "Record", "volume": 30, "position": 7,
+                             "duration": 150, "queue": False, "shuffle": None, "destinations": []}]}
+        self.page.route("**/ha/music/now", lambda r: r.fulfill(json=data))
+        self.open_chat()
+        bar = self.page.locator("#now-playing")
+        bar.wait_for()
+        sidebar_toggle = self.page.locator("#music-toggle")
+        self.assertTrue(sidebar_toggle.is_hidden())
+        bar.get_by_role("button", name="Minimize now playing").click()
+        self.assertTrue(bar.is_hidden())
+        self.assertTrue(sidebar_toggle.is_visible())
+        self.page.reload()
+        sidebar_toggle.wait_for()
+        self.assertTrue(bar.is_hidden())
+        # An idle period clears the shortcut, but only the user restores the bar.
+        players = data["players"]
+        data["players"] = []
+        self.page.evaluate("document.dispatchEvent(new Event('music-changed'))")
+        sidebar_toggle.wait_for(state="hidden")
+        self.assertTrue(bar.is_hidden())
+        data["players"] = players
+        players[0].update(state="paused", title="Green")
+        self.page.evaluate("document.dispatchEvent(new Event('music-changed'))")
+        sidebar_toggle.wait_for()
+        self.assertTrue(bar.is_hidden())
+        sidebar_toggle.click()
+        self.assertTrue(bar.is_visible())
+        self.assertIn("Green", bar.inner_text())
+        self.assertTrue(sidebar_toggle.is_hidden())
+        self.page.reload()
+        bar.get_by_role("button", name="Resume").wait_for()
+        self.assertTrue(sidebar_toggle.is_hidden())
+        self.assertFalse(any(path == "/ha/music/control" for path, _, _ in self.requests))
+
+    def test_music_minimize_with_storage_blocked(self):
+        self.page.add_init_script("""Object.defineProperty(window, 'localStorage', {
+            get() { throw new DOMException('Storage blocked', 'SecurityError'); }
+        });""")
+        data = {"players": [{"id": "media_player.sonos", "player": "Sonos", "state": "playing",
+                             "title": "Blue", "destinations": []}]}
+        self.page.route("**/ha/music/now", lambda r: r.fulfill(json=data))
+        self.open_chat()
+        minimize = self.page.get_by_role("button", name="Minimize now playing")
+        minimize.press("Enter")
+        show = self.page.locator("#music-toggle")
+        self.assertTrue(show.evaluate("b => document.activeElement === b"))
+        self.assertTrue(self.page.locator("#now-playing").is_hidden())
+        show.press("Space")
+        self.assertTrue(minimize.evaluate("b => document.activeElement === b"))
+        self.assertFalse(any(path == "/ha/music/control" for path, _, _ in self.requests))
+
+    def test_music_controls_fit_and_restore_from_mobile_drawer(self):
+        data = {"players": [{"id": "media_player.sonos", "player": "Sonos", "state": "playing",
+                             "title": "A long track title " * 10, "volume": 30, "duration": 150, "position": 7,
+                             "queue": True, "shuffle": True, "destinations": [{"id": "other", "name": "Other"}]}]}
+        data["players"].append(dict(data["players"][0], id="other", player="Another speaker", state="paused"))
+        self.page.route("**/ha/music/now", lambda r: r.fulfill(json=data))
+        self.open_chat()
+        bar = self.page.locator("#now-playing")
+        minimize = bar.get_by_role("button", name="Minimize now playing")
+        minimize.wait_for()
+        for width in (1280, 720, 320):
+            self.page.set_viewport_size({"width": width, "height": 700})
+            bounds = bar.bounding_box()
+            corner = minimize.bounding_box()
+            self.assertLessEqual(corner["y"] - bounds["y"], 12)
+            self.assertLessEqual(bounds["x"] + bounds["width"] - corner["x"] - corner["width"], 16)
+            self.assertTrue(bar.evaluate("el => el.scrollWidth <= el.clientWidth"))
+            self.assertGreater(bar.locator(".media-copy").bounding_box()["width"], 85)
+            self.assertEqual(corner["width"], self.page.locator("#satellite-btn").bounding_box()["width"])
+            self.assertEqual(bar.get_by_role("button", name="Pause").bounding_box()["width"],
+                             self.page.locator("#send").bounding_box()["width"])
+        minimize.click()
+        self.page.reload()
+        self.page.locator("#menu-toggle").click()
+        self.page.get_by_role("button", name="Show now playing").click()
+        self.assertTrue(bar.is_visible())
+        self.assertEqual(self.page.locator("#menu-toggle").get_attribute("aria-expanded"), "false")
+        self.assertFalse(any(path == "/ha/music/control" for path, _, _ in self.requests))
 
     def test_home_assistant_token_flow_in_wizard_and_settings(self):
         self.page.route('**/setup/integration-token', lambda route: route.fulfill(

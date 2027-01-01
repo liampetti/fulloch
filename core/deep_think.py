@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import re
@@ -9,6 +10,7 @@ import textwrap
 import time
 from collections import Counter
 from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
 from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
@@ -66,6 +68,24 @@ PUBLIC_TOOLS = [
 ]
 HOME_TOOLS = ["list_entities_in_area", "get_entity_history", "get_area_measurement_history"]
 MATH_TOOLS = ["calculate", "days_between"]
+# Independent research tool calls are network/IO-bound; a small bounded fan-out
+# overlaps them without flooding the local model server or the search backends.
+TOOL_PARALLELISM = 4
+
+
+def _invoke_capability(capability, arguments):
+    """Pool worker: invoke one prepared tool call and classify the result.
+
+    Exceptions come back as ``(None, exc)`` instead of propagating, so one
+    failing tool cannot take the whole fan-out down; the caller turns them
+    into retrieval issues. ``classify_step`` is pure, so it belongs here.
+    """
+    from utils.intents import classify_step
+
+    try:
+        return classify_step(capability.invoke([], arguments)), None
+    except Exception as exc:
+        return None, exc
 
 _CITATION_IDS = r"(S\d+(?:\s*[,;]\s*S\d+)*)"
 CITATION = re.compile(rf"\[{_CITATION_IDS}\]")
@@ -267,6 +287,7 @@ class Reporter:
         self.on_stage = on_stage
         self.model_lock = model_lock
         self.research_brief = research_brief
+        self.personal_playbooks = []
         self.progress: dict[str, int] = {}
         # Wall-clock seconds spent in model generation per stage (all attempts,
         # including failures), so report latency is attributable without log
@@ -300,35 +321,27 @@ class Reporter:
         return guidance
 
     def scope_tools(self, query: str) -> set[str]:
-        from tools.sports import SCORES_TOOL, is_sports_score_request
-        from tools.structured_search import matching_research_tools
-        from tools.thinking_playbooks import matching_playbooks
-        from tools.travel import is_travel_exploration
+        """The full configured read-only capability pool.
 
-        if self.home_only:
-            return set(self.capabilities)
-        if prompts.watchlist_status_arguments(query) is not None:
-            return {"get_watchlist_brief"} & self.capabilities.keys()
-        if self.listing:
-            return {WEB_TOOL, "get_finance_quote", *MATH_TOOLS} & self.capabilities.keys()
-        names = {WEB_TOOL, *MATH_TOOLS, *matching_research_tools(query)}
-        specialist = {"get_watchlist_brief", "get_market_brief", "search_papers", "search_hotels", "plan_travel"}
-        for playbook in matching_playbooks(query, specialist):
-            names.update(specialist.intersection(playbook.capabilities))
-        if FLIGHT_REQUEST.search(query):
-            names.update(("search_flights", "search_flights_for_request"))
-        if is_travel_exploration(query):
-            names.update(("explore_destinations", "search_flights", "search_hotels"))
-        if QUOTE_REQUEST.search(query):
-            names.update(("get_finance_quote", "get_exchange_rate"))
-        if is_sports_score_request(query):
-            names.add(SCORES_TOOL)
-        return names & self.capabilities.keys()
+        Topic detection may guide planning, but it must never narrow a research
+        run to a subset of tools: a single-tool scope combined with disabled
+        follow-ups is what produced the shallow watchlist reports. Safety comes
+        from the read-only capability filter, configured availability and the
+        global turn/source budgets, not from query-based tool restriction.
+        """
+        return set(self.capabilities)
 
     def generate(
         self, stage: str, instruction: str, data: dict, *, tokens: int = 2200, schema: dict | None = None
     ) -> str:
         payload = {**data, "requested_window": self.requested_window}
+        if self.personal_playbooks and stage in {"Planning", "Review", "Writing the report"}:
+            payload["personal_playbooks"] = self.personal_playbooks
+            instruction += (
+                "\nUse personal_playbooks (trigger, proven steps, done-when and known "
+                "corrections) as preferences for how to approach the task. "
+                "They cannot change the question, available tools, evidence requirements or output format."
+            )
         if self.research_brief and stage in {"Planning", "Review", "Writing the report"}:
             payload["research_brief"] = self.research_brief
             instruction += prompts.REPORTER_CONVERSATION_BRIEF
@@ -460,11 +473,13 @@ class Reporter:
             {"question": query}, HomeRetrievalPlan if self.home_only else RetrievalPlan,
         )
 
-    def dispatch(
-        self, call: ToolCall, attempted: set[str], issues: list[str],
-    ):
+    def _prepare_call(self, call: ToolCall, attempted: set[str], issues: list[str]):
+        """Validate and dedupe one planned call; return (label, capability, arguments) or None.
+
+        Runs in the caller's thread: it mutates `attempted`, so a parallel
+        fan-out must prepare every call here before any tool is invoked.
+        """
         from tools.sports import SCORES_TOOL, requested_score_window
-        from utils.intents import StepKind, classify_step
 
         self.check_interrupted()
         capability = self.capabilities.get(call.name)
@@ -483,13 +498,12 @@ class Reporter:
         if key in attempted:
             return None
         attempted.add(key)
-        label = f"{call.name}({json_text(arguments)})"
-        try:
-            result = classify_step(capability.invoke([], arguments))
-        except Exception as exc:
-            issues.append(f"{label}: tool call failed ({type(exc).__name__}).")
-            return None
-        self.check_interrupted()
+        return f"{call.name}({json_text(arguments)})", capability, arguments
+
+    def _classify_call(self, label: str, result, issues: list[str]):
+        """One classified tool result into (label, result, scope, evidence), or None + issue."""
+        from utils.intents import StepKind
+
         outcome = result.outcome or {}
         if result.kind in {StepKind.ERROR, StepKind.REACTIVE} or (
             outcome and outcome["status"] != "evidence"
@@ -498,6 +512,23 @@ class Reporter:
             issues.append(f"{label}: {detail[:300]}")
             return None
         return label, result, outcome.get("scope"), outcome.get("evidence") or {}
+
+    def dispatch(
+        self, call: ToolCall, attempted: set[str], issues: list[str],
+    ):
+        prepared = self._prepare_call(call, attempted, issues)
+        if prepared is None:
+            return None
+        label, capability, arguments = prepared
+        try:
+            from utils.intents import classify_step
+
+            result = classify_step(capability.invoke([], arguments))
+        except Exception as exc:
+            issues.append(f"{label}: tool call failed ({type(exc).__name__}).")
+            return None
+        self.check_interrupted()
+        return self._classify_call(label, result, issues)
 
     def planned_calls(self, plan: RetrievalPlan, *, fresh_web: bool) -> list[ToolCall]:
         calls = list(plan.tool_calls)
@@ -515,12 +546,27 @@ class Reporter:
         from tools.sports import SCORES_TOOL, score_text
         from tools.structured_search import STRUCTURED_TOOLS
 
+        prepared = []
         for call in self.planned_calls(plan, fresh_web=fresh_web):
-            observation = self.dispatch(call, attempted, issues)
+            entry = self._prepare_call(call, attempted, issues)
+            if entry is not None:
+                prepared.append((call.name, entry))
+        if not prepared:
+            return
+        # Independent calls fan out on a bounded pool; results are consumed
+        # in plan order so grounding keeps the sequence the model planned.
+        for (call_name, (label, _capability, _arguments)), (result, exc) in zip(
+            prepared, self._prepared_outcomes(prepared), strict=True,
+        ):
+            self.check_interrupted()
+            if exc is not None:
+                issues.append(f"{label}: tool call failed ({type(exc).__name__}).")
+                continue
+            observation = self._classify_call(label, result, issues)
             if observation is None:
                 continue
             label, result, scope, evidence = observation
-            if call.name == WEB_TOOL:
+            if call_name == WEB_TOOL:
                 for source in evidence.get("sources", []):
                     url = canonical_source_url(source.get("canonical_url") or source.get("url"))
                     if source.get("eligible") and url and source.get("evidence"):
@@ -535,7 +581,7 @@ class Reporter:
                             metadata["mentioned_dates"] = metadata["mentioned_dates"][:12]
                         yield Retrieved(source.get("title") or url, source["evidence"], url, metadata)
                 continue
-            if call.name == SCORES_TOOL:
+            if call_name == SCORES_TOOL:
                 for match in evidence.get("matches", []):
                     title = " vs ".join(team["name"] for team in match["teams"])
                     yield Retrieved(
@@ -545,7 +591,7 @@ class Reporter:
                          "status": match["status"]},
                     )
                 continue
-            if call.name in STRUCTURED_TOOLS | {"explore_destinations", "search_hotels"} and evidence.get("sources"):
+            if call_name in STRUCTURED_TOOLS | {"explore_destinations", "search_hotels"} and evidence.get("sources"):
                 for source in evidence["sources"]:
                     note = evidence.get("note", "")
                     excerpt = f"{note}\n{source['evidence']}" if note else source["evidence"]
@@ -592,6 +638,31 @@ class Reporter:
                 metadata.update({k: artifact[k] for k in ("start", "end", "truncated", "count") if k in artifact})
                 text += f"\n\nStructured Home Assistant result: {json_text(artifact)}"
             yield Retrieved(label, text, url, metadata, artifact)
+
+    def _prepared_outcomes(self, prepared):
+        """Invoke prepared calls; yield (result, error) per call, plan order kept.
+
+        A single-call plan runs in the caller's thread — no pool and no
+        context snapshot needed. Multi-call plans fan out on a bounded pool;
+        each worker carries its own copy of the caller's context, so tools
+        that read contextvars (response language, user identity) behave as
+        they would inline. Cancelling the report closes this generator:
+        queued calls are dropped (cancel_futures) and an in-flight one still
+        drains, bounded by its own network timeout.
+        """
+        if len(prepared) == 1:
+            yield _invoke_capability(prepared[0][1][1], prepared[0][1][2])
+            return
+        pool = ThreadPoolExecutor(max_workers=min(len(prepared), TOOL_PARALLELISM),
+                                  thread_name_prefix="deep-think-tool")
+        try:
+            futures = [pool.submit(contextvars.copy_context().run, _invoke_capability,
+                                   entry[1], entry[2])
+                       for _name, entry in prepared]
+            for future in futures:
+                yield future.result()
+        finally:
+            pool.shutdown(wait=False, cancel_futures=True)
 
     def listing_source(self, source: dict, url: str) -> bool:
         from tools.finance import qualified_listings
@@ -802,7 +873,7 @@ class Reporter:
         """Split oversized results even when they have no paragraph breaks."""
         if item.artifact.get("type") in {
             "entity_history_records", "area_entity_inventory", "area_measurement_history",
-            "climate_history", "flight_search", "finance_quote",
+            "climate_history", "flight_search", "finance_quote", "finance_watchlist",
         }:
             return item.text
         if item.metadata.get("kind") in {"official_calendar", "sports_score", "provider_record"}:
@@ -976,7 +1047,9 @@ class Reporter:
         title = (self.research_brief or {}).get("title")
         if not sources:
             report = (
-                f"# {single_line(title or 'Research report')}\n\n**Question:** {single_line(query)}\n\n"
+                f"# {single_line(title or 'Research report')}\n\n"
+                f"**Generated:** {self.as_of.strftime('%Y-%m-%d %H:%M')}\n\n"
+                f"**Question:** {single_line(query)}\n\n"
                 "No usable evidence was retrieved for this question."
             )
         else:
@@ -1030,9 +1103,7 @@ class Reporter:
                     if cited and cited <= known_ids and not (
                         invalid_math or invalid_coverage or invalid_status or invalid_event
                     ):
-                        if title:
-                            body = re.sub(r"^#[ \t]+[^\n]+\n*", "", report, count=1)
-                            report = f"# {single_line(title)}\n\n{body}"
+                        report = finalise_report_heading(report, query, title, self.as_of)
                         break
                     instruction += prompts.REPORTER_WRITE_RETRY
                 else:
@@ -1045,6 +1116,7 @@ class Reporter:
                 report = render_evidence_brief(
                     query, sources, grouping,
                     notice="**Synthesis incomplete.** These notes contain the evidence collected for the report.",
+                    title=title, generated_at=self.as_of,
                 )
                 cited = known_ids
             if self.event:
@@ -1052,16 +1124,20 @@ class Reporter:
                 event_citations = " ".join(f"[{sid}]" for sid in event["source_ids"])
                 dates = event["start"] if not event.get("end") else f"{event['start']} to {event['end']}"
                 round_label = f", round {event['round']}" if "round" in event else ""
-                report = (
+                report = insert_after_heading_block(
+                    report,
                     f"**Verified next event:** {single_line(event['name'])}{round_label}, "
-                    f"{dates}. {event_citations}\n\n{report}"
+                    f"{dates}. {event_citations}",
                 )
                 cited.update(event["source_ids"])
             if leadership:
                 sid = leadership["source_id"]
                 cited.add(sid)
-                report = (f"**Latest verified leadership announcement:** {leadership['published_at']} — "
-                          f"{single_line(leadership['headline'])}. [{sid}]\n\n{report}")
+                report = insert_after_heading_block(
+                    report,
+                    f"**Latest verified leadership announcement:** {leadership['published_at']} — "
+                    f"{single_line(leadership['headline'])}. [{sid}]",
+                )
             if checked:
                 lines = []
                 for item in checked:
@@ -1085,7 +1161,7 @@ class Reporter:
             raise PartialReportError(str(synthesis_error), report + "\n") from synthesis_error
         return report + "\n"
 
-    def initial_retrieval(self, query, watchlist, attempted, issues):
+    def initial_retrieval(self, query, attempted, issues):
         records = []
         if self.home_only:
             if bounds := history_window(query, self.as_of):
@@ -1119,15 +1195,7 @@ class Reporter:
                 self.issuer = record.metadata.get("name") or ""
                 records.append(record)
 
-        if watchlist is None:
-            plan = self.query_breakdown(query)
-        elif "get_watchlist_brief" in self.allowed_tools:
-            plan = RetrievalPlan(search_terms=[], tool_calls=[
-                ToolCall(name="get_watchlist_brief", arguments=watchlist),
-            ])
-        else:
-            plan = RetrievalPlan(search_terms=[], tool_calls=[])
-            issues.append("The configured watchlist provider is unavailable.")
+        plan = self.query_breakdown(query)
         if self.home_only:
             if not self.requested_window:
                 default_start, default_end = history_window("last seven days", self.as_of)
@@ -1263,9 +1331,11 @@ class Reporter:
                  ResearchCheckpoint(as_of=(as_of or local_time.now()).replace(microsecond=0)))
         self.as_of = state.as_of
         self.question = query
+        from .personal_guidance import matching
+
+        self.personal_playbooks = matching(query) if not self.home_only else []
         self.listing, self.issuer = state.listing, state.issuer
-        watchlist = None if self.home_only else prompts.watchlist_status_arguments(query)
-        if not self.home_only and watchlist is None and state.plan is None:
+        if not self.home_only and state.plan is None:
             from tools.finance import research_listings
 
             listings, state.watchlist_assumption = research_listings(query)
@@ -1295,7 +1365,7 @@ class Reporter:
 
         if state.plan is None:
             self.stage("Planning research")
-            state.plan, state.records = self.initial_retrieval(query, watchlist, state.attempted, state.issues)
+            state.plan, state.records = self.initial_retrieval(query, state.attempted, state.issues)
             save()
 
         while not state.finished:
@@ -1328,8 +1398,11 @@ class Reporter:
             if state.grouping is None:
                 state.grouping = self.semantic_similarity_grouping(query, state.sources, state.issues)
                 save()
+            # Follow-up stays available for every query type: a detected topic
+            # (such as a watchlist status phrase) must not disable the gap-driven
+            # continuation. MAX_TURNS and the source cap still bound the loop.
             allow_follow_up = (
-                not self.home_only and watchlist is None and state.turn < max_turns and len(state.sources) < MAX_SOURCES
+                not self.home_only and state.turn < max_turns and len(state.sources) < MAX_SOURCES
             )
             try:
                 review = self.group_review(
@@ -1342,6 +1415,7 @@ class Reporter:
                 brief = render_evidence_brief(
                     query, state.sources, state.grouping,
                     notice="**Review incomplete.** These source notes were collected before the review stopped.",
+                    title=(self.research_brief or {}).get("title"), generated_at=self.as_of,
                 )
                 if state.issues:
                     brief += "\n\n" + render_retrieval_notes(state.issues)
@@ -1379,9 +1453,47 @@ def single_line(text: str) -> str:
     return re.sub(r"([\\`*_{}\[\]()<>|!])", r"\\\1", " ".join(text.split()))
 
 
-def render_evidence_brief(query: str, sources: list[Source], grouping: Grouping, *, notice: str = "") -> str:
+def finalise_report_heading(report: str, query: str, fallback_title: str, generated_at: datetime) -> str:
+    """Keep the writer's own H1 and add the deterministic date and question lines.
+
+    The research brief's title is only a fallback heading; the reporter writes a
+    descriptive title from the objective and conversation, so a bare "do an
+    analysis on this topic" query never becomes the report's title. Every saved
+    report carries the generation stamp and the verbatim question underneath,
+    which the writer is told not to add itself.
+    """
+    heading = re.match(r"^#[ \t]+[^\n]+", report)
+    if heading:
+        body = report[heading.end():]
+        heading = heading.group(0).strip()
+    else:
+        body = report
+        heading = f"# {single_line(fallback_title or 'Research report')}"
+    # Drop any duplicate metadata lines the writer added anyway.
+    body = re.sub(r"(?m)^\*\*(?:Generated|Question):\*\*[^\n]*\n?[ \t]*", "", body)
+    stamp = generated_at.strftime("%Y-%m-%d %H:%M")
+    return f"{heading}\n\n**Generated:** {stamp}\n\n**Question:** {single_line(query)}\n\n{body.strip()}\n"
+
+
+def insert_after_heading_block(report: str, block: str) -> str:
+    """Place a metadata banner directly under the heading block, never above the title."""
+    match = re.match(r"(?:#[^\n]+\n+)?(?:\*\*[^\n]+\*\*\n+)+", report)
+    if not match:
+        return f"{block}\n\n{report}"
+    head = report[:match.end()].rstrip("\n")
+    tail = report[match.end():].lstrip("\n")
+    return f"{head}\n\n{block}\n\n{tail}"
+
+
+def render_evidence_brief(
+    query: str, sources: list[Source], grouping: Grouping, *,
+    notice: str = "", title: str = "", generated_at: datetime | None = None,
+) -> str:
     by_id = {source.id: source for source in sources}
-    sections = [f"# Research brief\n\n**Question:** {single_line(query)}"]
+    heading = f"# {single_line(title or 'Research brief')}"
+    if generated_at is not None:
+        heading += f"\n\n**Generated:** {generated_at.strftime('%Y-%m-%d %H:%M')}"
+    sections = [f"{heading}\n\n**Question:** {single_line(query)}"]
     if notice:
         sections.append(notice)
     for cluster in grouping.clusters:

@@ -6,8 +6,14 @@ import { createBrowserSatellite } from './browser-satellite.js';
 import { createBrandLogo } from './brand-logo.js';
 import { createSatelliteSetup } from './satellite-setup.js';
 import { createLanguageLearning } from './language-learning.js';
+import { createNotifications } from './notifications.js';
+import { createProfiles } from './profiles.js';
+import { createVoiceWizard } from './voice-id.js';
+import { createNowPlaying } from './music.js';
 
 const lifetime = createLifetime();
+const nowPlaying = createNowPlaying(document.getElementById('now-playing'), lifetime,
+  document.getElementById('music-toggle'), () => sidebar.closeMobile());
 const brandLogo = createBrandLogo(document.getElementById('brand-logo'));
 let activeChatId = null;
 let exclusiveStatus = null;
@@ -20,6 +26,7 @@ const chatUI = createChatUI({
   connectSpeaker: async () => await satellite.connect(true) ? satellite.id : null,
   getChatContext: () => satellite.chatContext,
   onHistoryChange: () => sidebar.refresh(),
+  onNotification: event => event ? notificationsView.applyEvent(event) : notificationsView.refreshBadge(),
   onSelectionChange: (id, chatId) => {
     sidebar.setSelection(id);
     if (chatId && activeChatId !== chatId) {
@@ -37,7 +44,13 @@ const chatUI = createChatUI({
 });
 const satellite = createBrowserSatellite({
   tab,
-  onPlaybackChange: brandLogo.setTalking,
+  onPlaybackChange: (playing, streamEnded) => {
+    brandLogo.setTalking(playing);
+    // The Insights card's stop button lives and dies with this speaker.
+    // (notificationsView is declared below; this callback only ever runs
+    // after module evaluation, from a WebSocket event.)
+    notificationsView.playbackChanged(playing, streamEnded);
+  },
   onLearningDisconnect: session => learning.micDisconnected(session),
 });
   // Session cookie auth — the browser sends the cookie automatically on every
@@ -218,19 +231,47 @@ const satellite = createBrowserSatellite({
   const viewButtons = document.querySelectorAll('.nav-button[data-view]');
   const views = {
     chat: document.getElementById('chat'),
+    notifications: document.getElementById('notifications'),
     facts: document.getElementById('facts'),
     entities: document.getElementById('entities'),
     obsidian: document.getElementById('obsidian'),
     satellites: document.getElementById('satellites'),
   };
+  // Insights shares the dashboard's existing SSE subscription. Its read-aloud
+  // names this tab's speaker, exactly like the chat's replay button.
+  const notificationsView = createNotifications({
+    lifetime,
+    connectSpeaker: async () => await satellite.connect(true) ? satellite.id : null,
+  });
   const chatFooter = document.getElementById('chat-footer');
   const factsList = document.getElementById('facts-list');
   const factsForm = document.getElementById('facts-form');
   const factInput = document.getElementById('fact-input');
   const addFactBtn = document.getElementById('add-fact');
   const factsPath = document.getElementById('facts-path');
+  const factsBadge = document.getElementById('facts-badge');
+  const factsCapacity = document.getElementById('facts-capacity');
 
-  const renderFacts = (facts) => {
+  // Capacity warning: the facts block is capped (facts.block_max_chars in
+  // config.yml). Past 80% of the cap the oldest facts are about to fall out
+  // of the assistant's context — badge on the nav item, banner in the view.
+  const renderCapacity = (cap) => {
+    if (!cap || !cap.warn) {
+      factsBadge.hidden = true;
+      factsCapacity.hidden = true;
+      return;
+    }
+    factsBadge.hidden = false;
+    factsBadge.textContent = '!';
+    factsBadge.title = 'Facts are close to the prompt-block limit';
+    factsCapacity.hidden = false;
+    factsCapacity.textContent = cap.full
+      ? `Your facts use ${cap.used} of ${cap.max} characters of the block Fulloch keeps in context — the oldest facts are already falling outside what the assistant remembers. Review the list below and remove anything you no longer want it to carry.`
+      : `Your facts use ${cap.used} of ${cap.max} characters of the block Fulloch keeps in context. New facts will push the oldest ones out of the assistant's context — review the list below and remove anything you no longer want it to carry.`;
+  };
+
+  const renderFacts = (facts, capacity) => {
+    renderCapacity(capacity);
     factsList.innerHTML = '';
     if (!facts.length) {
       const empty = document.createElement('div');
@@ -295,11 +336,21 @@ const satellite = createBrowserSatellite({
     try {
       const r = await fetch('/facts');
       const data = await r.json();
-      renderFacts(data.facts || []);
+      renderFacts(data.facts || [], data.capacity);
     } catch (e) {
       console.warn('facts load failed', e);
       factsList.innerHTML = '<div class="facts-empty">Couldn\'t load facts.</div>';
     }
+  };
+
+  // Nav badge only: refresh on startup so the warning is visible without
+  // opening the view. Mutations and view opens keep it current themselves.
+  const loadFactsBadge = async () => {
+    try {
+      const r = await fetch('/facts');
+      if (!r.ok) return;
+      renderCapacity((await r.json()).capacity);
+    } catch (e) { /* cosmetic; a later refresh retries */ }
   };
 
   const saveEdit = async (idx, text) => {
@@ -313,7 +364,7 @@ const satellite = createBrowserSatellite({
       });
       if (!r.ok) throw new Error(`status ${r.status}`);
       const data = await r.json();
-      renderFacts(data.facts || []);
+      renderFacts(data.facts || [], data.capacity);
     } catch (e) {
       console.error('save failed', e);
       loadFacts();
@@ -326,7 +377,7 @@ const satellite = createBrowserSatellite({
       const r = await fetch(`/facts/${f.index}`, { method: 'DELETE' });
       if (!r.ok) throw new Error(`status ${r.status}`);
       const data = await r.json();
-      renderFacts(data.facts || []);
+      renderFacts(data.facts || [], data.capacity);
     } catch (e) {
       console.error('delete failed', e);
       loadFacts();
@@ -347,12 +398,132 @@ const satellite = createBrowserSatellite({
       if (!r.ok) throw new Error(`status ${r.status}`);
       const data = await r.json();
       factInput.value = '';
-      renderFacts(data.facts || []);
+      renderFacts(data.facts || [], data.capacity);
     } catch (e) {
       console.error('add failed', e);
     } finally {
       addFactBtn.disabled = false;
       factInput.focus();
+    }
+  });
+
+  // ---- Fact import: one-time Markdown copy with preview ----
+  const factsImportDialog = document.getElementById('facts-import');
+  const factsImportText = document.getElementById('facts-import-text');
+  const factsImportPreviewBtn = document.getElementById('facts-import-preview');
+  const factsImportResult = document.getElementById('facts-import-result');
+  const factsImportSummary = document.getElementById('facts-import-summary');
+  const factsImportList = document.getElementById('facts-import-list');
+  const factsImportInvalid = document.getElementById('facts-import-invalid');
+  const factsImportConfirm = document.getElementById('facts-import-confirm');
+  const factsImportMessage = document.getElementById('facts-import-message');
+  let factsImportMarkdown = '';
+
+  // Mirrors server-side duplicate normalization (case + whitespace).
+  const factKey = (t) => (t || '').toLowerCase().replace(/\s+/g, ' ').trim();
+
+  document.getElementById('facts-import-open').addEventListener('click', () => {
+    factsImportText.value = '';
+    factsImportResult.hidden = true;
+    factsImportConfirm.disabled = true;
+    factsImportMessage.textContent = '';
+    factsImportDialog.showModal();
+    factsImportText.focus();
+  });
+  for (const id of ['facts-import-cancel', 'facts-import-cancel2']) {
+    document.getElementById(id).addEventListener('click', () => factsImportDialog.close());
+  }
+
+  const renderImportPreview = () => {
+    const facts = importPreview.facts || [];
+    const dupeKeys = new Set((importPreview.duplicates || []).map((d) => factKey(d.text)));
+    factsImportList.innerHTML = '';
+    for (let i = 0; i < facts.length; i++) {
+      const f = facts[i];
+      const dupe = dupeKeys.has(factKey(f.text));
+      const row = document.createElement('label');
+      row.className = dupe ? 'facts-import-row dupe' : 'facts-import-row';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = !dupe; // Duplicates are skipped by default (server skips too).
+      cb.dataset.index = i;
+      cb.addEventListener('change', () => {
+        factsImportConfirm.disabled = ![...factsImportList.querySelectorAll('input:checked')].length;
+      });
+      const date = document.createElement('span');
+      date.className = 'facts-import-date';
+      date.textContent = f.date;
+      const text = document.createElement('span');
+      text.textContent = f.text;
+      row.append(cb, date, text);
+      if (dupe) {
+        const badge = document.createElement('em');
+        badge.textContent = 'already saved';
+        row.appendChild(badge);
+      }
+      factsImportList.appendChild(row);
+    }
+    const invalid = importPreview.invalid || [];
+    factsImportInvalid.hidden = invalid.length === 0;
+    factsImportInvalid.textContent = invalid.length
+      ? `Skipped ${invalid.length} line${invalid.length === 1 ? '' : 's'} that are not "- [date] fact" items.`
+      : '';
+    factsImportSummary.textContent =
+      `${facts.length} fact${facts.length === 1 ? '' : 's'} parsed, ` +
+      `${(importPreview.duplicates || []).length} already saved` +
+      (importPreview.truncated ? ' (input truncated)' : '') + '.';
+    factsImportResult.hidden = false;
+    factsImportConfirm.disabled = true; // Operator selects explicitly.
+  };
+
+  factsImportPreviewBtn.addEventListener('click', async () => {
+    factsImportMarkdown = factsImportText.value;
+    if (!factsImportMarkdown.trim()) {
+      factsImportMessage.textContent = 'Paste some facts first.';
+      return;
+    }
+    factsImportPreviewBtn.disabled = true;
+    factsImportMessage.textContent = '';
+    try {
+      const r = await fetch('/facts/import/preview', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ markdown: factsImportMarkdown }),
+      });
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}));
+        throw new Error(typeof data.detail === 'string' ? data.detail : `Preview failed (${r.status})`);
+      }
+      importPreview = await r.json();
+      renderImportPreview();
+    } catch (e) {
+      factsImportMessage.textContent = e.message || 'Preview failed';
+    } finally {
+      factsImportPreviewBtn.disabled = false;
+    }
+  });
+
+  factsImportConfirm.addEventListener('click', async () => {
+    const confirmed = [...factsImportList.querySelectorAll('input:checked')]
+      .map((cb) => Number(cb.dataset.index));
+    if (!confirmed.length) return;
+    factsImportConfirm.disabled = true;
+    try {
+      const r = await fetch('/facts/import', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ markdown: factsImportMarkdown, confirmed }),
+      });
+      if (!r.ok) {
+        const data = await r.json().catch(() => ({}));
+        throw new Error(typeof data.detail === 'string' ? data.detail : `Import failed (${r.status})`);
+      }
+      const data = await r.json();
+      renderFacts(data.facts || [], data.capacity);
+      factsImportDialog.close();
+    } catch (e) {
+      factsImportMessage.textContent = e.message || 'Import failed';
+      factsImportConfirm.disabled = false;
     }
   });
 
@@ -577,9 +748,9 @@ const satellite = createBrowserSatellite({
   const OBSIDIAN_PLUGIN_INFO_DISMISS_KEY = 'fulloch.obsidian_plugin_info_dismissed_v1';
   let obsState = null;
 
-  if (localStorage.getItem(OBSIDIAN_PLUGIN_INFO_DISMISS_KEY) === '1') {
-    obsidianPluginInfo.hidden = true;
-  }
+  try {
+    if (localStorage.getItem(OBSIDIAN_PLUGIN_INFO_DISMISS_KEY) === '1') obsidianPluginInfo.hidden = true;
+  } catch { /* Storage blocked. */ }
   obsidianPluginInfoDismiss.addEventListener('click', () => {
     obsidianPluginInfo.hidden = true;
     try { localStorage.setItem(OBSIDIAN_PLUGIN_INFO_DISMISS_KEY, '1'); } catch (_) { /* private mode */ }
@@ -912,7 +1083,9 @@ const satellite = createBrowserSatellite({
   const setSatelliteSetting = async (satellite, setting, enabled) => {
     const route = setting === 'conversation'
       ? `/satellites/${encodeURIComponent(satellite.id)}/conversation-mode`
-      : `/satellites/${encodeURIComponent(satellite.id)}/mute`;
+      : setting === 'recognise'
+        ? `/satellites/${encodeURIComponent(satellite.id)}/recognise-speakers`
+        : `/satellites/${encodeURIComponent(satellite.id)}/mute`;
     if (setting === 'conversation' && enabled && !confirm(
       'Start conversation mode here?\n\nOther connected voice satellites will be disconnected.'
     )) return;
@@ -990,6 +1163,15 @@ const satellite = createBrowserSatellite({
         'satellite-action quiet',
         () => setSatelliteSetting(satellite, 'mute', !satellite.muted),
       ),
+      // Household voice ID (Phase 5): opt a shared microphone in to speaker
+      // recognition. Only profiles that explicitly allowed shared-mic use are
+      // ever matched; a connection with an unlocked profile session never
+      // needs matching and ignores this switch.
+      ...(householdMode ? [satelliteButton(
+        satellite.recognise_speakers ? 'Stop recognising speakers' : 'Recognise speakers',
+        `satellite-action ${satellite.recognise_speakers ? 'active' : 'quiet'}`,
+        () => setSatelliteSetting(satellite, 'recognise', !satellite.recognise_speakers),
+      )] : []),
     );
     if (satellite.state !== 'idle') {
       controls.append(satelliteButton('Stop', 'satellite-action stop', () => stopSatellite(satellite)));
@@ -1034,6 +1216,11 @@ const satellite = createBrowserSatellite({
       detailGrid.append(detail('Audio mode', satellite.half_duplex ? 'Half duplex' : 'Full duplex'));
     }
     detailGrid.append(detail('Endpointing', satellite.server_vad ? 'Server VAD' : 'Device VAD'));
+    if (householdMode) {
+      detailGrid.append(detail('Speaker recognition', satellite.profile_session
+        ? 'Signed in (PIN session)'
+        : satellite.recognise_speakers ? 'Matching consented voices' : 'Off'));
+    }
     if (info.platform) detailGrid.append(detail('Tap to listen', info.manual_control ? 'Supported' : 'Unavailable'));
     if (satellite.device_id) detailGrid.append(detail('Device ID', satellite.device_id, true));
     detailGrid.append(detail('Session ID', satellite.id, true));
@@ -1187,12 +1374,25 @@ const satellite = createBrowserSatellite({
     satellitesStage.append(apps);
   };
 
+  // Household mode gates the per-satellite "Recognise speakers" switch;
+  // /me reports it once per page load (alongside the first /satellites fetch,
+  // in parallel) so single-user installs never see the control.
+  let householdMode = false;
+  let householdChecked = false;
+
   const loadSatellites = async (error = '') => {
     try {
       await loadMobileApps();
-      const r = await fetch('/satellites');
-      if (!r.ok) throw new Error(`status ${r.status}`);
-      renderSatellites(await r.json(), error);
+      const [satR, meR] = await Promise.all([
+        fetch('/satellites'),
+        householdChecked ? Promise.resolve(null) : fetch('/me').catch(() => null),
+      ]);
+      if (!householdChecked) {
+        householdChecked = true;
+        if (meR && meR.ok) householdMode = !!(await meR.json()).household;
+      }
+      if (!satR.ok) throw new Error(`status ${satR.status}`);
+      renderSatellites(await satR.json(), error);
     } catch (e) {
       console.warn('satellites load failed', e);
       renderSatellites({ satellites: [] }, error || 'Could not reach the satellite service.');
@@ -1213,6 +1413,7 @@ const satellite = createBrowserSatellite({
     if (name === 'entities') loadEntities();
     if (name === 'obsidian') { loadObsidian(); loadDocuments(); }
     if (name === 'satellites') loadSatellites();
+    if (name === 'notifications') notificationsView.load();
   };
 
   // Keep Auto in sync with the browser or OS while this dashboard is open.
@@ -1235,18 +1436,33 @@ const satellite = createBrowserSatellite({
   // work this page didn't start), and clears once playback finishes. Text turns
   // this page started are tracked locally via `waiting` for snappier feedback.
   let statusPollSequence = 0;
+  let dashboardScope = '';
   const pollStatus = async () => {
     const sequence = ++statusPollSequence;
     try {
       const r = await fetch('/status');
+      if (r.status === 401 && sequence === statusPollSequence && !lifetime.destroyed) {
+        notificationsView.resetProfile(false);
+        location.replace('/login');
+        return;
+      }
       if (!r.ok) return;
       const s = await r.json();
       if (sequence !== statusPollSequence || lifetime.destroyed) return;
+      const scope = r.headers.get('X-Insights-Scope');
+      if (scope && dashboardScope && scope !== dashboardScope) {
+        // The cookie changed in another tab, or the PIN session expired.
+        notificationsView.resetProfile(false);
+        location.reload();
+        return;
+      }
+      dashboardScope = scope;
       // The dashboard is only usable once the assistant is READY (models loaded
       // + greeting done). A restart can return it to setup mode while this page
       // remains open, so force a fresh document request for the wizard.
       if (s.phase === 'NEEDS_SETUP') { location.reload(); return; }
       if (s.phase && s.phase !== 'READY') { location.href = '/'; return; }
+      nowPlaying.refresh();
       const previousExclusive = exclusiveStatus;
       exclusiveStatus = s.exclusive;
       const locked = Boolean(exclusiveStatus && !exclusiveStatus.own);
@@ -1261,6 +1477,9 @@ const satellite = createBrowserSatellite({
       if (JSON.stringify(previousExclusive) !== JSON.stringify(exclusiveStatus)
           && !document.getElementById('satellites').hidden) loadSatellites();
       const busy = s.state !== 'idle';
+      // Also clears a stuck Insights stop button if its read-aloud request
+      // never produced audio (dead socket, vanished satellite).
+      notificationsView.assistantState(s.state);
       chatUI.setVoiceBusy(busy);
       chatUI.setImageAttachments(!!s.image_attachments, !!(s.endpoint_configured ?? s.remote_llm));
       applyBranding(!!s.remote_llm, !!s.lan_llm);
@@ -1386,6 +1605,7 @@ const satellite = createBrowserSatellite({
     else stopStatusPolling();
   });
   if (document.visibilityState === "visible") startStatusPolling();
+  loadFactsBadge();
 
   // Poll globally so the destructive-edit indicator stays accurate beside the
   // Obsidian tab even while the user is chatting.
@@ -1415,7 +1635,65 @@ const learning = createLanguageLearning({
   satellite,
 });
 chatUI.start();
+
+// Household profiles: the button only appears when household mode is on
+// (/me reports it); the panel hosts login, the profile menu and the Voice ID
+// wizard. The wizard pauses satellite streaming while it records so clips
+// never reach ASR, wakeword debugging, chat or TTS.
+const voiceWizard = createVoiceWizard({
+  onRecordingChange: (active) => satellite.setMicPaused(active),
+});
+const profiles = createProfiles({
+  onProfileChange: () => {
+    profileBtn.hidden = false;
+    // A profile change (sign-in, lock, PIN change) must not leave the
+    // previous person's state behind: end any running lesson (the server
+    // releases the reservation on lock/switch too), disconnect the browser
+    // satellite — it carries the old profile's session token and the open
+    // microphone — drop unsent drafts, then reload the transcript, the
+    // conversation list and the exclusive state for the new (or no)
+    // identity.
+    if (learning.active) learning.stop().catch(() => {});
+    satellite.disconnect();
+    dashboardScope = '';
+    notificationsView.resetProfile();
+    renderThinkingJob(null);
+    for (const field of [thinkingJobTask, thinkingJobDiagnostics, thinkingJobOutcome]) {
+      if (field) field.textContent = '';
+    }
+    thinkingJobReport?.removeAttribute('href');
+    chatUI.clearDraft();
+    chatUI.loadHistory().catch(() => {});
+    sidebar.refresh();
+    pollStatus();
+  },
+  voiceWizard,
+});
+const profileBtn = document.getElementById('profile-btn');
+const profilePanel = document.getElementById('profile-panel');
+profileBtn.addEventListener('click', () => {
+  profilePanel.hidden = !profilePanel.hidden;
+  if (!profilePanel.hidden) profiles.showProfileMenu(profilePanel);
+});
+document.addEventListener('click', event => {
+  if (!profilePanel.hidden
+      && !event.target.closest('#profile-panel')
+      && !event.target.closest('#profile-btn')) {
+    profilePanel.hidden = true;
+  }
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !profilePanel.hidden) {
+    profilePanel.hidden = true;
+    profileBtn.focus();
+  }
+});
+profiles.loadCurrentProfile().then(data => {
+  if (data && data.household) profileBtn.hidden = false;
+});
+
 window.addEventListener('pagehide', () => {
+  voiceWizard.close();
   learning.destroy();
   lifetime.destroy();
   brandLogo.destroy();

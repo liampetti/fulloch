@@ -16,10 +16,12 @@ GROUPS = (
     "Satellites",
     "Endpointing",
     "Dashboard",
+    "Household",
     "Home Assistant",
     "Notes",
     "Information Search",
     "Thinking",
+    "Proactive",
     "Finance",
     "Obsidian",
     "Language Learning",
@@ -451,12 +453,22 @@ SCHEMA: tuple = (
     ),
     Field(
         "home_assistant",
-        "spotify_entity",
+        "music_entity",
         "str",
         "Home Assistant",
         None,
-        "Default music player (friendly name or entity_id). For Sonos, Fulloch checks Spotify Connect "
-        "and uses Home Assistant if the speaker is unavailable or restricted.",
+        "Optional default Music Assistant player name or entity ID.",
+        apply=HOT,
+    ),
+    Field(
+        "home_assistant", "music_everywhere", "str", "Home Assistant", None,
+        "Music Assistant player or synchronized group for 'everywhere'.",
+        apply=HOT,
+    ),
+    Field(
+        "home_assistant", "music_explicit_only", "str", "Home Assistant", None,
+        "Comma-separated Music Assistant entity IDs that must be requested by name.",
+        apply=HOT,
     ),
     Field(
         "home_assistant",
@@ -541,6 +553,121 @@ SCHEMA: tuple = (
     Field(
         "language_learning", "enabled", "bool", "Language Learning", False,
         "Enable the Learn sidebar and language practice sessions. A restart is required.",
+    ),
+    # --- Proactive ----------------------------------------------------------
+    Field(
+        "proactive", "turn_context", "bool", "Proactive", True,
+        "Quick per-turn recall of your notes, calendar and todo list into the "
+        "agent prompt, so answers can use your history without you repeating "
+        "it. Bounded and cached; off disables recall entirely.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "turn_context_max_chars", "int", "Proactive", 700,
+        "Maximum characters of recalled context injected per turn (clamped 200-2000).",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "min_relevance", "float", "Proactive", 0.55,
+        "Minimum semantic similarity or keyword coverage for retrieved context (0–1). Higher is stricter.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "min_confidence", "float", "Proactive", 0.80,
+        "Minimum confidence and usefulness for an investigation card (0–1). Suggested facts require at least 0.90.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "suggest_facts", "bool", "Proactive", True,
+        "Allow idle investigations to propose personal facts for review in Insights.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "enabled", "bool", "Proactive", True,
+        "Preemptive investigation: while the house is idle, Fulloch wakes at "
+        "randomised intervals, checks your entity history, notes, "
+        "conversations and saved checks in full, and files what it finds as "
+        "suggestion cards in the Insights inbox. It never acts without your "
+        "confirm, and stays dormant while your model is remote unless "
+        "allow_remote_model opts in. A restart is required.",
+    ),
+    Field(
+        "proactive", "investigate_min_hours", "int", "Proactive", 6,
+        "Minimum hours between general investigations, randomised up to 1.5x "
+        "this value (clamped 1-72). Saved checks have their own intervals.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "max_runs_per_day", "int", "Proactive", 4,
+        "Daily run budget across all profiles and saved checks (1-12). "
+        "When above one, a slot is reserved for general discovery. Resets on restart.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "quiet_hours", "str", "Proactive", "23:00-07:00",
+        "Local-time window when the engine never runs (HH:MM-HH:MM; may wrap "
+        "midnight).",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "allow_web", "bool", "Proactive", True,
+        "Allow proactive Deep Think reports to use web sources (SearXNG or "
+        "SerpApi, whichever is configured) and enable external monitoring. "
+        "Set false to keep every investigation on this machine. Each saved "
+        "external query also needs approval in Insights → Saved checks.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "allow_remote_model", "bool", "Proactive", False,
+        "Allow proactive investigations, saved checks and the Deep Think "
+        "reports they queue to run on a remote or capable model tier. Keep "
+        "false to keep all background work on this machine.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "auto_deep_think", "bool", "Proactive", True,
+        "Findings may queue a read-only Deep Think report; the finished "
+        "report links from the card instead of a second card appearing.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "create_automations", "bool", "Proactive", False,
+        "Allow reviewed automations, scripts and scenes to be installed in "
+        "Home Assistant via its admin UI endpoints. Fulloch checks the saved "
+        "configuration. If installation is uncertain, inspect HA before retrying.",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "announce_max", "int", "Proactive", 2,
+        "Randomised voice check-ins per day about unread cards "
+        "(0 = cards only).",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "announce_window", "str", "Proactive", "08:00-21:00",
+        "Local-time window for voice check-ins (HH:MM-HH:MM).",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "max_cards", "int", "Proactive", 40,
+        "Notification store trim limit — most cards kept (clamped 5-500).",
+        apply=HOT,
+    ),
+    Field(
+        "proactive", "retain_days", "int", "Proactive", 14,
+        "Notification store retention — cards older than this are dropped "
+        "(clamped 1-365).",
+        apply=HOT,
+    ),
+    # --- Household (multi-user profiles) -------------------------------------
+    Field(
+        "household", "enabled", "bool", "Household", False,
+        "Enable household profiles: each person gets a display name, a "
+        "six-digit PIN, a private notes vault with their own facts, and "
+        "their own chat history. Requires a dashboard password. Enabling it "
+        "keeps your existing notes and chat history as the general household "
+        "store for everyone not signed in — optionally claim them as one "
+        "person's private vault afterwards. A restart is required.",
     ),
 )
 

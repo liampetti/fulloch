@@ -446,8 +446,8 @@ def test_asr_and_tts_options_have_stable_user_facing_order():
             "Reactive question: Couldn't find that room. Ask the user which room.",
             "Couldn't find that room.",
         ),
-        ("User question: raw search data", "Basic commands only. Not completed: example tool."),
-        (None, "Basic commands only. Not completed: example tool."),
+        ("User question: raw search data", "Basic commands only."),
+        (None, "Basic commands only."),
     ],
 )
 def test_regex_only_dispatch_never_calls_model(monkeypatch, result, expected):

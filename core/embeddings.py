@@ -2,7 +2,7 @@
 
 Loading a `SentenceTransformer` costs real startup time and ~130MB
 resident memory, so every feature that wants semantic similarity (notes
-search, Spotify mood/genre playlist matching, ...) shares this one model
+search, music mood/genre playlist matching, ...) shares this one model
 instance instead of each loading its own copy. Deferred import — nothing
 here pays the `sentence-transformers` cost until `get_model()`/`embed()`
 is actually called.

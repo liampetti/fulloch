@@ -41,5 +41,4 @@ ruamel.yaml>=0.18           # config_store round-trip (test_config_store, /setup
 openai==2.16.0               # match requirements.txt and requirements-cpu.txt (httpx timeout API)
 huggingface_hub==0.36.2      # download manager (server/downloader.py, unstubbed in tests)
 cryptography==46.0.3          # self-signed dashboard HTTPS cert (core/tls_certs.py)
-spotipy==2.25.1                # direct Spotify Web API (tools/spotify.py, test_spotify.py)
 airportsdata==20260803         # IATA airport timezone metadata (tools/travel.py, test_travel.py)

@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, StringConstraints, Validation
 from utils import local_time, prompts
 
 from .background_jobs import PartialReportError
+from .home_data import HOME_DATA_TOOLS
 from .report_grounding import (
     ENTITY_ID,
     F1_REQUEST,
@@ -66,7 +67,9 @@ PUBLIC_TOOLS = [
     "lookup_place_hours", "find_public_events", "find_product_prices",
     "explore_destinations", "search_patents", "get_patent_detail",
 ]
-HOME_TOOLS = ["list_entities_in_area", "get_entity_history", "get_area_measurement_history"]
+# The same read-only Home Assistant set the proactive engine investigates
+# with, so both household paths check the same data.
+HOME_TOOLS = sorted(HOME_DATA_TOOLS)
 MATH_TOOLS = ["calculate", "days_between"]
 # Independent research tool calls are network/IO-bound; a small bounded fan-out
 # overlaps them without flooding the local model server or the search backends.

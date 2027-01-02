@@ -29,6 +29,13 @@ ENTITY_ID = re.compile(
 HOME_ROOM_DEVICE = re.compile(r"\b(?:my|the)\s+([\w -]+?)\s+(lights?|switch(?:es)?|sensors?)\b", re.I)
 _HOME_AREA = re.compile(r"\b(?:upstairs|downstairs|front yard|back ?yard|(?:my|our) (?:house|home))\b", re.I)
 _AREA_MEASUREMENT = re.compile(r"\b(?:temperatures?|humidity)\b", re.I)
+# Analysis intent that turns a bare "my house/home" mention into a household
+# data request ("do a deep analysis of my house") instead of public research.
+_HOME_ANALYSIS = re.compile(
+    r"\b(?:analy[sz]\w*|deep|report\w*|overview|audit|review|insight\w*|monitor\w*|trend\w*|"
+    r"usage|energy|power|electric\w*|devic\w*|automation\w*|efficien\w*|improv\w*|pattern\w*|"
+    r"problem\w*|safety|security|comfort|summary|investigat\w*|behaviou?r\w*)\b", re.I,
+)
 CLIMATE_DEVICE = re.compile(
     r"\b(?:a/?c|air[- ]?con(?:dition(?:er|ing)?)?|hvac|heat pumps?|thermostats?|"
     r"furnaces?|(?:mini[- ])?splits?|split systems?|climate)\b", re.I,
@@ -58,6 +65,7 @@ def is_home_request(question: str, *, home_scopes: Iterable[str] = ()) -> bool:
     return bool(
         ENTITY_ID.search(question)
         or home_measurement and (_HOME_AREA.search(question) or known_scope)
+        or _HOME_AREA.search(question) and _HOME_ANALYSIS.search(question)
         or climate and re.search(r"\b(?:my|our)\b", question, re.I)
         or room and (
             room[0].casefold().startswith("my ")

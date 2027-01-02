@@ -271,7 +271,6 @@ class _ChatSession:
         self.history_log, self.restored_context = store.active()
         self.active_chat_id = store.chat_id()
         self.active_is_learning = store.learning(self.active_chat_id) is not None
-        self.reopened_at = None
         self.conversation_revision = 0
         self.history_lock = threading.RLock()
         self.pending_titles: dict = {}
@@ -697,6 +696,18 @@ def register_chat_routes(
                     except Exception:
                         logger.exception("Could not persist an event for an archived conversation")
                     return
+            if (
+                proactive_text and not chat_id
+                and not s.active_is_learning and s.conversation_storage_healthy
+            ):
+                # An announcement must never land in a conversation the user
+                # left the idle timeout ago: archive it and speak into a fresh
+                # one, so the spoken answer has somewhere to go.
+                last_request = last_user_request_ts(s)
+                if last_request is not None:
+                    idle_seconds = time.time() - last_request
+                    if idle_seconds > CHAT_SESSION_TIMEOUT_S:
+                        expire_idle_chat(s, idle_seconds)
             event = {**event, "conversation_id": s.active_chat_id}
             if s.active_is_learning:
                 if proactive_text:
@@ -735,7 +746,6 @@ def register_chat_routes(
         # the transcript change and its notification.
         s.active_chat_id = s.store.chat_id()
         s.active_is_learning = s.store.learning(s.active_chat_id) is not None
-        s.reopened_at = time.time() if role == "conversation_loaded" else None
         s.conversation_revision += 1
         s.startup_greeting_seeded = True
         s.conversation_storage_healthy = True
@@ -747,30 +757,45 @@ def register_chat_routes(
         s.history_log.clear()
         apply_context([], [])
 
+    def last_user_request_ts(s):
+        """Timestamp of the newest real user query in the transcript, if any."""
+        return next((
+            event["ts"] for event in reversed(s.history_log)
+            if event.get("role") == "user" and event.get("source") in {"text", "voice"}
+            and not event.get("busy") and isinstance(event.get("ts"), (int, float))
+        ), None)
+
+    def expire_idle_chat(s, idle_seconds):
+        """Archive an expired conversation and start a fresh one.
+
+        Called with s.history_lock held. A conversation the user has not
+        queried within CHAT_SESSION_TIMEOUT_S is over for new events — being
+        open in a browser does not revive it, so neither satellite turns nor
+        announcements may append to it.
+        """
+        try:
+            s.store.start_new(assistant_context(s))
+        except Exception:
+            logger.exception("Could not archive idle conversation %s", s.active_chat_id)
+            return False
+        logger.info("Archived conversation %s after %.0fs of inactivity", s.active_chat_id, idle_seconds)
+        clear_chat(s)
+        conversation_changed(s, "reset")
+        return True
+
     def begin_chat_turn() -> str:
         """Apply the idle timeout to turns without a pinned conversation."""
         s = current_session()
         with s.history_lock:
             if s.active_is_learning or not s.conversation_storage_healthy:
                 return s.active_chat_id
-            last_request = next((
-                event["ts"] for event in reversed(s.history_log)
-                if event.get("role") == "user" and event.get("source") in {"text", "voice"}
-                and not event.get("busy") and isinstance(event.get("ts"), (int, float))
-            ), None)
+            last_request = last_user_request_ts(s)
             if last_request is None:
                 return s.active_chat_id
-            idle_seconds = time.time() - max(last_request, s.reopened_at or last_request)
+            idle_seconds = time.time() - last_request
             if idle_seconds <= CHAT_SESSION_TIMEOUT_S:
                 return s.active_chat_id
-            try:
-                s.store.start_new(assistant_context(s))
-            except Exception:
-                logger.exception("Could not archive idle conversation %s", s.active_chat_id)
-                return s.active_chat_id
-            logger.info("Archived conversation %s after %.0fs of inactivity", s.active_chat_id, idle_seconds)
-            clear_chat(s)
-            conversation_changed(s, "reset")
+            expire_idle_chat(s, idle_seconds)
             return s.active_chat_id
 
     def _start_proactive(*args, **kwargs) -> bool:
@@ -1455,7 +1480,6 @@ def register_chat_routes(
             if resume_learning and s.active_learning and s.active_learning["chat"] == identifier:
                 return {"ok": True, "revision": s.conversation_revision, "saved": None}
             if not resume_learning and req.current == "archive" and identifier == s.active_chat_id and s.store.title_info(identifier) is not None:
-                s.reopened_at = time.time()
                 return {"ok": True, "revision": s.conversation_revision, "saved": None}
             preserve_current = req.current != "clear"
             if preserve_current and not s.conversation_storage_healthy:

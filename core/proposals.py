@@ -7,6 +7,8 @@ import yaml
 
 from utils import local_time
 
+from .home_data import HOME_DATA_TOOLS
+
 PROPOSAL_SCHEMA = {
     "type": "object",
     "properties": {
@@ -59,7 +61,7 @@ def prepare(spec, evidence):
     name = draft.get("entity", "").strip().casefold()
     if not name or operation not in ("turn_on", "turn_off") or not clock(when):
         return None
-    if not any(e["source"] in {"get_entity_history", "get_home_overview", "get_energy_overview"}
+    if not any(e["source"] in HOME_DATA_TOOLS
                and re.search(r"(?<![\w.])" + re.escape(name) + r"(?!\w)", e["detail"].casefold())
                for e in evidence):
         return None

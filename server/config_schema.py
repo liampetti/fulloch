@@ -638,6 +638,13 @@ SCHEMA: tuple = (
         apply=HOT,
     ),
     Field(
+        "proactive", "announce_enabled", "bool", "Proactive", True,
+        "Offer new insight cards by voice. When off, insights are only "
+        "collected in the Insights panel; announce_max sets the daily count "
+        "and announce_window the hours they may be spoken.",
+        apply=HOT,
+    ),
+    Field(
         "proactive", "announce_max", "int", "Proactive", 2,
         "Randomised voice check-ins per day about unread cards "
         "(0 = cards only).",

@@ -118,6 +118,37 @@ def test_bad_cap_value_disables_never_crashes(scheduler, assistant, monkeypatch)
     assert assistant.spoken == []
 
 
+def test_settings_toggle_off_disables_check_ins(scheduler, assistant, monkeypatch):
+    _config(monkeypatch, announce_enabled=False, announce_max=2, announce_window=WINDOW)
+    _unread_cards(2)
+    _fire(scheduler, NOON)
+    assert assistant.spoken == []
+    assert announcements._settings()["announce_max"] == 0
+
+
+def test_check_ins_default_to_enabled(monkeypatch):
+    # No announce_enabled key (older configs): the toggle defaults to on.
+    _config(monkeypatch, announce_max=2, announce_window=WINDOW)
+    assert announcements._settings()["announce_max"] == 2
+
+
+def test_clock_follows_the_configured_timezone(monkeypatch):
+    """The 23:08-Sydney announcement bug: the window and the daily counter
+    are wall-clock user settings, so the scheduler clock must be the
+    configured general.timezone — not the container's own (UTC) clock."""
+    from datetime import timezone
+    from zoneinfo import ZoneInfo
+
+    from utils import local_time
+
+    sydney = ZoneInfo("Australia/Sydney")
+    monkeypatch.setattr(local_time, "_tz", sydney)
+    now = announcements._now()
+    utc = datetime.now(timezone.utc)
+    assert abs((now - utc).total_seconds()) < 10, "must be the same instant"
+    assert now.utcoffset() == datetime.now(sydney).utcoffset(), "must read local wall time"
+
+
 def test_outside_the_window_is_quiet(scheduler, assistant, monkeypatch):
     _config(monkeypatch, announce_max=2, announce_window=WINDOW)
     _unread_cards(2)

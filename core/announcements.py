@@ -48,6 +48,8 @@ def _settings() -> dict:
         announce_max = 0
     else:
         announce_max = min(announce_max, DAILY_CAP_LIMIT)
+    if not cfg.get("announce_enabled", True):
+        announce_max = 0
     return {
         "announce_max": announce_max,
         "announce_window": str(cfg.get("announce_window", "08:00-21:00")),
@@ -55,7 +57,14 @@ def _settings() -> dict:
 
 
 def _now() -> datetime:
-    return datetime.now().astimezone()
+    # The announce window and the daily counter are wall-clock user settings:
+    # they follow the configured general.timezone (the same clock proactive
+    # quiet hours use), never the container's own clock — containers run UTC,
+    # which once spoke a check-in at 23:08 Sydney time inside a 09:00-19:00
+    # window evaluated as 12:08 UTC.
+    from utils.local_time import now as local_now
+
+    return local_now()
 
 
 class AnnouncementScheduler:

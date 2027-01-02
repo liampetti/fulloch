@@ -8,6 +8,8 @@
 //
 // The dashboard's /stream subscriber forwards card changes to applyEvent.
 
+import { createArtifactCards } from './artifact-cards.js';
+
 const KIND_LABELS = {
   insight: 'Insight',
   automation_suggestion: 'Automation suggestion',
@@ -53,6 +55,10 @@ export function createNotifications({ lifetime, connectSpeaker }) {
   let cards = [];
   let session = new AbortController();
   let scope = '';
+  // Cards may embed one bounded HA chart (temperature/light timeline). The
+  // chat artifact renderers already know how to draw those; submitCommand is
+  // unused because chart cards carry no interactive controls.
+  const artifactCards = createArtifactCards({ submitCommand: () => {} });
 
   const showStatus = (text) => {
     if (!statusEl) return;
@@ -374,6 +380,10 @@ export function createNotifications({ lifetime, connectSpeaker }) {
   const markSeen = (card) => {
     if (!card || card.status !== 'new') return;
     card.status = 'seen';
+    // Fade the card immediately so the click gets feedback without waiting
+    // for the server echo (which render() would otherwise suppress).
+    const node = listEl.querySelector(`.notification-card[data-id="${CSS.escape(card.id)}"]`);
+    if (node) node.dataset.status = 'seen';
     renderBadge(cards.filter((c) => c.status === 'new').length);
     post(`/notifications/${encodeURIComponent(card.id)}/read`).catch(() => {});
   };
@@ -382,6 +392,21 @@ export function createNotifications({ lifetime, connectSpeaker }) {
     cards = cards.filter((c) => c.id !== id);
     render();
     renderBadge(cards.filter((c) => c.status === 'new').length);
+  };
+
+  // The header "x" and the card's own Dismiss action share one path: the
+  // server transition decides what is dismissable, then the card leaves the
+  // inbox (status "dismissed" — no longer new, no longer shown).
+  const dismissCard = async (card, button) => {
+    if (button) button.disabled = true;
+    try {
+      await post(`/notifications/${encodeURIComponent(card.id)}/dismiss`);
+      removeCard(card.id);
+      showStatus('Card dismissed.');
+    } catch (e) {
+      if (button) button.disabled = false;
+      showError(e);
+    }
   };
 
   // Read-aloud stop control: while this tab's speaker reads a card aloud its
@@ -442,15 +467,7 @@ export function createNotifications({ lifetime, connectSpeaker }) {
       return; // the anchor navigates
     }
     if (action.type === 'dismiss') {
-      button.disabled = true;
-      try {
-        await post(`/notifications/${encodeURIComponent(card.id)}/dismiss`);
-        removeCard(card.id);
-        showStatus('Card dismissed.');
-      } catch (e) {
-        button.disabled = false;
-        showError(e);
-      }
+      await dismissCard(card, button);
       return;
     }
     button.disabled = true;
@@ -547,6 +564,17 @@ export function createNotifications({ lifetime, connectSpeaker }) {
       time.textContent = created.toLocaleString();
     }
     head.append(time);
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'notification-close';
+    close.textContent = '×';
+    close.setAttribute('aria-label', 'Dismiss card');
+    close.title = 'Dismiss';
+    close.addEventListener('click', (event) => {
+      event.stopPropagation();
+      void dismissCard(card, close);
+    });
+    head.append(close);
     section.append(head);
 
     const title = document.createElement('strong');
@@ -559,6 +587,13 @@ export function createNotifications({ lifetime, connectSpeaker }) {
       body.className = 'notification-body';
       body.textContent = card.body;
       section.append(body);
+    }
+    if (card.artifact && typeof card.artifact === 'object') {
+      // A timeline the investigation retrieved, drawn by the shared
+      // artifact renderers; unknown or malformed types render nothing.
+      for (const node of artifactCards.renderArtifacts([card.artifact])) {
+        section.append(node);
+      }
     }
     if (card.write_result) {
       const result = document.createElement('p');
@@ -650,6 +685,13 @@ export function createNotifications({ lifetime, connectSpeaker }) {
       actions.append(button);
     }
     section.append(actions, panel);
+    // Clicking anywhere else on the card marks it read (no longer a new
+    // notification); buttons, links and the evidence disclosure keep their
+    // own behaviour.
+    section.addEventListener('click', (event) => {
+      if (event.target.closest('button, a, summary, input, details, .notification-confirm')) return;
+      markSeen(card);
+    });
     return section;
   };
 

@@ -117,6 +117,12 @@ def test_temperature_report_checks_each_area_and_ac_for_the_requested_window(mon
     assert is_home_request(TEMPERATURE_REQUEST)
     assert is_home_request("Compare kitchen and deck temperatures", home_scopes=["Kitchen", "Deck"])
     assert not is_home_request("Research temperatures in Sydney over the last three days.")
+    # Generic household analyses must reach the home pipeline, not the web.
+    assert is_home_request("do a deep analysis of my house")
+    assert is_home_request("analyse my house and suggest automations")
+    assert is_home_request("deep analysis of my home")
+    assert is_home_request("research my house's energy usage")
+    assert not is_home_request("how much is my house worth")
     reporter = Reporter(SimpleNamespace(generate=generate), home_only=True)
     end = "2026-12-05T22:38:27+11:00"
     window = {"start": "2026-12-02T22:38:27+11:00", "end": end}

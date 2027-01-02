@@ -65,6 +65,10 @@ MAX_BODY_CHARS = 800
 MAX_EVIDENCE = 6
 MAX_ACTIONS = 6
 MAX_AUTOMATION_YAML_CHARS = 4000
+MAX_CHART_POINTS = 40
+# Chart artifact types a card may embed; the dashboard already renders these
+# (artifact-cards.js), produced by Home Assistant history reads.
+CHART_TYPES = frozenset({"temperature_history", "light_history"})
 
 
 def _now() -> datetime:
@@ -99,6 +103,63 @@ def _clean_str(value, limit: int) -> str:
     if not isinstance(value, str):
         return ""
     return " ".join(value.split())[:limit]
+
+
+def _finite(value):
+    """A finite number, or None for anything else (bools are not numbers)."""
+    import math
+
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def validate_chart(data) -> dict | None:
+    """Normalise one bounded Home Assistant chart artifact for a card.
+
+    A card may carry a single timeline the investigation already retrieved
+    (temperature or light history). Unrecognised, oversized or malformed
+    charts are dropped — the card still stands without one.
+    """
+    if not isinstance(data, dict) or data.get("type") not in CHART_TYPES:
+        return None
+    title = _clean_str(data.get("title"), 120)
+    points = data.get("points")
+    if not title or not isinstance(points, list) or not 1 <= len(points) <= MAX_CHART_POINTS:
+        return None
+    if data["type"] == "temperature_history":
+        current, low, high = _finite(data.get("current")), _finite(data.get("min")), _finite(data.get("max"))
+        if current is None or low is None or high is None:
+            return None
+        cleaned = [p for p in points
+                   if isinstance(p, dict) and isinstance(p.get("time"), str)
+                   and _finite(p.get("value")) is not None]
+        if not cleaned:
+            return None
+        return {
+            "type": "temperature_history",
+            "title": title,
+            "unit": _clean_str(data.get("unit"), 8),
+            "current": current,
+            "min": low,
+            "max": high,
+            "target": _finite(data.get("target")),
+            "points": [{"time": p["time"][:40], "value": _finite(p["value"])} for p in cleaned],
+        }
+    cleaned = [p for p in points
+               if isinstance(p, dict) and isinstance(p.get("time"), str)
+               and isinstance(p.get("on"), bool)]
+    if not cleaned:
+        return None
+    return {
+        "type": "light_history",
+        "title": title,
+        "state": _clean_str(data.get("state"), 20) or "unknown",
+        "brightness": _finite(data.get("brightness")),
+        "points": [{"time": p["time"][:40], "on": p["on"],
+                    "brightness": _finite(p.get("brightness"))} for p in cleaned],
+    }
 
 
 def _validate_action(action) -> dict | None:
@@ -270,6 +331,7 @@ def validate_card(data: dict) -> dict | None:
         "report_url": report_url,
         "fingerprint": fingerprint,
         "expires": expires,
+        "artifact": validate_chart(data.get("artifact")),
     }
 
 
@@ -433,6 +495,7 @@ class NotificationStore:
         report_url: str | None = None,
         fingerprint: str | None = None,
         expires: str | None = None,
+        artifact: dict | None = None,
         reject_duplicate: bool = False,
     ) -> dict | None:
         """Validate, dedup and file one card. Returns it, or None if rejected.
@@ -444,6 +507,7 @@ class NotificationStore:
             "kind": kind, "title": title, "body": body, "evidence": evidence,
             "actions": actions, "report_url": report_url,
             "fingerprint": fingerprint, "expires": expires,
+            "artifact": artifact,
         })
         if candidate is None:
             logger.debug("Rejected malformed notification card: %r", kind)

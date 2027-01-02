@@ -39,24 +39,23 @@ from datetime import datetime, timedelta
 from utils import local_time, prompts
 
 from . import fact_suggestions, proposals, relevance
+from .home_data import CHART_ARTIFACT_TYPES, HOME_DATA_TOOLS
 from .telemetry import event as telemetry_event
 
 logger = logging.getLogger("fulloch.proactive")
 
-# The curated, read-only allow-list. Every name is already registered by the
-# normal tool loader when its subsystem is configured; the engine intersects
-# with what is actually registered at run time and never adds tools of its
-# own. Web tools are deliberately absent: investigations stay local.
-INVESTIGATION_TOOLS = frozenset({
-    "get_home_overview",
-    "get_energy_overview",
-    "get_security_overview",
-    "get_entity_history",
+# The curated, read-only allow-list. The Home Assistant half is the same set
+# Deep Think's home mode researches with (core.home_data), so both household
+# paths check the same data; the rest are already registered by the normal
+# tool loader when their subsystem is configured. The engine intersects with
+# what is actually registered at run time and never adds tools of its own.
+# Web tools are deliberately absent: investigations stay local.
+INVESTIGATION_TOOLS = frozenset(HOME_DATA_TOOLS) | {
     "search_notes",
     "whats_on",
     "get_todo_items",
     "get_conversation_history",
-})
+}
 
 # -- hard caps ----------------------------------------------------------------
 MAX_TOOL_CALLS = 10
@@ -93,6 +92,25 @@ def _bounded_float(value):
     if not 0.0 <= value <= 1.0:
         return None
     return float(value)
+
+
+def _chart_for(finding: dict, evidence: list[dict], charts):
+    """Pick the chart artifact matching this finding's cited entity, if any.
+
+    A finding may only show a timeline when the evidence it was grounded in
+    actually names that entity, so an unrelated chart never rides along.
+    """
+    if not charts:
+        return None
+    cited = " ".join(
+        [finding.get("topic", ""), finding.get("summary", ""),
+         *(item.get("detail", "") for item in evidence)]
+    ).casefold()
+    for artifact in charts:
+        title = str(artifact.get("title") or "").casefold()
+        if len(title) >= 3 and title in cited:
+            return artifact
+    return None
 
 
 def validate_findings(value: object) -> list[dict] | None:
@@ -440,8 +458,9 @@ def scoped_tools(*, discovery=False):
 # Relevant read tools and HA domains/device classes for each investigation.
 _TOPIC_SOURCES = {
     "energy": (("get_energy_overview", "get_entity_history"), ("sensor:energy", "sensor:power")),
-    "climate": (("get_entity_history",), ("domain:climate", "sensor:temperature", "sensor:humidity")),
-    "lighting": (("get_home_overview", "get_entity_history"),
+    "climate": (("get_entity_history", "get_area_measurement_history"),
+                ("domain:climate", "sensor:temperature", "sensor:humidity")),
+    "lighting": (("get_home_overview", "get_entity_history", "list_entities_in_area"),
                  ("domain:light", "domain:switch", "domain:fan", "domain:vacuum", "domain:media_player")),
     "security": (("get_security_overview", "get_home_overview", "get_entity_history"),
                  ("domain:lock", "domain:cover", "binary_sensor:door", "binary_sensor:window", "binary_sensor:opening")),
@@ -752,9 +771,10 @@ class ProactiveEngine:
         }
         try:
             observations = []
+            charts = []
             deadline = time.monotonic() + RUN_BUDGET_S
             history, tool_calls, budget_exhausted = self._tool_loop(
-                client, system, available, deadline, observations,
+                client, system, available, deadline, observations, charts,
             )
             record["tool_calls"] = tool_calls
             record["budget_exhausted"] = budget_exhausted
@@ -791,7 +811,7 @@ class ProactiveEngine:
                 return
             if self._finished_early(record, started, deadline, shared):
                 return
-            cards, dropped = self._file_findings(findings, observations, self._settings())
+            cards, dropped = self._file_findings(findings, observations, self._settings(), charts)
             record["outcome"] = "ok"
             record["findings"] = len(findings)
             record["cards"] = cards
@@ -913,7 +933,8 @@ class ProactiveEngine:
     def _cancelled(self):
         return self._stop.is_set() or self._is_busy(self._assistant)
 
-    def _tool_loop(self, client, system: str, available: frozenset, deadline: float, observations=None) -> tuple[list, int, bool]:
+    def _tool_loop(self, client, system: str, available: frozenset, deadline: float, observations=None,
+                   artifacts=None) -> tuple[list, int, bool]:
         from tools.capabilities import tool_registry
 
         history: list[dict] = []
@@ -948,7 +969,7 @@ class ProactiveEngine:
             if name not in available:
                 observation = prompts.get_proactive_unknown_tool_prompt(name, ", ".join(sorted(available)))
             else:
-                observation = self._execute_tool(tool_registry, name, step.get("args"), observations)
+                observation = self._execute_tool(tool_registry, name, step.get("args"), observations, artifacts)
             history.append({"role": "user", "content": prompts.get_proactive_observation(name, observation)})
             user_prompt = (
                 prompts.PROACTIVE_STEP_CONTINUE
@@ -988,7 +1009,7 @@ class ProactiveEngine:
         return step
 
     @staticmethod
-    def _execute_tool(tool_registry, name: str, args, observations=None) -> str:
+    def _execute_tool(tool_registry, name: str, args, observations=None, artifacts=None) -> str:
         """Sanitise model-chosen arguments, run one read-only tool, bound the output."""
         kwargs: dict = {}
         if isinstance(args, dict):
@@ -1010,6 +1031,12 @@ class ProactiveEngine:
         finally:
             relevance.investigating.reset(token)
         text = str(result)[:OBSERVATION_CHARS]
+        if artifacts is not None and name == "get_entity_history":
+            # A temperature/light timeline travels with the run so the
+            # finding's card can show the recorded data, not just a quote.
+            artifact = getattr(result, "artifact", None)
+            if isinstance(artifact, dict) and artifact.get("type") in CHART_ARTIFACT_TYPES:
+                artifacts.append(artifact)
         if name == "get_home_overview":
             # The spoken summary contains counts only. Keep actual device names
             # in the investigation transcript so a draft can cite its target.
@@ -1089,7 +1116,7 @@ class ProactiveEngine:
         return evidence
 
     def _file_findings(
-        self, findings: list[dict], observations: list, settings: dict,
+        self, findings: list[dict], observations: list, settings: dict, charts=(),
     ) -> tuple[int, dict[str, int]]:
         """File validated findings as cards; return `(created, dropped_reasons)`.
 
@@ -1151,7 +1178,7 @@ class ProactiveEngine:
                 if finding["card"].get("until", "9999-12-31") < local_time.today().isoformat():
                     reason = "expired"
             if not reason:
-                card = self._build_card(finding, evidence, settings)
+                card = self._build_card(finding, evidence, settings, charts)
                 if card is not None:
                     created += 1
                     telemetry_event(
@@ -1168,7 +1195,7 @@ class ProactiveEngine:
             )
         return created, dict(dropped)
 
-    def _build_card(self, finding: dict, evidence: list[dict], settings: dict) -> dict | None:
+    def _build_card(self, finding: dict, evidence: list[dict], settings: dict, charts=()) -> dict | None:
         from . import notifications
 
         store = notifications.get_store()
@@ -1229,6 +1256,7 @@ class ProactiveEngine:
             elif not settings["auto_deep_think"]:
                 actions.append({"type": "run_deep_think", "task": deep_think})
         actions.append({"type": "dismiss"})
+        chart = _chart_for(finding, evidence, charts)
         card = store.create_card(
             kind=kind,
             title=title,
@@ -1236,6 +1264,7 @@ class ProactiveEngine:
             evidence=evidence,
             actions=actions,
             expires=expires,
+            artifact=chart,
             reject_duplicate=True,
             fingerprint=notifications.fingerprint_of(
                 "proactive", kind, finding["topic"].casefold(),

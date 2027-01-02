@@ -1857,6 +1857,8 @@ REPORTER_PLAN = (
     "request get_area_measurement_history once per named area or floor with the same requested window. "
     "For named devices, use get_entity_history with their friendly names. For area device history, "
     "request list_entities_in_area with the room and domain, not a made-up entity ID. "
+    "For a whole-house question with no named area or device, start with get_home_overview, "
+    "get_energy_overview and get_security_overview, then drill into the entities they name. "
     "If the question limits sources to a named publisher, prefer domain-filtered searches. "
     "For fixed-date fares or quotes, prefer provider tools. Research the requested listing: use a resolved "
     "or verified exchange, otherwise a bare ticker. Prioritise official filings and material announcements. "

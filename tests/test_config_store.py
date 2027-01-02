@@ -72,6 +72,14 @@ def test_proactive_settings_round_trip_preserves_hidden_options(tmp_path):
     }
 
 
+def test_announce_enabled_round_trips_and_rejects_non_booleans(tmp_path):
+    path = _write(tmp_path, "proactive:\n  announce_max: 2\n")
+    cs.update_config({"proactive.announce_enabled": False}, path)
+    assert cs.read_config(path)["proactive"] == {"announce_max": 2, "announce_enabled": False}
+    with pytest.raises(cs.ConfigValidationError):
+        cs.update_config({"proactive.announce_enabled": "maybe"}, path)
+
+
 def test_update_coerces_types(tmp_path):
     path = _write(tmp_path, "general:\n  wakeword: hi\n")
     cs.update_config(

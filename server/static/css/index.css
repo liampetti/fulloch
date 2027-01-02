@@ -229,10 +229,16 @@ html.dark {
 
 *, *::before, *::after { box-sizing: border-box; }
 
+/* iOS WebKit (every iOS browser, Brave included) silently inflates text it
+   deems too small — worst inside the scrolling chat pane — so the same chat
+   looked zoomed on iPhone while desktop Brave stayed faithful. Every size
+   here is set in rem, so pin the browser to our own scale instead. */
 html, body {
   margin: 0;
   padding: 0;
   height: 100%;
+  text-size-adjust: 100%;
+  -webkit-text-size-adjust: 100%;
 }
 html { background: var(--page); }
 
@@ -2384,6 +2390,26 @@ button.satellite[aria-pressed="true"] .voice-waveform { display: none; }
 }
 .notification-done { background: var(--primary); color: #fff; }
 .notification-time { margin-left: auto; color: var(--text-muted); font-size: .74rem; }
+/* Cards are read by clicking them; new ones advertise that affordance. */
+.notification-card[data-status="new"] { cursor: pointer; }
+.notification-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1.5rem;
+  height: 1.5rem;
+  margin: -.2rem -.4rem -.2rem -.1rem;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 1.1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+.notification-close:hover { background: var(--sidebar-highlight); color: var(--accent-text); }
 .notification-title { display: block; font-size: .98rem; margin-bottom: .3rem; }
 .notification-body { margin: 0 0 .5rem; font-size: .86rem; white-space: pre-wrap; }
 .notification-evidence { margin-bottom: .5rem; font-size: .8rem; }

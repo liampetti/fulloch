@@ -84,6 +84,45 @@ def test_oversized_fields_are_truncated_not_rejected(store):
     assert len(card["body"]) == store_mod.MAX_BODY_CHARS
 
 
+def test_card_carries_a_validated_chart_artifact(store):
+    chart = {
+        "type": "temperature_history",
+        "title": "Guest AC",
+        "unit": "°C",
+        "current": 22.5, "min": 19.0, "max": 24.0, "target": 23.0,
+        "points": [{"time": "2027-01-01T10:00:00+00:00", "value": 22.5}],
+    }
+    card = store.create_card(kind="insight", title="AC held overnight", body="x", artifact=chart)
+    assert card is not None
+    assert card["artifact"] == chart
+    # The artifact survives a store round-trip (rehydration revalidates it).
+    reloaded = store_mod.NotificationStore(store._path)
+    assert reloaded.list_cards()[0][0]["artifact"] == chart
+
+
+def test_malformed_chart_is_dropped_but_the_card_stands(store):
+    base = {"kind": "insight", "title": "AC held overnight", "body": "x"}
+    for chart in [
+        {"type": "unknown_chart", "title": "x", "points": []},
+        {"type": "temperature_history", "title": "", "points": [{"time": "t", "value": 1.0}]},
+        {"type": "temperature_history", "title": "AC", "current": 1.0, "min": 0.0, "max": 2.0,
+         "points": [{"time": "t", "value": "not a number"}]},
+        {"type": "light_history", "title": "Lamp", "points": [{"time": "t", "on": "yes"}]},
+        {"type": "temperature_history", "title": "AC", "current": True, "min": 0.0, "max": 2.0,
+         "points": [{"time": "t", "value": 1.0}]},
+    ]:
+        payload = {**base, "artifact": chart}
+        card = store_mod.validate_card(payload)
+        assert card is not None  # the card itself is still valid
+        assert card["artifact"] is None
+    assert store.create_card(**base, artifact={"type": "nonsense"})["artifact"] is None
+
+
+def test_cards_without_charts_carry_none(store):
+    card = store.create_card(kind="insight", title="No chart", body="x")
+    assert card["artifact"] is None
+
+
 # ---------------------------------------------------------------------------
 # Store behaviour: dedup, expiry, trimming, persistence, listeners
 # ---------------------------------------------------------------------------

@@ -375,6 +375,71 @@ def test_idle_voice_turn_archives_last_text_chat_and_keeps_late_research_with_it
     ]
 
 
+def test_voice_turn_never_revives_a_chat_reopened_after_the_idle_timeout(tmp_path, monkeypatch):
+    """The 23:34 lamp-request bug: merely opening an old chat in the browser
+    must not keep it eligible for satellite turns. The 30-minute rule counts
+    from the last user query, however long ago the chat was loaded."""
+    assistant, listeners = _assistant()
+    now = 10_000.0
+    clock = SimpleNamespace(time=lambda: now, monotonic=time.monotonic, sleep=time.sleep)
+    monkeypatch.setattr("server.routes_chat.time", clock)
+    client = TestClient(create_app(context=AppContext(
+        lifecycle=Lifecycle(phase=READY), assistant=assistant, config_path=str(tmp_path / "config.yml"),
+    )))
+    history_url = "/history?state=true"
+    listeners[0]({"role": "user", "source": "text", "content": "How do I make curry?", "ts": now})
+    old_id = client.get(history_url).json()["conversation_id"]
+
+    # An hour later: a new chat exists and the old one is opened in the UI.
+    now += 3600
+    assert client.post("/conversations/new").status_code == 200
+    assert client.post(f"/conversations/{old_id}/load", json={"current": "archive"}).status_code == 200
+    assert client.get(history_url).json()["conversation_id"] == old_id
+
+    # A satellite voice request arrives. Opening a chat is not a query: the
+    # turn must start a fresh conversation instead of appending to the stale
+    # one, and the stale one stays browsable in history.
+    assert assistant._chat_turn_start() != old_id
+    listeners[0]({"role": "user", "source": "voice", "content": "Turn off the living room lamp", "ts": now + 1})
+    listeners[0]({"role": "assistant", "source": "voice", "content": "The living room lamp is off.", "ts": now + 2})
+    state = client.get(history_url).json()
+    assert state["conversation_id"] != old_id
+    assert [event["content"] for event in state["events"]] == [
+        "Turn off the living room lamp", "The living room lamp is off.",
+    ]
+    assert old_id in {row["id"] for row in client.get("/conversations").json()["conversations"]}
+
+
+def test_proactive_announcement_never_lands_in_an_expired_conversation(tmp_path, monkeypatch):
+    """The 23:08 announcement bug: proactive speech was appended to whatever
+    chat happened to be open, hours after the user's last query."""
+    assistant, listeners = _assistant()
+    now = 10_000.0
+    clock = SimpleNamespace(time=lambda: now, monotonic=time.monotonic, sleep=time.sleep)
+    monkeypatch.setattr("server.routes_chat.time", clock)
+    client = TestClient(create_app(context=AppContext(
+        lifecycle=Lifecycle(phase=READY), assistant=assistant, config_path=str(tmp_path / "config.yml"),
+    )))
+    history_url = "/history?state=true"
+    listeners[0]({"role": "user", "source": "text", "content": "Plan a Disney trip", "ts": now})
+    old_id = client.get(history_url).json()["conversation_id"]
+
+    now += 3600
+    announcement = "You've got three new insights — want me to read them?"
+    listeners[0]({"role": "assistant", "source": "proactive", "content": announcement, "ts": now})
+    state = client.get(history_url).json()
+    assert state["conversation_id"] != old_id
+    assert [event["content"] for event in state["events"]] == [announcement]
+    assert old_id in {row["id"] for row in client.get("/conversations").json()["conversations"]}
+
+    # Inside the timeout, announcements still join the live conversation.
+    now += 600
+    listeners[0]({"role": "assistant", "source": "proactive", "content": "Second check-in", "ts": now})
+    state = client.get(history_url).json()
+    assert state["conversation_id"] != old_id
+    assert [event["content"] for event in state["events"]] == [announcement, "Second check-in"]
+
+
 def test_titles_start_on_first_voice_query_and_revise_after_100_more_characters(tmp_path, monkeypatch):
     assistant, listeners = _assistant()
     started = threading.Event()

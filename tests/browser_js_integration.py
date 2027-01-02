@@ -479,6 +479,62 @@ class BrowserModules(unittest.TestCase):
         )
         self.assertNotIn(fact, self.page.locator("#chat").inner_text())
 
+    def test_card_click_marks_read_and_header_x_dismisses(self):
+        self.open_chat()
+        page = self.page
+        page.locator('[data-view="notifications"]').click()
+        page.locator(".notification-empty").wait_for()
+        for card_id, title in (("n-read", "Garden insight"), ("n-x", "Second insight")):
+            self.emit({"role": "notification", "card": {
+                "kind": "insight", "id": card_id, "title": title, "status": "new",
+            }, "unread": 1 if card_id == "n-read" else 2})
+        self.assertEqual(page.locator("#notifications-badge").inner_text(), "2")
+        # Clicking the card body marks it read: it fades and leaves the badge.
+        card = page.locator('.notification-card[data-id="n-read"]')
+        card.get_by_text("Garden insight").click()
+        self.assertIn("/notifications/n-read/read",
+                      [path for path, method, _ in self.requests if method == "POST"])
+        self.assertEqual(card.get_attribute("data-status"), "seen")
+        self.assertEqual(page.locator("#notifications-badge").inner_text(), "1")
+        # The header "x" dismisses through the dismiss endpoint — and does not
+        # also fire the read request (its click must not bubble to the card).
+        x = page.locator('.notification-card[data-id="n-x"] .notification-close')
+        with page.expect_request("**/notifications/n-x/dismiss"):
+            x.click()
+        page.locator('.notification-card[data-id="n-x"]').wait_for(state="detached")
+        self.assertFalse(any(path == "/notifications/n-x/read" for path, _, _ in self.requests))
+        self.assertTrue(page.locator("#notifications-badge").is_hidden())
+
+    def test_insight_card_renders_chart_artifact_and_ignores_unknown_types(self):
+        self.open_chat()
+        page = self.page
+        page.locator('[data-view="notifications"]').click()
+        page.locator(".notification-empty").wait_for()
+        self.emit({"role": "notification", "card": {
+            "kind": "insight", "id": "n-chart", "title": "Guest AC held overnight",
+            "status": "new", "body": "It stayed near target.",
+            "artifact": {
+                "type": "temperature_history", "title": "Guest AC", "unit": "°C",
+                "current": 22.5, "min": 19.0, "max": 24.0, "target": 23.0,
+                "points": [{"time": "2027-01-01T10:00:00+00:00", "value": 22.5},
+                           {"time": "2027-01-01T11:00:00+00:00", "value": 23.0}],
+            },
+        }, "unread": 1})
+        card = page.locator('.notification-card[data-id="n-chart"]')
+        chart = card.locator(".temperature-history-card")
+        chart.wait_for()
+        self.assertTrue(chart.is_visible())
+        self.assertIn("22.5°C", chart.inner_text())
+        self.assertEqual(chart.locator("polyline").count(), 1)
+        # An unrecognised artifact type renders nothing, card still stands.
+        self.emit({"role": "notification", "card": {
+            "kind": "insight", "id": "n-plain", "title": "Hallway light",
+            "status": "new",
+            "artifact": {"type": "entity_history_records", "entity": "light.hallway"},
+        }, "unread": 2})
+        plain = page.locator('.notification-card[data-id="n-plain"]')
+        self.assertEqual(plain.locator(".temperature-history-card, .light-history-card").count(), 0)
+
     def test_transcript_loads_before_the_stream_and_catches_up_on_connect(self):
         self.page.add_init_script("window.deferStreamOpen = true;")
         self.page.goto("http://localhost/")
@@ -489,6 +545,16 @@ class BrowserModules(unittest.TestCase):
         self.page.evaluate("boundary.streams[0].onopen()")
         self.page.wait_for_function("!document.querySelector('#send').disabled")
         self.assertEqual(self.page.locator(".msg .bubble").all_text_contents(), ["Hello", "Missed reply"])
+
+    def test_chat_text_is_pinned_against_ios_font_inflation(self):
+        """iPhone WebKit silently boosts "small" chat text unless the page
+        opts out; keep the opt-out so the phone dashboard matches desktop."""
+        self.open_chat()
+        adjust = self.page.evaluate("""() => {
+            const style = getComputedStyle(document.body);
+            return style.textSizeAdjust || style.webkitTextSizeAdjust || '';
+        }""")
+        self.assertEqual(adjust, "100%")
 
     def test_stream_events_survive_an_in_flight_startup_snapshot(self):
         self.page.add_init_script("window.deferStreamOpen = true;")
@@ -2244,14 +2310,16 @@ class BrowserModules(unittest.TestCase):
                 field.update(value="false", set=True)
         page.goto("http://localhost/setup")
         section = page.locator('[data-section="Proactive Learning"]')
-        section.locator("summary").click()
-        self.assertEqual(section.locator('[data-path]').count(), 3)
+        section.locator("> summary").click()
+        self.assertEqual(section.locator('[data-path]').count(), 5)
 
         def control(key):
             return section.locator(f'[data-path="proactive.{key}"]')
 
         self.assertFalse(control("allow_web").is_checked())
         self.assertTrue(control("enabled").is_checked())
+        self.assertTrue(control("announce_enabled").is_checked())
+        self.assertEqual(section.locator('[data-path="proactive.announce_window"]').input_value(), "08:00-21:00")
         self.assertEqual(control("announce_max").count(), 0)
         self.assertEqual(control("min_confidence").count(), 0)
         control("enabled").uncheck()
@@ -2280,6 +2348,16 @@ class BrowserModules(unittest.TestCase):
         with page.expect_request(lambda r: r.method == "PUT") as request:
             save.click()
         self.assertEqual(request.value.post_data_json["updates"], {"proactive.allow_web": False})
+        self.assertEqual(len(dialogs), 5)
+        # The announcement controls diff like any other setting: the toggle
+        # and the window both reach PUT /config without a confirm step.
+        control("announce_enabled").uncheck()
+        section.locator('[data-path="proactive.announce_window"]').fill("09:00-19:00")
+        with page.expect_request(lambda r: r.method == "PUT") as request:
+            save.click()
+        self.assertEqual(request.value.post_data_json["updates"], {
+            "proactive.announce_enabled": False, "proactive.announce_window": "09:00-19:00",
+        })
         self.assertEqual(len(dialogs), 5)
 
     def test_cpu_settings_never_offer_gpu_models(self):

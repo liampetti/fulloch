@@ -531,13 +531,22 @@ def test_investigation_tools_are_curated_and_web_free():
 
     assert proactive.INVESTIGATION_TOOLS == {
         "get_home_overview", "get_energy_overview", "get_security_overview",
-        "get_entity_history", "search_notes", "whats_on", "get_todo_items",
-        "get_conversation_history",
+        "list_entities_in_area", "get_entity_history", "get_area_measurement_history",
+        "search_notes", "whats_on", "get_todo_items", "get_conversation_history",
     }
     assert WEB_TOOL not in proactive.INVESTIGATION_TOOLS
     assert len(prompts.PROACTIVE_SEED_PROMPTS) >= 12
     assert len(prompts.PROACTIVE_DIRECTIONS) == 8
     assert prompts.PROACTIVE_DIRECTIONS.keys() == proactive._TOPIC_SOURCES.keys()
+
+
+def test_household_tools_match_the_deep_think_home_set():
+    # Both household research paths must draw from the same data checks.
+    from core.deep_think import HOME_TOOLS
+    from core.home_data import HOME_DATA_TOOLS
+
+    assert set(HOME_TOOLS) == set(HOME_DATA_TOOLS)
+    assert HOME_DATA_TOOLS <= proactive.INVESTIGATION_TOOLS
 
 
 def test_run_checks_every_direction_and_records_coverage(procfg, tool_calls, telemetry):
@@ -1176,6 +1185,73 @@ def test_execute_tool_bounds_and_reports_outcomes():
     plain = RecordingRegistry()
     ProactiveEngine._execute_tool(plain, "search_notes", "not a dict")
     assert plain.calls[0][2] == {}
+
+
+# ---------------------------------------------------------------------------
+# Chart artifacts on finding cards
+# ---------------------------------------------------------------------------
+
+def _temperature_chart(title="Guest AC"):
+    return {
+        "type": "temperature_history",
+        "title": title,
+        "unit": "°C",
+        "current": 22.5, "min": 19.0, "max": 24.0, "target": 23.0,
+        "points": [{"time": "2027-01-01T10:00:00+00:00", "value": 22.5}],
+    }
+
+
+def test_execute_tool_collects_chart_artifacts():
+    from tools.tool_registry import ArtifactText
+
+    chart = _temperature_chart()
+    registry = RecordingRegistry(result=ArtifactText("History for Guest AC: 22.5°C", chart))
+    observations, charts = [], []
+    text = ProactiveEngine._execute_tool(
+        registry, "get_entity_history", {"entity": "Guest AC"}, observations, charts,
+    )
+    assert charts == [chart]
+    assert "History for Guest AC" in text
+
+
+def test_execute_tool_ignores_non_chart_artifacts():
+    from tools.tool_registry import ArtifactText
+
+    registry = RecordingRegistry(result=ArtifactText("ok", {"type": "entity_history_records", "entity": "x"}))
+    charts = []
+    ProactiveEngine._execute_tool(registry, "get_entity_history", {}, None, charts)
+    assert charts == []
+
+
+def test_finding_card_carries_a_matching_chart(procfg, telemetry):
+    procfg(quiet_hours=NEVER_QUIET)
+    engine = ProactiveEngine(make_assistant())
+    summary = "The Guest AC held 22.5°C overnight."
+    quote = "History for Guest AC: held 22.5°C overnight."
+    finding = _finding(
+        topic="Guest AC", summary=summary, why_now="It is still running.",
+        evidence=[quote],
+        card={"kind": "insight", "title": "Guest AC overnight", "actions": []},
+    )
+    observations = [("get_entity_history", "get_entity_history", quote)]
+    charts = [_temperature_chart("Guest AC")]
+    assert engine._file_findings([finding], observations, engine._settings(), charts)[0] == 1
+    card = store_mod.get_store().list_cards()[0][0]
+    assert card["artifact"]["type"] == "temperature_history"
+    assert card["artifact"]["title"] == "Guest AC"
+
+
+def test_finding_card_without_a_matching_chart_has_none(procfg, telemetry):
+    procfg(quiet_hours=NEVER_QUIET)
+    engine = ProactiveEngine(make_assistant())
+    quote = "The hallway light ran 6.2h/day vs a 4.4h baseline."
+    finding = _finding(topic="Hallway light", summary=quote, evidence=[quote])
+    observations = [("get_entity_history", "get_entity_history", quote)]
+    # A chart for a different entity must not ride along.
+    charts = [_temperature_chart("Guest AC")]
+    assert engine._file_findings([finding], observations, engine._settings(), charts)[0] == 1
+    card = store_mod.get_store().list_cards()[0][0]
+    assert card["artifact"] is None
 
 
 # ---------------------------------------------------------------------------
